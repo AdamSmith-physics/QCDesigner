@@ -61,7 +61,7 @@ impl GateSelectorView {
                     cx.stop_propagation();
                 }))
         } else {
-            // Swallow clicks so a disabled entry doesn't deselect via the background.
+            // A disabled entry ignores clicks; the stop keeps them from reaching ancestors.
             entry
                 .opacity(gate_selector::BOX_DISABLED_OPACITY)
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())

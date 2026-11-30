@@ -24,7 +24,7 @@ pub mod gate_selector {
     pub const CUSTOM_LABEL: &str = "U";
     pub const CUSTOM_TOOLTIP: &str = "Custom single-qubit gate";
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
-    pub const PENDING_HINT: &str = "Choose a gate for the highlighted cell";
+    pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }
 
 

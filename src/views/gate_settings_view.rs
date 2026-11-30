@@ -114,7 +114,7 @@ impl Render for GateSettingsView {
              .child("Please select a gate!");
 
         // Settings shown when gate is selected
-        let mut some_div = v_flex()
+        let some_div = v_flex()
             .p_2()
             .gap_2()
             .size_full()
@@ -127,10 +127,7 @@ impl Render for GateSettingsView {
                         "Type: {}",
                         operation.as_ref().map(|op| op.display_name()).unwrap_or_default()
                     ))
-            );
-
-        {
-            some_div = some_div
+            )
                 .child(
                     h_flex()
                         .w_full()
@@ -161,10 +158,7 @@ impl Render for GateSettingsView {
                                     });
                                 }))
                         )
-                );
-        }
-
-        some_div = some_div
+                )
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 Button::new("delete-gate")

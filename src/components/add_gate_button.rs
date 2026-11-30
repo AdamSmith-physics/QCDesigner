@@ -13,6 +13,9 @@ use crate::utils::constants::pending_cell;
 // Visual layers:
 //    1. Outer div   — white background + grey border; fades in on hover.
 //    2. Cross canvas — centred "+"; invisible at idle, revealed on hover.
+//
+// When `is_pending` is set, the button is shown persistently (not only on
+// hover) with a faint blue fill and border to mark the pending cell.
 pub fn add_gate_button(
     render_settings: RenderSettings,
     is_pending: bool,

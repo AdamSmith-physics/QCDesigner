@@ -6,7 +6,7 @@ Keep one milestone active. When implementation or user feedback changes a produc
 
 ## Placement and inspection
 
-- Click an empty cell to highlight a wire and column, then choose a gate from the bottom palette. Select the new gate and open its properties in the right panel immediately. Clicking any part of an existing gate selects it. Circuit-wide settings have their own tab.
+- Click an empty cell to mark it, then choose a gate from the bottom palette. Select the new gate and open its properties in the right panel immediately. Clicking any part of an existing gate selects it. Circuit-wide settings have their own tab.
 - For controlled gates, assign the clicked wire to the first control. Fill the remaining roles with the nearest legal wires in that column, preferring the wire below on a tie. Show named operand fields in the inspector and offer a control/target swap for CNOT.
 - Reserve every cell from the top to the bottom of a gate, including any wires crossed by its connector. Gates can share a column when their spans are disjoint. Disable a palette entry and explain why when no legal placement exists. Reject an invalid reassignment while preserving the existing gate.
 
