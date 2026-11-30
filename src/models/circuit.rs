@@ -39,6 +39,8 @@ impl Circuit {
         }
     }
 
+    // Will be wired up by the gate-deletion task (roadmap task 3).
+    #[allow(dead_code)]
     pub fn remove_gate(&mut self, id: GateId) {
         if let Some(gate) = self.document.remove(id) {
             self.labels.remove(&id);
@@ -72,6 +74,8 @@ impl Circuit {
         self.document.gate(self.selected?)
     }
 
+    /// Invariant: every gate in the document has an entry in `labels`, created
+    /// in `add_gate`. Any new placement path must create the label entity too.
     pub fn latex_label(&self, id: GateId) -> &Entity<LatexLabel> {
         &self.labels[&id]
     }
