@@ -1,6 +1,6 @@
 use gpui_kit::*;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, GateType, dimensions};
+use crate::utils::{Coordinate, dimensions};
 use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, gate_button };
 
 // --- end of imports ---
@@ -66,33 +66,29 @@ impl Render for CircuitView {
        
         
         let circuit = self.circuit.read(cx);
-        let render_settings = circuit.render_settings;
-        let num_rows = circuit.rows;
-        let num_cols = circuit.cols;
+        let document = circuit.document();
+        let render_settings = document.render_settings;
+        let num_rows = document.rows();
+        let num_cols = document.columns();
         
         let mut col_divs: Vec<AnyElement> = Vec::new();
         for col in 0..num_cols {
             let mut col_elems: Vec<AnyElement> = Vec::new();
-            let mut row = 0usize;
-            while row < num_rows {
+            for row in 0..num_rows {
 
                 let coord = Coordinate {row: row, column: col};
 
-                let check_gate_id = circuit.get_gate_at_coordinate(&coord);
-
-                match check_gate_id {
-                    Some(gate_id) => {
-                        let gate = circuit.get_gate(gate_id).expect("There should be a gate with this ID!");
-                        let gate_for_listener = gate.clone();
+                match document.gate_at(coord) {
+                    Some(gate) => {
+                        let gate_id = gate.id();
                         col_elems.push(gate_button(
                             render_settings,
-                            gate.clone(),
+                            gate,
+                            circuit.latex_label(gate_id),
                             circuit.is_selected(gate_id),
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
-                                let gate = gate_for_listener.clone();
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                    // circ.remove_gate(&coord);
-                                    circ.select_gate(gate);
+                                    circ.select_gate(gate_id);
                                     println!("button clicked!");
                                     cx.notify();
                                 });
@@ -102,12 +98,6 @@ impl Render for CircuitView {
                                 cx.stop_propagation();
                             }),
                         ));
-                        
-                        // Move number of rows depending on gate type
-                        match gate.gate_type {
-                            GateType::SingleQubit => row += 1,
-                            _ => row += 1,
-                        }
                     }
                     None => {
                         col_elems.push(add_gate_button(
@@ -124,7 +114,6 @@ impl Render for CircuitView {
                                 cx.stop_propagation();
                             }),
                         ));
-                        row += 1;
                     }
                 }
             }

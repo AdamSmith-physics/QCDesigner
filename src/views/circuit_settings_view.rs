@@ -30,12 +30,12 @@ impl CircuitSettingsView {
             cx.notify()
         }).detach();
 
-        let render_settings = circuit.read(cx).render_settings;
+        let render_settings = circuit.read(cx).document().render_settings;
 
         let num_qubits_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .placeholder("Integer")
-                .default_value(circuit.read(cx).rows.to_string());
+                .default_value(circuit.read(cx).document().rows().to_string());
             state.set_step(None, window, cx);
             state
         });
@@ -112,17 +112,17 @@ impl CircuitSettingsView {
     fn update_strings(&mut self, state: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>){
         state.update(cx, |input, cx| {
             if state == &self.num_qubits_input {
-                input.set_value(self.circuit.read(cx).rows.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().rows().to_string(), window, cx);
             } else if state == &self.gate_size_input {
-                input.set_value(self.circuit.read(cx).render_settings.gate_size.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.gate_size.to_string(), window, cx);
             } else if state == &self.line_thickness_input {
-                input.set_value(self.circuit.read(cx).render_settings.line_thickness.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.line_thickness.to_string(), window, cx);
             } else if state == &self.corner_radius_input {
-                input.set_value(self.circuit.read(cx).render_settings.corner_radius.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.corner_radius.to_string(), window, cx);
             } else if state == &self.row_gap_input {
-                input.set_value(self.circuit.read(cx).render_settings.row_gap.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.row_gap.to_string(), window, cx);
             } else if state == &self.column_gap_input {
-                input.set_value(self.circuit.read(cx).render_settings.column_gap.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.column_gap.to_string(), window, cx);
             }
         });
     }
@@ -152,27 +152,27 @@ impl CircuitSettingsView {
                     } else if state == &self.gate_size_input {
                         self.circuit.update(cx, |circuit, cx| {
                             println!("Gate Size: {value_float}");
-                            circuit.render_settings.set_gate_size(value_float);
+                            circuit.render_settings_mut().set_gate_size(value_float);
                             cx.notify();
                         });
                     } else if state == &self.line_thickness_input {
                         self.circuit.update(cx, |circuit, cx| {
-                            circuit.render_settings.set_line_thickness(value_float);
+                            circuit.render_settings_mut().set_line_thickness(value_float);
                             cx.notify();
                         });
                     } else if state == &self.corner_radius_input {
                         self.circuit.update(cx, |circuit, cx| {
-                            circuit.render_settings.set_corner_radius(value_float);
+                            circuit.render_settings_mut().set_corner_radius(value_float);
                             cx.notify();
                         });
                     } else if state == &self.row_gap_input {
                         self.circuit.update(cx, |circuit, cx| {
-                            circuit.render_settings.set_row_gap(value_float);
+                            circuit.render_settings_mut().set_row_gap(value_float);
                             cx.notify();
                         });
                     } else if state == &self.column_gap_input {
                         self.circuit.update(cx, |circuit, cx| {
-                            circuit.render_settings.set_column_gap(value_float);
+                            circuit.render_settings_mut().set_column_gap(value_float);
                             cx.notify();
                         });
                     }
@@ -202,30 +202,30 @@ impl CircuitSettingsView {
                             if state == &self.num_qubits_input {
                                 circuit.decrease_rows();
                             } else if state == &self.gate_size_input {
-                                circuit.render_settings.decrease_gate_size();
+                                circuit.render_settings_mut().decrease_gate_size();
                             } else if state == &self.line_thickness_input {
-                                circuit.render_settings.decrease_line_thickness();
+                                circuit.render_settings_mut().decrease_line_thickness();
                             } else if state == &self.corner_radius_input {
-                                circuit.render_settings.decrease_corner_radius();
+                                circuit.render_settings_mut().decrease_corner_radius();
                             } else if state == &self.row_gap_input {
-                                circuit.render_settings.decrease_row_gap();
+                                circuit.render_settings_mut().decrease_row_gap();
                             } else if state == &self.column_gap_input {
-                                circuit.render_settings.decrease_column_gap();
+                                circuit.render_settings_mut().decrease_column_gap();
                             }
                         }
                         StepAction::Increment => {
                             if state == &self.num_qubits_input {
                                 circuit.increase_rows();
                             } else if state == &self.gate_size_input {
-                                circuit.render_settings.increase_gate_size();
+                                circuit.render_settings_mut().increase_gate_size();
                             } else if state == &self.line_thickness_input {
-                                circuit.render_settings.increase_line_thickness();
+                                circuit.render_settings_mut().increase_line_thickness();
                             } else if state == &self.corner_radius_input {
-                                circuit.render_settings.increase_corner_radius();
+                                circuit.render_settings_mut().increase_corner_radius();
                             } else if state == &self.row_gap_input {
-                                circuit.render_settings.increase_row_gap();
+                                circuit.render_settings_mut().increase_row_gap();
                             } else if state == &self.column_gap_input {
-                                circuit.render_settings.increase_column_gap();
+                                circuit.render_settings_mut().increase_column_gap();
                             }
                         },
                     }

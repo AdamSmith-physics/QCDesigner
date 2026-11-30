@@ -1,6 +1,7 @@
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::components::LatexLabel;
 use crate::models::{RenderSettings, Gate};
 use crate::utils::constants::gate_button as constants;
 use crate::utils::dimensions;
@@ -13,7 +14,8 @@ use crate::utils::dimensions;
 // function free of any view-type dependency.
 pub fn gate_button(
     render_settings: RenderSettings,
-    gate: Gate,
+    gate: &Gate,
+    latex_label: &Entity<LatexLabel>,
     is_selected: bool,
     on_click:    impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -45,10 +47,10 @@ pub fn gate_button(
                 .border_color(constants::BUTTON_SELECTED)
         })
         .cursor_pointer()
-        .child(if gate.render_latex() {
-            gate.latex_label().clone().into_any_element()
+        .child(if gate.render_latex {
+            latex_label.clone().into_any_element()
         } else {
-            gate.label.clone().unwrap_or_default().into_any_element()
+            gate.label.clone().into_any_element()
         })
         .on_mouse_up(MouseButton::Left, on_click)
         .into_any_element()

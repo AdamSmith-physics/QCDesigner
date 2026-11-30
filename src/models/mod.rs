@@ -1,5 +1,6 @@
 mod app_settings;
 mod circuit;
+mod circuit_document;
 mod render_settings;
 mod gate;
 
