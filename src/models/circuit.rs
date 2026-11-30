@@ -5,7 +5,7 @@ use super::circuit_document::CircuitDocument;
 use super::editor_state::EditorState;
 use crate::components::LatexLabel;
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, constants::gate_button};
+use crate::utils::{Coordinate, GateId, constants::gate_button};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -26,10 +26,10 @@ impl Circuit {
         &mut self.document.render_settings
     }
 
-    /// Place `operation` at the pending cell, select the new gate and clear the
+    /// Place a single-qubit gate with the preset `label` at the pending cell, select the new gate and clear the
     /// pending cell. Does nothing when there is no pending cell.
-    pub fn place_at_pending(&mut self, operation: GateType, cx: &mut App) {
-        if let Some(id) = self.editor.place_at_pending(&mut self.document, operation) {
+    pub fn place_at_pending(&mut self, label: &str, cx: &mut App) {
+        if let Some(id) = self.editor.place_at_pending(&mut self.document, label) {
             self.selection_epoch += 1;
             self.resize_notice = None;
             let label = self.document.gate(id).unwrap().label.clone();
@@ -91,7 +91,6 @@ impl Circuit {
             .editor
             .selected()
             .and_then(|id| self.document.gate_mut(id))
-            .filter(|gate| gate.operation().label_editable())
         {
             gate.label = text.to_string();
             self.labels[&gate.id()].update(cx, |label, cx| label.set_latex(text, cx));

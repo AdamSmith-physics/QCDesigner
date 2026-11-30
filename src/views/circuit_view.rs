@@ -1,7 +1,6 @@
 use gpui_kit::*;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, dimensions, constants::pending_cell};
-use gpui_kit::prelude::FluentBuilder;
+use crate::utils::{Coordinate, dimensions};
 use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, gate_button };
 
 // --- end of imports ---
@@ -104,6 +103,7 @@ impl Render for CircuitView {
                     None => {
                         col_elems.push(add_gate_button(
                             render_settings,
+                            pending == Some(coord),
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                                     circ.click_empty_cell(coord);
@@ -122,9 +122,6 @@ impl Render for CircuitView {
             col_divs.push(
                 div()
                     .flex()
-                    .when(pending.is_some_and(|cell| cell.column == col), |this| {
-                        this.bg(pending_cell::HIGHLIGHT)
-                    })
                     .flex_col()
                     .items_center()
                     .gap(px(render_settings.row_gap))
@@ -140,15 +137,6 @@ impl Render for CircuitView {
                 for row in 0..num_rows {
                     let y = bounds.origin.y
                         + px(row as f32 * (render_settings.gate_size + render_settings.row_gap) + render_settings.gate_size / 2.0);
-                    if pending.is_some_and(|cell| cell.row == row) {
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: point(bounds.origin.x, y - px(render_settings.gate_size / 2.0)),
-                                size:   size(bounds.size.width, px(render_settings.gate_size)),
-                            },
-                            pending_cell::HIGHLIGHT,
-                        ));
-                    }
                     window.paint_quad(fill(
                         Bounds {
                             origin: point(bounds.origin.x, y - px(render_settings.line_thickness / 2.0)),

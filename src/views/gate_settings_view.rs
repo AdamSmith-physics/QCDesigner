@@ -103,7 +103,6 @@ impl Render for GateSettingsView {
         let selected_gate = circuit.selected_gate();
         let render_latex = selected_gate.map(|gate| gate.render_latex).unwrap_or(false);
         let operation = selected_gate.map(|gate| gate.operation().clone());
-        let label_editable = operation.as_ref().is_some_and(|op| op.label_editable());
         let selected_id = selected_gate.map(|gate| gate.id());
 
         // Div to be shown if no gate is selected
@@ -130,7 +129,7 @@ impl Render for GateSettingsView {
                     ))
             );
 
-        if label_editable {
+        {
             some_div = some_div
                 .child(
                     h_flex()

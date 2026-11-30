@@ -1,12 +1,11 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    Disableable, Sizable,
-    button::*,
     tab::TabBar,
+    tooltip::Tooltip,
     h_flex, v_flex,
 };
 use crate::models::Circuit;
-use crate::utils::{GateType, constants};
+use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
 pub struct GateSelectorView {
@@ -25,26 +24,48 @@ impl GateSelectorView {
         }
     }
 
+    /// A fixed-style single-qubit gate box that places a gate with `label`.
     fn palette_entry(
         &self,
         id: &'static str,
         label: &'static str,
-        operation: GateType,
+        tooltip: &'static str,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        Button::new(id)
-            .small()
-            .label(label)
-            .disabled(!enabled)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.circuit.update(cx, |circuit, cx| {
-                    circuit.place_at_pending(operation.clone(), cx);
-                    cx.notify();
-                });
-                // Keep the click from reaching the background deselect handler.
-                cx.stop_propagation();
-            }))
+        let entry = div()
+            .id(id)
+            .flex()
+            .justify_center()
+            .items_center()
+            .w(px(gate_selector::BOX_SIZE))
+            .h(px(gate_selector::BOX_SIZE))
+            .rounded(px(gate_selector::BOX_CORNER_RADIUS))
+            .border(px(gate_selector::BOX_BORDER_WIDTH))
+            .border_color(gate_button::BUTTON_FG)
+            .bg(gate_button::BUTTON_BG)
+            .text_color(gate_button::BUTTON_FG)
+            .child(label)
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx));
+
+        if enabled {
+            entry
+                .cursor_pointer()
+                .hover(|style| style.shadow(vec![gate_button::BOX_SHADOW]))
+                .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                    this.circuit.update(cx, |circuit, cx| {
+                        circuit.place_at_pending(label, cx);
+                        cx.notify();
+                    });
+                    // Keep the click from reaching the background deselect handler.
+                    cx.stop_propagation();
+                }))
+        } else {
+            // Swallow clicks so a disabled entry doesn't deselect via the background.
+            entry
+                .opacity(gate_selector::BOX_DISABLED_OPACITY)
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        }
     }
 }
 
@@ -73,8 +94,8 @@ impl Render for GateSelectorView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(self.palette_entry("palette-h", "H", GateType::Hadamard, has_pending, cx))
-                            .child(self.palette_entry("palette-custom", "Custom (U)", GateType::SingleQubit, has_pending, cx))
+                            .child(self.palette_entry("palette-h", gate_selector::H_LABEL, gate_selector::H_TOOLTIP, has_pending, cx))
+                            .child(self.palette_entry("palette-custom", gate_selector::CUSTOM_LABEL, gate_selector::CUSTOM_TOOLTIP, has_pending, cx))
                     )
             )
     }

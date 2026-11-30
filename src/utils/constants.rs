@@ -14,6 +14,15 @@ pub mod root_view {
 
 pub mod gate_selector {
     pub const PANEL_TITLE: &str = "Gate Palette";
+    /// Palette boxes use fixed styling, independent of the figure's render settings.
+    pub const BOX_SIZE: f32 = 40.0;
+    pub const BOX_BORDER_WIDTH: f32 = 1.5;
+    pub const BOX_CORNER_RADIUS: f32 = 4.0;
+    pub const BOX_DISABLED_OPACITY: f32 = 0.35;
+    pub const H_LABEL: &str = "H";
+    pub const H_TOOLTIP: &str = "Hadamard";
+    pub const CUSTOM_LABEL: &str = "U";
+    pub const CUSTOM_TOOLTIP: &str = "Custom single-qubit gate";
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
     pub const PENDING_HINT: &str = "Choose a gate for the highlighted cell";
 }
@@ -22,8 +31,9 @@ pub mod gate_selector {
 pub mod pending_cell {
     use super::Hsla;
 
-    /// Tint for the pending cell's wire and column.
-    pub const HIGHLIGHT: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57, a: 0.18 };
+    // Faint blue marker for the pending cell's add-gate button.
+    pub const BG: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57, a: 0.12 };
+    pub const BORDER: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57, a: 0.6 };
 }
 
 

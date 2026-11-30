@@ -51,6 +51,7 @@ impl CircuitDocument {
         operation: GateType,
         column: usize,
         operands: Vec<usize>,
+        label: &str,
     ) -> Result<GateId, PlacementError> {
         if !operation.accepts_operand_count(operands.len()) {
             return Err(PlacementError::WrongOperandCount);
@@ -81,7 +82,7 @@ impl CircuitDocument {
             id: GateId::next(),
             column,
             operands,
-            label: operation.default_label().into(),
+            label: label.into(),
             operation,
             render_latex: false,
         };
@@ -122,15 +123,15 @@ mod tests {
     use crate::models::test_support::{lock_ids, raw};
 
     #[test]
-    fn default_labels_follow_the_operation() {
+    fn placement_uses_the_given_label() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let h = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
-        let u = doc.place(GateType::SingleQubit, 0, vec![1]).unwrap();
+        let h = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let u = doc.place(GateType::SingleQubit, 0, vec![1], "U").unwrap();
         assert_eq!(doc.gate(h).unwrap().label, "H");
         assert_eq!(doc.gate(u).unwrap().label, "U");
-        assert!(!GateType::Hadamard.label_editable());
-        assert!(GateType::SingleQubit.label_editable());
+        doc.gate_mut(h).unwrap().label = "X".into();
+        assert_eq!(doc.gate(h).unwrap().label, "X");
     }
 
     #[test]
@@ -139,9 +140,9 @@ mod tests {
         assert!(CircuitDocument::new(0, 1).is_none());
         assert!(CircuitDocument::new(1, 0).is_none());
         let mut doc = CircuitDocument::new(1, 2).unwrap();
-        assert!(doc.place(GateType::SingleQubit, 1, vec![0]).is_ok());
+        assert!(doc.place(GateType::SingleQubit, 1, vec![0], "U").is_ok());
         assert_eq!(
-            doc.place(GateType::SingleQubit, 2, vec![0]),
+            doc.place(GateType::SingleQubit, 2, vec![0], "U"),
             Err(PlacementError::OutsideGrid)
         );
     }
@@ -150,7 +151,7 @@ mod tests {
     fn preserves_role_order_identity_and_figure_data() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let id = doc.place(GateType::CNOT, 1, vec![2, 0]).unwrap();
+        let id = doc.place(GateType::CNOT, 1, vec![2, 0], "U").unwrap();
         let gate = doc.gate_mut(id).unwrap();
         assert_eq!(gate.operation, GateType::CNOT);
         assert_eq!(gate.operands, [2, 0]);
@@ -164,14 +165,14 @@ mod tests {
         assert!(removed.render_latex);
         assert!(doc.gate(id).is_none());
         assert!(doc.remove(id).is_none());
-        assert_ne!(doc.place(GateType::CNOT, 1, vec![2, 0]).unwrap(), id);
+        assert_ne!(doc.place(GateType::CNOT, 1, vec![2, 0], "U").unwrap(), id);
     }
 
     #[test]
     fn rejects_invalid_placements_and_orphaning_resizes_atomically() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let id = doc.place(GateType::SingleQubit, 0, vec![1]).unwrap();
+        let id = doc.place(GateType::SingleQubit, 0, vec![1], "U").unwrap();
         for (operation, column, wires, error) in [
             (GateType::CNOT, 0, vec![0, 2], PlacementError::Occupied),
             (GateType::SingleQubit, 0, vec![1], PlacementError::Occupied),
@@ -201,7 +202,7 @@ mod tests {
                 PlacementError::OutsideGrid,
             ),
         ] {
-            assert_eq!(doc.place(operation, column, wires), Err(error));
+            assert_eq!(doc.place(operation, column, wires, "U"), Err(error));
             assert_eq!(doc.gates.len(), 1);
             assert_eq!(doc.gates[0].id(), id);
         }
@@ -211,14 +212,14 @@ mod tests {
         assert_eq!(doc.gates.len(), 1);
         assert_eq!(doc.gates[0].id(), id);
         assert!(doc.set_rows(2));
-        assert!(doc.place(GateType::SingleQubit, 0, vec![0]).is_ok());
+        assert!(doc.place(GateType::SingleQubit, 0, vec![0], "U").is_ok());
     }
 
     #[test]
     fn gate_at_respects_span_and_empty_columns() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let id = doc.place(GateType::CNOT, 2, vec![0, 1]).unwrap();
+        let id = doc.place(GateType::CNOT, 2, vec![0, 1], "U").unwrap();
         assert_eq!(doc.gate_at(Coordinate { row: 1, column: 2 }).unwrap().id(), id);
         // In the gate's column but outside its span.
         assert!(doc.gate_at(Coordinate { row: 2, column: 2 }).is_none());
@@ -230,12 +231,12 @@ mod tests {
     fn rejected_placement_does_not_consume_an_id() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let first = doc.place(GateType::SingleQubit, 0, vec![0]).unwrap();
+        let first = doc.place(GateType::SingleQubit, 0, vec![0], "U").unwrap();
         assert_eq!(
-            doc.place(GateType::SingleQubit, 0, vec![0]),
+            doc.place(GateType::SingleQubit, 0, vec![0], "U"),
             Err(PlacementError::Occupied)
         );
-        let second = doc.place(GateType::SingleQubit, 1, vec![0]).unwrap();
+        let second = doc.place(GateType::SingleQubit, 1, vec![0], "U").unwrap();
         assert_eq!(raw(second), raw(first) + 1);
     }
 }

@@ -43,15 +43,15 @@ impl EditorState {
         self.pending = None;
     }
 
-    /// Place a single-wire gate at the pending cell and select it.
+    /// Place a single-qubit gate with the preset `label` at the pending cell and select it.
     /// A rejected placement leaves the state unchanged.
     pub fn place_at_pending(
         &mut self,
         document: &mut CircuitDocument,
-        operation: GateType,
+        label: &str,
     ) -> Option<GateId> {
         let cell = self.pending?;
-        let id = document.place(operation, cell.column, vec![cell.row]).ok()?;
+        let id = document.place(GateType::SingleQubit, cell.column, vec![cell.row], label).ok()?;
         self.pending = None;
         self.selected = Some(id);
         Some(id)
@@ -89,7 +89,7 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        let id = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
+        let id = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         assert!(state.select(&doc, id));
         state.click_empty_cell(cell(1, 1));
         assert_eq!(state.pending(), Some(cell(1, 1)));
@@ -108,8 +108,8 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        let a = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
-        let b = doc.place(GateType::SingleQubit, 1, vec![1]).unwrap();
+        let a = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let b = doc.place(GateType::SingleQubit, 1, vec![1], "U").unwrap();
         state.click_empty_cell(cell(2, 2));
         assert!(state.select(&doc, a));
         assert_eq!((state.selected(), state.pending()), (Some(a), None));
@@ -127,12 +127,15 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        assert!(state.place_at_pending(&mut doc, GateType::Hadamard).is_none());
+        assert!(state.place_at_pending(&mut doc, "H").is_none());
         state.click_empty_cell(cell(1, 3));
-        let id = state.place_at_pending(&mut doc, GateType::Hadamard).unwrap();
+        let id = state.place_at_pending(&mut doc, "H").unwrap();
         assert_eq!((state.selected(), state.pending()), (Some(id), None));
         assert_eq!(doc.gate_at(cell(1, 3)).unwrap().id(), id);
         assert_eq!(doc.gate(id).unwrap().label, "H");
+        state.click_empty_cell(cell(2, 3));
+        let u = state.place_at_pending(&mut doc, "U").unwrap();
+        assert_eq!(doc.gate(u).unwrap().label, "U");
     }
 
     #[test]
@@ -140,13 +143,13 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        let first = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
+        let first = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         // Force a pending cell on an occupied cell (not reachable from the UI).
         state.pending = Some(cell(0, 0));
-        assert!(state.place_at_pending(&mut doc, GateType::Hadamard).is_none());
+        assert!(state.place_at_pending(&mut doc, "H").is_none());
         assert_eq!(state.pending(), Some(cell(0, 0)));
         state.click_empty_cell(cell(1, 0));
-        let next = state.place_at_pending(&mut doc, GateType::Hadamard).unwrap();
+        let next = state.place_at_pending(&mut doc, "H").unwrap();
         assert_eq!(raw(next), raw(first) + 1);
     }
 
@@ -155,14 +158,14 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        let id = doc.place(GateType::SingleQubit, 2, vec![1]).unwrap();
+        let id = doc.place(GateType::SingleQubit, 2, vec![1], "U").unwrap();
         state.select(&doc, id);
         assert!(state.remove(&mut doc, id).is_some());
         assert_eq!(state.selected(), None);
         assert!(doc.gate_at(cell(1, 2)).is_none());
         assert!(state.remove(&mut doc, id).is_none());
         state.click_empty_cell(cell(1, 2));
-        assert!(state.place_at_pending(&mut doc, GateType::Hadamard).is_some());
+        assert!(state.place_at_pending(&mut doc, "H").is_some());
     }
 
     #[test]
@@ -185,7 +188,7 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        let id = doc.place(GateType::Hadamard, 0, vec![2]).unwrap();
+        let id = doc.place(GateType::SingleQubit, 0, vec![2], "H").unwrap();
         state.click_empty_cell(cell(1, 1));
         assert!(!state.set_rows(&mut doc, 2));
         assert_eq!(doc.rows(), 3);
