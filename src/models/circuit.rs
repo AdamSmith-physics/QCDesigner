@@ -31,6 +31,7 @@ impl Circuit {
     pub fn place_at_pending(&mut self, operation: GateType, cx: &mut App) {
         if let Some(id) = self.editor.place_at_pending(&mut self.document, operation) {
             self.selection_epoch += 1;
+            self.resize_notice = None;
             let label = self.document.gate(id).unwrap().label.clone();
             let entity = cx.new(|_| {
                 LatexLabel::new(label, gate_button::LATEX_FONT_SIZE, gate_button::BUTTON_FG)
@@ -42,6 +43,7 @@ impl Circuit {
     pub fn remove_gate(&mut self, id: GateId) {
         if self.editor.remove(&mut self.document, id).is_some() {
             self.labels.remove(&id);
+            self.resize_notice = None;
         }
     }
 

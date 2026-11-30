@@ -78,7 +78,7 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::test_support::lock_ids;
+    use crate::models::test_support::{lock_ids, raw};
 
     fn cell(row: usize, column: usize) -> Coordinate {
         Coordinate { row, column }
@@ -140,11 +140,14 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
+        let first = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
         // Force a pending cell on an occupied cell (not reachable from the UI).
         state.pending = Some(cell(0, 0));
         assert!(state.place_at_pending(&mut doc, GateType::Hadamard).is_none());
         assert_eq!(state.pending(), Some(cell(0, 0)));
+        state.click_empty_cell(cell(1, 0));
+        let next = state.place_at_pending(&mut doc, GateType::Hadamard).unwrap();
+        assert_eq!(raw(next), raw(first) + 1);
     }
 
     #[test]
