@@ -10,6 +10,19 @@ pub enum GateType {
     Reset,
 }
 impl GateType {
+    /// Human-readable name for the inspector.
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::SingleQubit => "Single-qubit gate",
+            Self::TwoQubit => "Two-qubit gate",
+            Self::CNOT => "CNOT",
+            Self::Toffoli => "Toffoli",
+            Self::MultiQubit => "Multi-qubit gate",
+            Self::Measurement => "Measurement",
+            Self::Reset => "Reset",
+        }
+    }
+
     pub fn accepts_operand_count(&self, count: usize) -> bool {
         match self {
             Self::SingleQubit | Self::Measurement | Self::Reset => count == 1,

@@ -4,6 +4,7 @@ use gpui_kit::component::{
     input::{InputState, InputEvent, Input}, 
     separator::Separator,
     switch::Switch,
+    button::*,
     v_flex, h_flex,
 };
 use crate::models::Circuit;
@@ -101,6 +102,8 @@ impl Render for GateSettingsView {
         let circuit = self.circuit.read(cx);
         let selected_gate = circuit.selected_gate();
         let render_latex = selected_gate.map(|gate| gate.render_latex).unwrap_or(false);
+        let operation = selected_gate.map(|gate| gate.operation().clone());
+        let selected_id = selected_gate.map(|gate| gate.id());
 
         // Div to be shown if no gate is selected
         let none_div = v_flex()
@@ -110,7 +113,6 @@ impl Render for GateSettingsView {
              .items_center()
              .child("Please select a gate!");
 
-        
         // Settings shown when gate is selected
         let some_div = v_flex()
             .p_2()
@@ -121,35 +123,58 @@ impl Render for GateSettingsView {
                 h_flex()
                     .w_full()
                     .justify_start()
-                    .child("Gate Label")
+                    .child(format!(
+                        "Type: {}",
+                        operation.as_ref().map(|op| op.display_name()).unwrap_or_default()
+                    ))
             )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_start()
+                        .child("Gate Label")
+                )
+                .child(
+                    h_flex()
+                        .justify_center()
+                        .w_full()
+                        .child(Input::new(&self.label_input).cleanable(true))
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child("Render as LaTeX")
+                        .child(
+                            Switch::new("render-latex-switch")
+                                .small()
+                                .checked(render_latex)
+                                .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+                                    let checked = *checked;
+                                    this.circuit.update(cx, |circuit, cx| {
+                                        circuit.set_selected_render_latex(checked);
+                                        cx.notify();
+                                    });
+                                }))
+                        )
+                )
+            .child(Separator::horizontal().w_full().pt_2())
             .child(
-                h_flex()
-                    .justify_center()
-                    .w_full()
-                    .child(Input::new(&self.label_input).cleanable(true))
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .child("Render as LaTeX")
-                    .child(
-                        Switch::new("render-latex-switch")
-                            .small()
-                            .checked(render_latex)
-                            .on_click(cx.listener(|this, checked: &bool, _window, cx| {
-                                let checked = *checked;
-                                this.circuit.update(cx, |circuit, cx| {
-                                    circuit.set_selected_render_latex(checked);
-                                    cx.notify();
-                                });
-                            }))
-                    )
-            )
-            .child(Separator::horizontal().w_full().pt_2());
-
+                Button::new("delete-gate")
+                    .small()
+                    .label("Delete gate")
+                    .with_variant(ButtonVariant::Danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(id) = selected_id {
+                            this.circuit.update(cx, |circuit, cx| {
+                                circuit.remove_gate(id);
+                                cx.notify();
+                            });
+                        }
+                        cx.stop_propagation();
+                    }))
+            );
 
         match selected_gate {
             Some(_) => {

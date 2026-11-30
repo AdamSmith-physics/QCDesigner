@@ -2,6 +2,7 @@ use gpui_kit::*;
 
 use crate::models::RenderSettings;
 use crate::utils::constants::add_gate_button as constants;
+use crate::utils::constants::pending_cell;
 
 // --- add_gate_button ---
 //
@@ -12,8 +13,12 @@ use crate::utils::constants::add_gate_button as constants;
 // Visual layers:
 //    1. Outer div   — white background + grey border; fades in on hover.
 //    2. Cross canvas — centred "+"; invisible at idle, revealed on hover.
+//
+// When `is_pending` is set, the button is shown persistently (not only on
+// hover) with a faint blue fill and border to mark the pending cell.
 pub fn add_gate_button(
     render_settings: RenderSettings,
+    is_pending: bool,
     on_click:    impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let cross_canvas = canvas(
@@ -37,9 +42,9 @@ pub fn add_gate_button(
         .h(px(render_settings.gate_size))
         .rounded(px(render_settings.corner_radius))
         .border(px(render_settings.line_thickness))
-        .border_color(constants::BUTTON_FG)
-        .bg(constants::BUTTON_BG)
-        .opacity(constants::OPACITY_IDLE)
+        .border_color(if is_pending { pending_cell::BORDER } else { constants::BUTTON_FG })
+        .bg(if is_pending { pending_cell::BG } else { constants::BUTTON_BG })
+        .opacity(if is_pending { constants::OPACITY_HOVER } else { constants::OPACITY_IDLE })
         .hover(|style| style.opacity(constants::OPACITY_HOVER))
         .cursor_pointer()
         .child(cross_layer)

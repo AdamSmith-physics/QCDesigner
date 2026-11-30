@@ -30,7 +30,7 @@ pub struct RootView {
 
 impl RootView {
     
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let circuit = cx.new(|_| Circuit::default());
         
         let circuit_view = cx.new(|cx| {
@@ -45,6 +45,18 @@ impl RootView {
         let gate_settings_view = cx.new(|cx| {
             GateSettingsView::new(circuit.clone(), window, cx)
         });
+
+        // Show the Gate settings tab whenever a gate is selected (placement or
+        // clicking a gate, including the one already selected).
+        let mut last_epoch = circuit.read(cx).selection_epoch();
+        cx.observe(&circuit, move |this, circuit, cx| {
+            let epoch = circuit.read(cx).selection_epoch();
+            if epoch != last_epoch {
+                last_epoch = epoch;
+                this.active_tab_ix = 0;
+                cx.notify();
+            }
+        }).detach();
 
         Self { 
             circuit_view: circuit_view,

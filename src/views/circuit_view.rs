@@ -32,9 +32,10 @@ impl CircuitView {
         }
     }
 
+    /// Clear both the gate selection and the pending cell.
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.circuit.update(cx, |circ, cx| {
-            circ.deselect_gate();
+            circ.clear_selection();
             cx.notify();
         });
     }
@@ -70,6 +71,7 @@ impl Render for CircuitView {
         let render_settings = document.render_settings;
         let num_rows = document.rows();
         let num_cols = document.columns();
+        let pending = circuit.pending_cell();
         
         let mut col_divs: Vec<AnyElement> = Vec::new();
         for col in 0..num_cols {
@@ -89,7 +91,6 @@ impl Render for CircuitView {
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                                     circ.select_gate(gate_id);
-                                    println!("button clicked!");
                                     cx.notify();
                                 });
                                 // Prevent this from bubbling up to RootView's
@@ -102,10 +103,10 @@ impl Render for CircuitView {
                     None => {
                         col_elems.push(add_gate_button(
                             render_settings,
+                            pending == Some(coord),
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                    circ.add_gate(coord, cx);
-                                    println!("button clicked!");
+                                    circ.click_empty_cell(coord);
                                     cx.notify();
                                 });
                                 // See note above: keep this click from

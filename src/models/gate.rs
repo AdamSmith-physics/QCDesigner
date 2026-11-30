@@ -16,6 +16,10 @@ impl Gate {
         self.id
     }
 
+    pub fn operation(&self) -> &GateType {
+        &self.operation
+    }
+
     pub fn span(&self) -> RangeInclusive<usize> {
         // CircuitDocument accepts only gates with at least one operand.
         let top = *self.operands.iter().min().unwrap();

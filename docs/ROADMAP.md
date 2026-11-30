@@ -6,7 +6,7 @@ Keep one milestone active. When implementation or user feedback changes a produc
 
 ## Placement and inspection
 
-- Click an empty cell to highlight a wire and column, then choose a gate from the bottom palette. Select the new gate and open its properties in the right panel immediately. Clicking any part of an existing gate selects it. Circuit-wide settings have their own tab.
+- Click an empty cell to mark it, then choose a gate from the bottom palette. Select the new gate and open its properties in the right panel immediately. Clicking any part of an existing gate selects it. Circuit-wide settings have their own tab.
 - For controlled gates, assign the clicked wire to the first control. Fill the remaining roles with the nearest legal wires in that column, preferring the wire below on a tie. Show named operand fields in the inspector and offer a control/target swap for CNOT.
 - Reserve every cell from the top to the bottom of a gate, including any wires crossed by its connector. Gates can share a column when their spans are disjoint. Disable a palette entry and explain why when no legal placement exists. Reject an invalid reassignment while preserving the existing gate.
 
@@ -26,7 +26,7 @@ Each row is one issue. Deliver each new gate family with its inspector, canvas d
 | --- | --- | --- |
 | 6 | Save and reopen editable projects | File → Save and Open round-trip a versioned document with gate roles, labels, grid dimensions, and figure settings. Reopening reproduces the same figure. |
 | 7 | Undo and redo | Each placement, deletion, committed property edit, or resize takes one undo step. Restore or retain a valid selection. |
-| 8 | Standard single-qubit palette | Add I, X, Y, Z, S, S†, T, T†, Rx, Ry, and Rz alongside H and the custom gate. Store rotation angles separately from display labels. |
+| 8 | Standard single-qubit palette | Add I, X, Y, Z, S, S†, T, T†, Rx, Ry, and Rz alongside H and the custom gate. Fixed gates such as H, X and S are custom single-qubit gates with preset, editable labels. Store rotation angles separately from display labels. |
 | 9 | Controlled and exchange gates | Add CZ, SWAP, controlled phase, and Toffoli using the existing span rules. Expose the controlled-phase angle and Toffoli's two controls and target. |
 | 10 | Interaction rotations and general blocks | Add RXX, RYY, and RZZ with editable angles. Start a labeled multi-qubit block on two adjacent wires and allow editing its contiguous range. |
 | 11 | Wire labels and initial states | Allow plain-text and math labels per wire, including initial states. Account for their measured width on the canvas and in exports. |
