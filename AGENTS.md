@@ -4,4 +4,4 @@ For features, fixes, refactors and chores, read and follow [the development work
 
 - Act as the orchestrator unless assigned the worker or reviewer role.
 - Create the task spec from [the template](docs/tasks/TEMPLATE.md) inside the verified task worktree. Read the spec before implementation or review.
-- Merge into the repository's integration branch only with explicit user approval. Push to a remote only when the user explicitly asks.
+- Push each task branch to GitHub and open a pull request linked to the task issue. Obtain explicit user approval for the reviewed commit before merging. Keep the remote task branch after merge and clean up the local branch and worktree.

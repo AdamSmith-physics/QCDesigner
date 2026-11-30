@@ -52,8 +52,10 @@ Verify that the worktree HEAD matches the supplied commit and check for outstand
 ## Resolve findings and integrate
 
 1. The orchestrator evaluates findings and returns accepted issues to the worker. The worker fixes them, reruns verification and commits the fixes. Give the reviewer the new commit ID for another review of the full task diff.
-2. Present the task branch, reviewed commit, changes, check results, reviewer outcome and remaining risks. Ask for explicit user approval before merging into the integration branch.
-3. After approval, confirm the branch tip still matches the reviewed commit. If it changed, return the new tip for verification and review before seeking approval. Merge the approved change using the repository's usual process, run integration checks and keep the task spec as project history.
-4. After successful integration, confirm the worktree has no outstanding work, then remove it from the canonical checkout with `git worktree remove <worktree>` and delete the merged local branch with `git branch -d <task-branch>`. Preserve uncommitted user work and report any cleanup conflict.
+2. Push the reviewed task branch to GitHub and open a pull request against the integration branch. Link its task issue in the description. For follow-up commits, update the same branch and pull request.
+3. Present the pull request, reviewed commit, changes, check results, reviewer outcome and remaining risks. Ask for explicit user approval before merging into the integration branch.
+4. After approval, confirm the pull request head still matches the reviewed commit. If it changed, return the new tip for verification and review before seeking approval. Merge the pull request using the reviewed commit as the expected head. Update the local integration branch and run integration checks.
+5. Keep the remote task branch at the reviewed commit. If GitHub automatically deleted it, recreate it at that commit. If the branch points elsewhere, preserve it and report the discrepancy.
+6. After successful integration, confirm the worktree has no outstanding work, then remove it from the canonical checkout with `git worktree remove <worktree>` and delete the merged local branch with `git branch -d <task-branch>`. Preserve uncommitted user work and report any cleanup conflict.
 
-Push only when the user explicitly asks. Never force-push, rewrite shared history or discard user work.
+Never force-push, rewrite shared history or discard user work.
