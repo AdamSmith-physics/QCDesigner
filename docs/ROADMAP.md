@@ -1,0 +1,43 @@
+# QCDesigner development roadmap
+
+**Active milestone: build a Bell circuit and export a paper-ready SVG.** In the editor, place H on the first wire, add a CNOT in the next column with the first wire as its control, and export the figure. At the start of this milestone, clicking an empty cell inserts a generic U, and the Export button has no file-writing handler.
+
+Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
+
+## Placement and inspection
+
+- Click an empty cell to highlight a wire and column, then choose a gate from the bottom palette. Select the new gate and open its properties in the right panel immediately. Clicking any part of an existing gate selects it. Circuit-wide settings have their own tab.
+- For controlled gates, assign the clicked wire to the first control. Fill the remaining roles with the nearest legal wires in that column, preferring the wire below on a tie. Show named operand fields in the inspector and offer a control/target swap for CNOT.
+- Reserve every cell from the top to the bottom of a gate, including any wires crossed by its connector. Gates can share a column when their spans are disjoint. Disable a palette entry and explain why when no legal placement exists. Reject an invalid reassignment while preserving the existing gate.
+
+## Tasks for the first figure
+
+1. **Track the workflow and roadmap.** Preserve the repository instructions, development workflow, and task template so future worktrees inherit them. [Bootstrap issue](https://github.com/AdamSmith-physics/QCDesigner/issues/14)
+2. **Separate the circuit document from editor state.** Store stable gate IDs, typed operations, columns, ordered operands, labels, and figure settings in the document. Keep selection and GPUI's compiled-label cache in the editor. Verify placement, removal, and validation without a window, and preserve plain-text and LaTeX label rendering.
+3. **Implement cell-first placement for H and a custom single-qubit gate.** Support the palette-to-inspector flow, editing a custom U label, switching selection, and deleting the selected gate. Prevent a grid resize from silently hiding an operation.
+4. **Add CNOT placement, drawing, and inspection.** Draw its control dot, connector, and target, with hit regions that all select the same gate. Allow changes to either operand, including reversing their order. Introduce shared Rust layout calculations for wire centers, column widths, gate bounds, label measurements, and hit regions.
+5. **Implement native SVG export.** Connect the Export button to a Rust writer that produces a standalone vector figure. Use the canvas layout geometry, label measurements, and figure settings so wide labels, strokes, symbols, and spacing match the editor. Crop unused outer columns, retain intentional gaps between operations, and omit selection highlights and editing controls.
+
+## Ordered follow-up work
+
+Each row is one issue. Deliver each new gate family with its inspector, canvas drawing, and SVG output.
+
+| Order | Change | Acceptance |
+| --- | --- | --- |
+| 6 | Save and reopen editable projects | File → Save and Open round-trip a versioned document with gate roles, labels, grid dimensions, and figure settings. Reopening reproduces the same figure. |
+| 7 | Undo and redo | Each placement, deletion, committed property edit, or resize takes one undo step. Restore or retain a valid selection. |
+| 8 | Standard single-qubit palette | Add I, X, Y, Z, S, S†, T, T†, Rx, Ry, and Rz alongside H and the custom gate. Store rotation angles separately from display labels. |
+| 9 | Controlled and exchange gates | Add CZ, SWAP, controlled phase, and Toffoli using the existing span rules. Expose the controlled-phase angle and Toffoli's two controls and target. |
+| 10 | Interaction rotations and general blocks | Add RXX, RYY, and RZZ with editable angles. Start a labeled multi-qubit block on two adjacent wires and allow editing its contiguous range. |
+| 11 | Wire labels and initial states | Allow plain-text and math labels per wire, including initial states. Account for their measured width on the canvas and in exports. |
+| 12 | Measurement and classical wires | Draw measurement symbols and whole classical wires. Allow a wire to become classical after a measurement while preserving its earlier appearance. |
+| 13 | Quantikz export | Generate an editable LaTeX quantikz environment for the supported gates, wire labels, and measurements. Compile representative output. [Quantikz package](https://ctan.org/pkg/quantikz) |
+| 14 | Measurement feedback | Represent an explicit measurement result and a later operation conditioned on it. Show the relationship in the inspector, canvas, SVG, and Quantikz. |
+
+**Optional exporters.** Add standalone TikZ for papers that need figures without the Quantikz dependency. For executable circuits, prioritize OpenQASM 3, followed by Qiskit Python if direct scripts are useful. Report the specific operation that prevents translation, such as a labeled custom block with no mathematical definition. [OpenQASM specification](https://openqasm.com/)
+
+## Reference circuits and verification
+
+For the first milestone, build the Bell circuit through the UI, swap the CNOT operands in the inspector, then restore the first wire as control. Export with the CNOT selected. Open the SVG independently and compare the gate positions, control and target, wire spacing, and label placement with the canvas. Check that only the figure appears in the exported file.
+
+Keep the Bell circuit and its reversed-CNOT variant as regression cases. Add a blocked nonadjacent CNOT, a parameterized gate, a wide math label, and a measured circuit as those features land. Reuse these examples for Rust model tests, SVG geometry checks, project round trips, and compiled Quantikz checks.
