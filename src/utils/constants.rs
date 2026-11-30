@@ -23,6 +23,13 @@ pub mod gate_selector {
     pub const H_TOOLTIP: &str = "Hadamard";
     pub const CUSTOM_LABEL: &str = "U";
     pub const CUSTOM_TOOLTIP: &str = "Custom single-qubit gate";
+    pub const CNOT_TOOLTIP: &str = "CNOT";
+    /// Palette CNOT glyph, in the 40 px box's coordinates.
+    pub const CNOT_GLYPH_CONTROL_Y: f32 = 11.0;
+    pub const CNOT_GLYPH_CONTROL_RADIUS: f32 = 3.0;
+    pub const CNOT_GLYPH_TARGET_Y: f32 = 26.0;
+    pub const CNOT_GLYPH_TARGET_RADIUS: f32 = 6.5;
+    pub const CNOT_UNAVAILABLE: &str = "CNOT needs a free wire directly above or below";
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
     pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }

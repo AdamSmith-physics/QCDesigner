@@ -1,7 +1,8 @@
 use gpui_kit::*;
+use crate::layout;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, dimensions};
-use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, gate_button };
+use crate::utils::{Coordinate, GateType, dimensions};
+use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, cnot_button, gate_button };
 
 // --- end of imports ---
 
@@ -81,24 +82,32 @@ impl Render for CircuitView {
                 let coord = Coordinate {row: row, column: col};
 
                 match document.gate_at(coord) {
+                    // A multi-row gate is one element at the top row of its
+                    // span; the rows it covers get no element of their own.
+                    Some(gate) if *gate.span().start() != row => {}
                     Some(gate) => {
                         let gate_id = gate.id();
-                        col_elems.push(gate_button(
-                            render_settings,
-                            gate,
-                            circuit.latex_label(gate_id),
-                            circuit.is_selected(gate_id),
-                            cx.listener(move |this: &mut CircuitView, _, _, cx| {
-                                this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                    circ.select_gate(gate_id);
-                                    cx.notify();
-                                });
-                                // Prevent this from bubbling up to RootView's
-                                // click-away handler, which would immediately
-                                // deselect the gate we just selected.
-                                cx.stop_propagation();
-                            }),
-                        ));
+                        let on_click = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                            this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
+                                circ.select_gate(gate_id);
+                                cx.notify();
+                            });
+                            // Prevent this from bubbling up to RootView's
+                            // click-away handler, which would immediately
+                            // deselect the gate we just selected.
+                            cx.stop_propagation();
+                        });
+                        let is_selected = circuit.is_selected(gate_id);
+                        col_elems.push(match gate.operation() {
+                            GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
+                            _ => gate_button(
+                                render_settings,
+                                gate,
+                                circuit.latex_label(gate_id),
+                                is_selected,
+                                on_click,
+                            ),
+                        });
                     }
                     None => {
                         col_elems.push(add_gate_button(
@@ -136,7 +145,7 @@ impl Render for CircuitView {
             move |bounds, _state, window, _cx| {
                 for row in 0..num_rows {
                     let y = bounds.origin.y
-                        + px(row as f32 * (render_settings.gate_size + render_settings.row_gap) + render_settings.gate_size / 2.0);
+                        + px(row as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0);
                     window.paint_quad(fill(
                         Bounds {
                             origin: point(bounds.origin.x, y - px(render_settings.line_thickness / 2.0)),

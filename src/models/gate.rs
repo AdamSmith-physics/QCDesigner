@@ -20,6 +20,17 @@ impl Gate {
         &self.operation
     }
 
+    // Used by the layout module, which only tests exercise for now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn column(&self) -> usize {
+        self.column
+    }
+
+    /// Ordered operands; for CNOT `[control, target]`.
+    pub fn operands(&self) -> &[usize] {
+        &self.operands
+    }
+
     pub fn span(&self) -> RangeInclusive<usize> {
         // CircuitDocument accepts only gates with at least one operand.
         let top = *self.operands.iter().min().unwrap();

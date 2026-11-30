@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use super::circuit_document::CircuitDocument;
 use super::editor_state::EditorState;
 use crate::components::LatexLabel;
+use super::circuit_document::PlacementError;
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, constants::gate_button};
+use crate::utils::{Coordinate, GateId, GateType, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -14,6 +15,8 @@ pub struct Circuit {
     labels: HashMap<GateId, Entity<LatexLabel>>,
     editor: EditorState,
     resize_notice: Option<SharedString>,
+    /// Why the last operand change for the selected gate was rejected.
+    operand_notice: Option<SharedString>,
     selection_epoch: u64,
 }
 
@@ -26,12 +29,16 @@ impl Circuit {
         &mut self.document.render_settings
     }
 
-    /// Place a single-qubit gate with the preset `label` at the pending cell, select the new gate and clear the
-    /// pending cell. Does nothing when there is no pending cell.
-    pub fn place_at_pending(&mut self, label: &str, cx: &mut App) {
-        if let Some(id) = self.editor.place_at_pending(&mut self.document, label) {
+    /// Place `operation` with the preset `label` at the pending cell, select the new gate and clear the
+    /// pending cell. Does nothing when there is no pending cell or no legal placement.
+    ///
+    /// This is the only placement path, so every gate gets a label entity here,
+    /// including a CNOT whose label is never shown.
+    pub fn place_at_pending(&mut self, operation: GateType, label: &str, cx: &mut App) {
+        if let Some(id) = self.editor.place_at_pending(&mut self.document, operation, label) {
             self.selection_epoch += 1;
             self.resize_notice = None;
+            self.operand_notice = None;
             let label = self.document.gate(id).unwrap().label.clone();
             let entity = cx.new(|_| {
                 LatexLabel::new(label, gate_button::LATEX_FONT_SIZE, gate_button::BUTTON_FG)
@@ -44,6 +51,7 @@ impl Circuit {
         if self.editor.remove(&mut self.document, id).is_some() {
             self.labels.remove(&id);
             self.resize_notice = None;
+            self.operand_notice = None;
         }
     }
 
@@ -58,12 +66,85 @@ impl Circuit {
     pub fn select_gate(&mut self, id: GateId) {
         if self.editor.select(&self.document, id) {
             self.selection_epoch += 1;
+            self.operand_notice = None;
         }
     }
 
     /// Clear both the gate selection and the pending cell.
     pub fn clear_selection(&mut self) {
         self.editor.clear();
+        self.operand_notice = None;
+    }
+
+    /// Why a CNOT can't be placed at the pending cell, or `None` when it can
+    /// (or when there is no pending cell).
+    pub fn cnot_unavailable_reason(&self) -> Option<&'static str> {
+        let cell = self.editor.pending()?;
+        self.document
+            .cnot_target(cell)
+            .is_none()
+            .then_some(gate_selector::CNOT_UNAVAILABLE)
+    }
+
+    pub fn operand_notice(&self) -> Option<&SharedString> {
+        self.operand_notice.as_ref()
+    }
+
+    /// Reassign the selected gate's ordered operands. A rejected change keeps
+    /// the gate unchanged and records an explanation in `operand_notice`.
+    pub fn set_selected_operands(&mut self, operands: Vec<usize>) {
+        let Some(id) = self.editor.selected() else { return };
+        self.operand_notice = match self.document.set_operands(id, operands) {
+            Ok(()) => None,
+            Err(PlacementError::RepeatedOperand) => {
+                Some("Control and target must be on different wires.".into())
+            }
+            Err(PlacementError::OutsideGrid) => Some(self.outside_grid_notice()),
+            Err(PlacementError::Occupied) => Some(
+                "That would cross another gate in this column. Move or delete it first.".into(),
+            ),
+            Err(PlacementError::WrongOperandCount | PlacementError::UnknownGate) => {
+                Some("This gate can't use those wires.".into())
+            }
+        };
+    }
+
+    fn outside_grid_notice(&self) -> SharedString {
+        format!("Choose a wire from 0 to {}.", self.document.rows() - 1).into()
+    }
+
+    /// Set operand `index` of the selected gate to `wire`, keeping the others.
+    /// Negative wires are rejected like any other wire outside the grid.
+    pub fn set_selected_operand(&mut self, index: usize, wire: i64) {
+        let Some(mut operands) = self.selected_gate().map(|gate| gate.operands().to_vec()) else {
+            return;
+        };
+        if index >= operands.len() {
+            return;
+        }
+        match usize::try_from(wire) {
+            Ok(wire) => {
+                operands[index] = wire;
+                self.set_selected_operands(operands);
+            }
+            Err(_) => self.operand_notice = Some(self.outside_grid_notice()),
+        }
+    }
+
+    /// Like `set_selected_operand`, from text typed into an operand field.
+    pub fn set_selected_operand_text(&mut self, index: usize, text: &str) {
+        match text.trim().parse::<i64>() {
+            Ok(wire) => self.set_selected_operand(index, wire),
+            Err(_) => self.operand_notice = Some("Enter a whole wire number.".into()),
+        }
+    }
+
+    /// Swap a two-operand gate's operands (for CNOT, control and target).
+    /// Always legal, because the span is unchanged.
+    pub fn swap_selected_operands(&mut self) {
+        if let Some(operands) = self.selected_gate().map(|gate| gate.operands().to_vec()) {
+            self.set_selected_operands(operands.into_iter().rev().collect());
+        }
     }
 
     /// Increments each time a gate is selected, even if it was already selected,
@@ -127,5 +208,54 @@ impl Circuit {
 
     pub fn decrease_rows(&mut self) {
         self.set_rows(self.document.rows() as i64 - 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::test_support::lock_ids;
+
+    #[test]
+    fn operand_edits_explain_rejections_and_keep_the_gate() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let id = circuit.document.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
+        circuit.document.place(GateType::SingleQubit, 1, vec![2], "U").unwrap();
+        circuit.select_gate(id);
+        let operands = |circuit: &Circuit| circuit.selected_gate().unwrap().operands().to_vec();
+
+        circuit.swap_selected_operands();
+        assert_eq!(operands(&circuit), [1, 0]);
+        circuit.swap_selected_operands();
+        assert_eq!(operands(&circuit), [0, 1]);
+        assert!(circuit.operand_notice().is_none());
+
+        for (index, wire) in [(1, 0), (1, 2), (1, 3), (0, -1)] {
+            circuit.set_selected_operand(index, wire);
+            assert!(circuit.operand_notice().is_some(), "{index} {wire}");
+            assert_eq!(operands(&circuit), [0, 1]);
+            assert_eq!(circuit.selected_gate().unwrap().id(), id);
+        }
+        circuit.set_selected_operand_text(1, "two");
+        assert!(circuit.operand_notice().is_some());
+
+        // A legal change clears the notice.
+        circuit.document.remove(circuit.document.gate_at(Coordinate { row: 2, column: 1 }).unwrap().id());
+        circuit.set_selected_operand_text(1, " 2 ");
+        assert_eq!(operands(&circuit), [0, 2]);
+        assert!(circuit.operand_notice().is_none());
+    }
+
+    #[test]
+    fn cnot_palette_reason_follows_the_pending_cell() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        assert_eq!(circuit.cnot_unavailable_reason(), None);
+        circuit.click_empty_cell(Coordinate { row: 1, column: 0 });
+        assert_eq!(circuit.cnot_unavailable_reason(), None);
+        circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        circuit.document.place(GateType::SingleQubit, 0, vec![2], "H").unwrap();
+        assert_eq!(circuit.cnot_unavailable_reason(), Some(gate_selector::CNOT_UNAVAILABLE));
     }
 }
