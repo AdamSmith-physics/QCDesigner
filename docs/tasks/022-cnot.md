@@ -23,17 +23,15 @@ Current state after task 019:
   - bounds for each gate: single-qubit gates get a box; CNOT gets the control dot centre and radius, the target circle centre and radius, and the connector segment;
   - hit regions mapping rectangles to `GateId`, plus a lookup from a point to a gate, if any. Every part of a CNOT (dot, connector, target) maps to the same gate;
   - the bounds of the empty-cell buttons.
-- Label measurement:
-  - LaTeX labels use the width and height the `LatexLabel` already compiles.
-  - Plain-text labels are measured once, with GPUI's text system at the label font and size, when the label changes. Do not measure every frame.
-  - The layout function receives these sizes as plain data, for example `HashMap<GateId, Size>` or a closure, so it stays testable without a window.
+- Label sizes are passed to the layout function as plain data, for example `HashMap<GateId, Size>`, so it stays testable without a window. Producing those sizes in the app is deferred to SVG export (task 5), which is their first consumer. That means measuring plain-text labels with GPUI's text system when they change, and exposing `LatexLabel`'s compiled size. While the flex grid sizes boxes itself, nothing in the app needs them.
 - Choose CNOT symbol proportions relative to `gate_size` and `line_thickness`, and keep them as named constants. Suggested values: control dot radius about `0.12 × gate_size`; target circle radius about `0.3 × gate_size`, stroked with `line_thickness` and with a plus inside. A CNOT occupies no extra column width beyond `gate_size`.
 
 ### Canvas
-- Render the circuit from the layout: wires, gate boxes, CNOT symbols, and the add-gate buttons in empty cells.
-- Absolute positioning or canvas painting are both fine. Keep LaTeX labels as the existing `LatexLabel` entities, not recompiled per frame.
+This section was revised after a user decision during implementation: keep the existing flex grid rather than rendering from the layout module.
+- `CircuitView` keeps its flex columns. A multi-wire gate is one element at the top row of its span, `gate_size` wide and `span_height` tall. The rows it covers produce no element, so they show no add-gate buttons. Single-qubit boxes and add-gate buttons are unchanged.
+- The CNOT symbol inside that element comes from the same helper as the layout module (`layout::cnot_symbol`), so the canvas and the export can't drift. The layout module mirrors the flex grid's geometry for export and tests, and does not yet drive the canvas.
+- Keep LaTeX labels as the existing `LatexLabel` entities, not recompiled per frame.
 - Every part of a CNOT selects it. A selected CNOT shows the same selection colour as a selected box, applied to its dot, connector and target.
-- Cells inside a CNOT's span are reserved, including wires its connector crosses. Show no add-gate button there.
 - Keep the pending-cell marker, selection, background deselect and click-propagation behaviour from task 019.
 - Visual parity with today's single-qubit rendering is the goal: box size, border, corner radius, wire thickness and spacing should look the same as before.
 
