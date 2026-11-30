@@ -101,11 +101,11 @@ From the task worktree:
 
 ## Risks and implementation notes
 
-- This is the riskiest UI change so far, because it replaces flexbox layout with explicit geometry.
+- The CNOT is a new spanning element inside the existing flex grid, and the layout module must mirror that grid exactly.
   - Keep the single-qubit visuals unchanged, and compare them against `main` side by side when you can.
   - Keep `ScrollCenter` and `MeasuredElement` working: content width must still feed horizontal scrolling and centring.
-- Measuring plain text needs a `Window` or text system. Do it at label-change time, or lazily on first render with caching, and keep the layout function itself pure.
+- Keep the layout function pure; label sizes arrive as data. Plain-text measurement is deferred to task 5. The layout tests use hand-computed expectations, so they cannot detect drift from the real flex grid. Task 5 should compare the layout against GPUI's resolved bounds, or share the padding, gap and centring rules with `CircuitView`.
 - Click propagation: every gate, cell and CNOT-part handler must stop propagation, so the CircuitView root's mouse-up deselect does not undo it.
 - Tests that place gates must hold `test_support::lock_ids()`.
 - Keep `RenderSettings` unchanged unless the change is strictly needed. Put new symbol proportions in constants.
-- If the plain-text measurement or absolute-layout approach hits a blocking GPUI limitation, stop and report it with options rather than working around it silently.
+- If the spanning-element approach hits a blocking GPUI limitation, stop and report it with options rather than working around it silently.
