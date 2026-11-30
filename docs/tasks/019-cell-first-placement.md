@@ -43,7 +43,7 @@ From the task worktree:
 
 ## Risks and implementation notes
 
-- Click propagation: gate and cell handlers call `cx.stop_propagation()` so the root's mouse-up deselect handler doesn't immediately undo them. Keep that behaviour for the palette and inspector controls.
+- Click propagation: gate and cell handlers call `cx.stop_propagation()` so the mouse-up deselect handler on CircuitView's root div doesn't immediately undo them. Keep that behaviour for the palette and inspector controls.
 - Switching the right-panel tab requires `RootView` to react to selection changes. Prefer observing the `Circuit` entity or emitting an event over sharing mutable view state.
 - Keep the label-entity invariant on every placement path. Don't recompile LaTeX per frame.
 - Keep the change scoped. Don't introduce shared layout geometry; that belongs to the CNOT task.
