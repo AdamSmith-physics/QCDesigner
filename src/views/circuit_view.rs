@@ -1,6 +1,7 @@
 use gpui_kit::*;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, dimensions};
+use crate::utils::{Coordinate, dimensions, constants::pending_cell};
+use gpui_kit::prelude::FluentBuilder;
 use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, gate_button };
 
 // --- end of imports ---
@@ -32,9 +33,10 @@ impl CircuitView {
         }
     }
 
+    /// Clear both the gate selection and the pending cell.
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.circuit.update(cx, |circ, cx| {
-            circ.deselect_gate();
+            circ.clear_selection();
             cx.notify();
         });
     }
@@ -70,6 +72,7 @@ impl Render for CircuitView {
         let render_settings = document.render_settings;
         let num_rows = document.rows();
         let num_cols = document.columns();
+        let pending = circuit.pending_cell();
         
         let mut col_divs: Vec<AnyElement> = Vec::new();
         for col in 0..num_cols {
@@ -89,7 +92,6 @@ impl Render for CircuitView {
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                                     circ.select_gate(gate_id);
-                                    println!("button clicked!");
                                     cx.notify();
                                 });
                                 // Prevent this from bubbling up to RootView's
@@ -104,8 +106,7 @@ impl Render for CircuitView {
                             render_settings,
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
                                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                    circ.add_gate(coord, cx);
-                                    println!("button clicked!");
+                                    circ.click_empty_cell(coord);
                                     cx.notify();
                                 });
                                 // See note above: keep this click from
@@ -121,6 +122,9 @@ impl Render for CircuitView {
             col_divs.push(
                 div()
                     .flex()
+                    .when(pending.is_some_and(|cell| cell.column == col), |this| {
+                        this.bg(pending_cell::HIGHLIGHT)
+                    })
                     .flex_col()
                     .items_center()
                     .gap(px(render_settings.row_gap))
@@ -136,6 +140,15 @@ impl Render for CircuitView {
                 for row in 0..num_rows {
                     let y = bounds.origin.y
                         + px(row as f32 * (render_settings.gate_size + render_settings.row_gap) + render_settings.gate_size / 2.0);
+                    if pending.is_some_and(|cell| cell.row == row) {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(bounds.origin.x, y - px(render_settings.gate_size / 2.0)),
+                                size:   size(bounds.size.width, px(render_settings.gate_size)),
+                            },
+                            pending_cell::HIGHLIGHT,
+                        ));
+                    }
                     window.paint_quad(fill(
                         Bounds {
                             origin: point(bounds.origin.x, y - px(render_settings.line_thickness / 2.0)),

@@ -13,7 +13,17 @@ pub mod root_view {
 
 
 pub mod gate_selector {
-    pub const PANEL_TITLE: &str = "Gate Selector";
+    pub const PANEL_TITLE: &str = "Gate Palette";
+    pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
+    pub const PENDING_HINT: &str = "Choose a gate for the highlighted cell";
+}
+
+
+pub mod pending_cell {
+    use super::Hsla;
+
+    /// Tint for the pending cell's wire and column.
+    pub const HIGHLIGHT: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57, a: 0.18 };
 }
 
 

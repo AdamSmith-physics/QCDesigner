@@ -79,10 +79,10 @@ impl CircuitDocument {
 
         let gate = Gate {
             id: GateId::next(),
-            operation,
             column,
             operands,
-            label: "U".into(),
+            label: operation.default_label().into(),
+            operation,
             render_latex: false,
         };
         let id = gate.id();
@@ -119,22 +119,18 @@ impl Default for CircuitDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
+    use crate::models::test_support::{lock_ids, raw};
 
-    // GateId allocation is process-global; serialise tests that place gates so
-    // the ID-consumption test is not disturbed by parallel tests.
-    static ID_LOCK: Mutex<()> = Mutex::new(());
-
-    fn raw(id: GateId) -> u64 {
-        format!("{id:?}")
-            .trim_start_matches("GateId(")
-            .trim_end_matches(')')
-            .parse()
-            .unwrap()
-    }
-
-    fn lock_ids() -> MutexGuard<'static, ()> {
-        ID_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    #[test]
+    fn default_labels_follow_the_operation() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let h = doc.place(GateType::Hadamard, 0, vec![0]).unwrap();
+        let u = doc.place(GateType::SingleQubit, 0, vec![1]).unwrap();
+        assert_eq!(doc.gate(h).unwrap().label, "H");
+        assert_eq!(doc.gate(u).unwrap().label, "U");
+        assert!(!GateType::Hadamard.label_editable());
+        assert!(GateType::SingleQubit.label_editable());
     }
 
     #[test]

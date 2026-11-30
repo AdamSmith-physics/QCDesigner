@@ -1,6 +1,9 @@
 mod app_settings;
 mod circuit;
 mod circuit_document;
+mod editor_state;
+#[cfg(test)]
+mod test_support;
 mod render_settings;
 mod gate;
 

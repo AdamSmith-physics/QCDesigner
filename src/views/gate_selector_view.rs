@@ -1,15 +1,16 @@
 use gpui_kit::*;
 use gpui_kit::component::{
+    Disableable, Sizable,
+    button::*,
     tab::TabBar,
-    v_flex
+    h_flex, v_flex,
 };
 use crate::models::Circuit;
+use crate::utils::{GateType, constants};
 
-use crate::utils::constants;
-
-/// Displays information about the most recently selected gate.
+/// Gate palette: places a gate at the pending cell.
 pub struct GateSelectorView {
-     // Models
+    // Models
     circuit: Entity<Circuit>,
 }
 
@@ -18,28 +19,44 @@ impl GateSelectorView {
         cx.observe(&circuit, |_,_entity, cx| {
             cx.notify()
         }).detach();
-        
+
         Self {
             circuit: circuit,
         }
+    }
+
+    fn palette_entry(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        operation: GateType,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Button::new(id)
+            .small()
+            .label(label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.circuit.update(cx, |circuit, cx| {
+                    circuit.place_at_pending(operation.clone(), cx);
+                    cx.notify();
+                });
+                // Keep the click from reaching the background deselect handler.
+                cx.stop_propagation();
+            }))
     }
 }
 
 impl Render for GateSelectorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-
-        let circuit = self.circuit.read(cx);
-        let last_selected = circuit.last_clicked;
-        let selected_string = match last_selected {
-            Some(coord) => {
-                let (row, col) = (coord.row, coord.column);
-                format!("({row}, {col})")
-            },
-            None => {
-                format!("None selected!")
-            }
+        let has_pending = self.circuit.read(cx).pending_cell().is_some();
+        let hint = if has_pending {
+            constants::gate_selector::PENDING_HINT
+        } else {
+            constants::gate_selector::NO_PENDING_HINT
         };
-        
+
         v_flex()
             .size_full()
             .child(
@@ -49,12 +66,16 @@ impl Render for GateSelectorView {
                     .child(constants::gate_selector::PANEL_TITLE)
             )
             .child(
-                div()
+                v_flex()
                     .p_2()
-                    .child("Gate that was last selected")
-                    .child(selected_string)
+                    .gap_2()
+                    .child(hint)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.palette_entry("palette-h", "H", GateType::Hadamard, has_pending, cx))
+                            .child(self.palette_entry("palette-custom", "Custom (U)", GateType::SingleQubit, has_pending, cx))
+                    )
             )
-            
-        
     }
 }

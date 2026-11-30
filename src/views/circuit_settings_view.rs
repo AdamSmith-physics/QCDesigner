@@ -248,8 +248,9 @@ impl Focusable for CircuitSettingsView {
 // --- Render ---
 
 impl Render for CircuitSettingsView {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let notice = self.circuit.read(cx).resize_notice().cloned();
+
         v_flex()
             .p_2()
             .gap_2()
@@ -267,6 +268,9 @@ impl Render for CircuitSettingsView {
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.num_qubits_input).small())
             )
+            .children(notice.map(|text| {
+                div().w_full().text_sm().text_color(red()).child(text)
+            }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
