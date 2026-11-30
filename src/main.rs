@@ -7,8 +7,8 @@ mod utils;
 mod components;
 
 // --- Imports ---
-use gpui::*;
-use gpui_component::{
+use gpui_kit::*;
+use gpui_kit::component::{
     Root, Theme, ThemeMode, TitleBar,
 };
 
@@ -20,37 +20,36 @@ use models::AppSettings;
 
 
 fn main() {
-    Application::new().with_assets(CompositeAssets).run(move |cx| {
-        // This must be called before using any GPUI Component features.
-        gpui_component::init(cx);
-        Theme::change(ThemeMode::Light, None, cx);
+    gpui_kit::application()
+        .with_assets(CompositeAssets)
+        .run(move |cx| {
+            // This must be called before using any GPUI Kit / Component features.
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Light, None, cx);
 
-        cx.activate(true);
-        app::init(cx);
+            cx.activate(true);
+            app::init(cx);
 
-        AppSettings::set_global(cx, AppSettings::default());
+            AppSettings::set_global(cx, AppSettings::default());
 
-        cx.on_window_closed(|cx| cx.quit()).detach();  // close app when closing the window.
+            cx.on_window_closed(|cx, _window_id| cx.quit()).detach();  // close app when closing the window.
 
-        cx.spawn(async move |cx| {
-            let window_options = WindowOptions {
-                titlebar: Some(TitleBar::title_bar_options()),
-                ..Default::default()
-            };
+            cx.spawn(async move |cx| {
+                let window_options = TitleBar::window_options();
 
-            let window = cx
-                .open_window(window_options, |_window, _cx| {
-                    let view = _cx.new(|cx| RootView::new(_window, cx));
-                    // This first level on the window, should be a Root.
-                    _cx.new(|cx| Root::new(view, _window, cx))
+                let window = cx
+                    .open_window(window_options, |_window, _cx| {
+                        let view = _cx.new(|cx| RootView::new(_window, cx));
+                        // This first level on the window, should be a Root.
+                        _cx.new(|cx| Root::new(view, _window, cx))
+                    })?;
+
+                window.update(cx, |_, window, _| {
+                    window.activate_window();
                 })?;
 
-            window.update(cx, |_, window, _| {
-                window.activate_window();
-            })?;
-
-            Ok::<_, anyhow::Error>(())
-        })
-        .detach();
-    });
+                Ok::<_, anyhow::Error>(())
+            })
+            .detach();
+        });
 }

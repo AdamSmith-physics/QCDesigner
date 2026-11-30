@@ -1,6 +1,6 @@
 use anyhow::anyhow;
-use gpui::{AssetSource, Result, SharedString};
-use gpui_component_assets::Assets as ComponentAssets;
+use gpui_kit::{AssetSource, Result, SharedString};
+use gpui_kit::assets::Assets as ComponentAssets;
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 
@@ -13,8 +13,8 @@ struct LocalAssets;
 
 // --- CompositeAssets ---
 //
-// Checks gpui-component-assets first (built-in icons), then falls back to
-// LocalAssets (your custom SVGs).  Pass this to Application::with_assets().
+// Checks gpui-kit-assets (built-in icons) first, then falls back to
+// LocalAssets (your custom SVGs). Pass this to Application::with_assets().
 
 pub struct CompositeAssets;
 

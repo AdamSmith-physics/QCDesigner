@@ -1,9 +1,10 @@
-use gpui::*;
-use gpui_component::{
+use gpui_kit::*;
+use gpui_kit::component::{
     Sizable, 
     button::{Button, Toggle, ToggleGroup, ToggleVariants}, 
     input::{InputState, InputEvent, Input}, 
-    divider::Divider,
+    separator::Separator,
+    switch::Switch,
     v_flex, h_flex,
 };
 use crate::models::Circuit;
@@ -80,13 +81,13 @@ impl GateSettingsView {
      ) {
          match event {
              InputEvent::Change => {},
-             InputEvent::PressEnter { secondary } => {
+             InputEvent::PressEnter { secondary: _, .. } => {
                  let text = state.read(cx).value();
                  if state == &self.label_input {
                      self.circuit.update(cx, |circuit, cx| {
                         // Gate settings will only be shown if gate is selected
                          let selected_gate = circuit.selected_gate_mut().unwrap(); 
-                         selected_gate.label = Some(text);
+                         selected_gate.set_label(text, cx);
                          cx.notify();
                      })
                  }
@@ -106,6 +107,7 @@ impl Render for GateSettingsView {
 
         let circuit = self.circuit.read(cx);
         let selected_gate_id = circuit.selected_gate;
+        let render_latex = circuit.selected_gate().map(|gate| gate.render_latex()).unwrap_or(false);
 
         // Div to be shown if no gate is selected
         let none_div = v_flex()
@@ -134,7 +136,28 @@ impl Render for GateSettingsView {
                     .w_full()
                     .child(Input::new(&self.label_input).cleanable(true))
             )
-            .child(Divider::horizontal().w_full().pt_2());
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child("Render as LaTeX")
+                    .child(
+                        Switch::new("render-latex-switch")
+                            .small()
+                            .checked(render_latex)
+                            .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+                                let checked = *checked;
+                                this.circuit.update(cx, |circuit, cx| {
+                                    if let Some(gate) = circuit.selected_gate_mut() {
+                                        gate.set_render_latex(checked);
+                                    }
+                                    cx.notify();
+                                });
+                            }))
+                    )
+            )
+            .child(Separator::horizontal().w_full().pt_2());
 
 
         match selected_gate_id {
