@@ -5,7 +5,7 @@ use crate::views::RootView;
 
 // --- Actions ---
 
-actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo]);
+actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo, DeleteSelectedGate]);
 actions!(app, [ExitFullscreen]);
 
 pub fn init(cx: &mut App) {
@@ -16,15 +16,32 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
     cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
     cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
+    cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
     cx.on_action(exit_fullscreen);
 
     set_menus(false, false, cx);
 
-     // Key bindings
+    bind_keys(cx);
+}
+
+/// Key context of the editor root; it stays in the stack while focus is anywhere inside.
+pub const EDITOR_CONTEXT: &str = "Editor";
+
+/// Whether the focused element is inside a text input.
+pub fn text_input_focused(window: &Window) -> bool {
+    window.context_stack().iter().any(|context| context.contains("Input"))
+}
+
+pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("Escape", ExitFullscreen, None),
         KeyBinding::new("secondary-z", Undo, None),
         KeyBinding::new("secondary-shift-z", Redo, None),
+        // A focused text input's own bindings win, but they pass the key on when
+        // there is nothing to delete (Backspace at the start), so the handler
+        // also checks `text_input_focused`.
+        KeyBinding::new("delete", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("backspace", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
     ]);
 }
 
@@ -92,5 +109,69 @@ fn exit_fullscreen(_: &ExitFullscreen, cx: &mut App) {
                 eprintln!("Failed to update window: {:?}", e);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeleteSelectedGate, EDITOR_CONTEXT, bind_keys, text_input_focused};
+    use gpui_kit::component::input::{Input, InputState};
+    use gpui_kit::{
+        AppContext, Context, Entity, FocusHandle, Focusable, Render, TestAppContext, Window, div,
+        prelude::*,
+    };
+
+    /// Mirrors `RootView`'s focus and key context around a text input.
+    struct Editor {
+        focus: FocusHandle,
+        input: Entity<InputState>,
+        deletes: usize,
+    }
+
+    impl Render for Editor {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .key_context(EDITOR_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &DeleteSelectedGate, window, _| {
+                    if !text_input_focused(window) {
+                        this.deletes += 1;
+                    }
+                }))
+                .child(Input::new(&self.input))
+        }
+    }
+
+    #[gpui::test]
+    fn delete_keys_remove_gate_only_outside_text_inputs(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(bind_keys);
+        let window = cx.add_window(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Editor {
+                focus,
+                input: cx.new(|cx| InputState::new(window, cx).default_value("ab")),
+                deletes: 0,
+            }
+        });
+        let editor = window.root(cx).unwrap();
+        let deletes = |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.deletes);
+
+        // Only the editor root is focused, as after clicking a gate.
+        cx.simulate_keystrokes(window.into(), "backspace delete");
+        assert_eq!(deletes(cx), 2);
+
+        // A focused text input keeps both keys for editing.
+        cx.update_window(window.into(), |_, window, cx| {
+            let input = editor.read(cx).input.focus_handle(cx);
+            window.focus(&input, cx);
+        })
+        .unwrap();
+        // Backspace at the start of the text is passed on by the input.
+        cx.simulate_keystrokes(window.into(), "backspace delete");
+        assert_eq!(deletes(cx), 2);
+        editor.read_with(cx, |editor, cx| assert_eq!(editor.input.read(cx).value(), "b"));
     }
 }

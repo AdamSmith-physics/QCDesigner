@@ -10,7 +10,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::Circuit;
-use crate::utils::GateType;
+use crate::utils::{GateId, GateType};
 
 /// Operand positions for CNOT, matching the document's `[control, target]` order.
 const CONTROL: usize = 0;
@@ -27,6 +27,8 @@ pub struct GateSettingsView {
 
     // Private fields
     checked: Vec<bool>,
+    /// The gate and label last pushed into `label_input`; unsaved typing differs from it.
+    synced: Option<(GateId, String)>,
 
     // Subscriptions
     _subsciptions: Vec<Subscription>,
@@ -34,7 +36,8 @@ pub struct GateSettingsView {
 
 impl GateSettingsView {
     pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let gate_label = circuit.read(cx).selected_gate().map(|gate| gate.label.clone());
+        let synced = circuit.read(cx).selected_gate().map(|gate| (gate.id(), gate.label.clone()));
+        let gate_label = synced.as_ref().map(|(_, label)| label.clone());
 
         let label_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -54,20 +57,40 @@ impl GateSettingsView {
             circuit: circuit,
             label_input: label_input,
             checked: vec![false; 10],
+            synced,
             _subsciptions: _subscriptions,
          }
      }
 
-     /// Reset the label field to the selected gate's current label.
+     /// Reset the label field when the selected gate or its stored label changed.
+     /// Other `Circuit` notifications leave unsaved typing alone.
      fn update_strings(&mut self, window: &mut Window, cx: &mut Context<Self>){
-        let label = self.circuit.read(cx)
+        let current = self.circuit.read(cx)
             .selected_gate()
-            .map(|gate| gate.label.clone())
-            .unwrap_or_default();
+            .map(|gate| (gate.id(), gate.label.clone()));
+        if current == self.synced {
+            return;
+        }
+        let label = current.as_ref().map(|(_, label)| label.clone()).unwrap_or_default();
+        self.synced = current;
 
         self.label_input.update(cx, |input, cx| {
             input.set_value(label, window, cx);
         });
+     }
+
+     /// Commit the typed label to the gate it was synced from, as one undo step.
+     fn commit_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+         let text = self.label_input.read(cx).value();
+         let selected = self.circuit.read(cx).selected_gate().map(|gate| gate.id());
+         if selected.is_some() && selected == self.synced.as_ref().map(|(id, _)| *id) {
+             self.circuit.update(cx, |circuit, cx| {
+                 circuit.set_selected_label(text, cx);
+                 circuit.commit_edit();
+                 cx.notify();
+             });
+         }
+         self.update_strings(window, cx);
      }
 
      /// Reacts to the Enter key in the label input.
@@ -81,18 +104,16 @@ impl GateSettingsView {
          match event {
              InputEvent::Change => {},
              InputEvent::PressEnter { secondary: _, .. } => {
-                 let text = state.read(cx).value();
                  if state == &self.label_input {
-                     self.circuit.update(cx, |circuit, cx| {
-                         circuit.set_selected_label(text, cx);
-                         circuit.commit_edit();
-                         cx.notify();
-                     })
+                     self.commit_label(window, cx);
                  }
-                 self.update_strings(window, cx);
              },
              InputEvent::Focus => {},
-             InputEvent::Blur => {},
+             InputEvent::Blur => {
+                 if state == &self.label_input {
+                     self.commit_label(window, cx);
+                 }
+             },
          }
 
      }

@@ -21,6 +21,8 @@ pub enum PlacementError {
 
 impl CircuitDocument {
     pub(crate) const MAX_CELLS: usize = 10_000;
+    /// Most rows the editor will resize to, whether by the + button or typed input.
+    pub const MAX_ROWS: usize = 10;
 
     pub fn new(rows: usize, columns: usize) -> Option<Self> {
         if !Self::supports_grid(rows, columns) {
@@ -47,7 +49,8 @@ impl CircuitDocument {
     }
 
     pub fn set_rows(&mut self, rows: usize) -> bool {
-        if !Self::supports_grid(rows, self.columns)
+        if rows > Self::MAX_ROWS
+            || !Self::supports_grid(rows, self.columns)
             || self.gates.iter().any(|gate| *gate.span().end() >= rows)
         {
             return false;

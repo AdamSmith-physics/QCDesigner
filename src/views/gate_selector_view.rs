@@ -60,7 +60,7 @@ impl GateSelectorView {
             entry
                 .cursor_pointer()
                 .hover(|style| style.shadow(vec![gate_button::BOX_SHADOW]))
-                .on_mouse_up(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, _, cx| {
                     let operation = operation.clone();
                     this.circuit.update(cx, |circuit, cx| {
                         circuit.place_at_pending(operation, label, cx);
@@ -72,7 +72,7 @@ impl GateSelectorView {
         } else {
             // A disabled entry ignores clicks; the stop keeps them from reaching ancestors.
             entry
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
         }
     }
 
