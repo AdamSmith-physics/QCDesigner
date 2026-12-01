@@ -2,6 +2,7 @@ use crate::models::{Gate, RenderSettings};
 use crate::utils::{Coordinate, GateId, GateType};
 
 /// Editable figure data, independent of windows, selection and rendering caches.
+#[derive(Clone, Debug, PartialEq)]
 pub struct CircuitDocument {
     rows: usize,
     columns: usize,

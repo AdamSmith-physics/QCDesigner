@@ -70,6 +70,17 @@ impl RootView {
             }
         }).detach();
 
+        // Keep the Edit menu's Undo and Redo in step with history.
+        let mut menu_state = (false, false);
+        cx.observe(&circuit, move |_, circuit, cx| {
+            let circuit = circuit.read(cx);
+            let state = (circuit.can_undo(), circuit.can_redo());
+            if state != menu_state {
+                menu_state = state;
+                crate::app::set_menus(state.0, state.1, cx);
+            }
+        }).detach();
+
         let saved_project = Project::capture(circuit.read(cx).document());
         Self {
             circuit,
@@ -84,6 +95,28 @@ impl RootView {
         }
     }
     
+    pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(true, window, cx);
+    }
+
+    pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_history(false, window, cx);
+    }
+
+    fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.circuit.update(cx, |circuit, cx| {
+            let changed = if undo { circuit.undo(cx) } else { circuit.redo(cx) };
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if changed {
+            self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
+            cx.notify();
+        }
+    }
+
     /// Switch the bottom panel between gate and circuit settings.
     fn set_active_tab(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.active_tab_ix = ix;

@@ -1,6 +1,7 @@
 use crate::utils::{GateId, GateType};
 use std::ops::RangeInclusive;
 
+#[derive(Clone, Debug, PartialEq)]
 /// Operand order follows the operation (for CNOT, control then target).
 pub struct Gate {
     pub(super) id: GateId,

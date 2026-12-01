@@ -1,8 +1,10 @@
 use gpui_kit::{App, AppContext, Entity, SharedString};
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 
 use super::circuit_document::CircuitDocument;
 use super::editor_state::EditorState;
+use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{Gate, RenderSettings};
@@ -18,6 +20,41 @@ pub struct Circuit {
     /// Why the last operand change for the selected gate was rejected.
     operand_notice: Option<SharedString>,
     selection_epoch: u64,
+    history: History,
+    /// Gate whose label edit is still open; further label edits on it join
+    /// the same undo step until `commit_edit` or another action closes it.
+    open_label_edit: Option<GateId>,
+}
+
+/// Mutable access to the render settings. Dropping it records one undo step if
+/// any setting changed.
+pub struct RenderSettingsEdit<'a> {
+    circuit: &'a mut Circuit,
+    before: Option<CircuitDocument>,
+}
+
+impl Deref for RenderSettingsEdit<'_> {
+    type Target = RenderSettings;
+
+    fn deref(&self) -> &RenderSettings {
+        &self.circuit.document.render_settings
+    }
+}
+
+impl DerefMut for RenderSettingsEdit<'_> {
+    fn deref_mut(&mut self) -> &mut RenderSettings {
+        &mut self.circuit.document.render_settings
+    }
+}
+
+impl Drop for RenderSettingsEdit<'_> {
+    fn drop(&mut self) {
+        if let Some(before) = self.before.take()
+            && before.render_settings != self.circuit.document.render_settings
+        {
+            self.circuit.record(before);
+        }
+    }
 }
 
 impl Circuit {
@@ -25,6 +62,8 @@ impl Circuit {
         &self.document
     }
 
+    /// Replace the document (opening a project or starting a new circuit) and
+    /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
         self.labels = document
             .gates()
@@ -34,6 +73,75 @@ impl Circuit {
         self.editor.clear();
         self.resize_notice = None;
         self.operand_notice = None;
+        self.history.clear();
+        self.open_label_edit = None;
+    }
+
+    fn record(&mut self, before: CircuitDocument) {
+        self.history.record(before);
+        self.open_label_edit = None;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Close the open label edit so the next one becomes its own undo step.
+    pub fn commit_edit(&mut self) {
+        self.open_label_edit = None;
+    }
+
+    pub fn undo(&mut self, cx: &mut App) -> bool {
+        let restored = self.restore(true);
+        if restored {
+            self.sync_labels(cx);
+        }
+        restored
+    }
+
+    pub fn redo(&mut self, cx: &mut App) -> bool {
+        let restored = self.restore(false);
+        if restored {
+            self.sync_labels(cx);
+        }
+        restored
+    }
+
+    fn restore(&mut self, undo: bool) -> bool {
+        let current = self.document.clone();
+        let target = if undo { self.history.undo(current) } else { self.history.redo(current) };
+        let Some(document) = target else { return false };
+        self.document = document;
+        self.editor.reconcile(&self.document);
+        self.open_label_edit = None;
+        self.resize_notice = None;
+        self.operand_notice = None;
+        true
+    }
+
+    /// Bring the label cache in line with the document: keep entities for
+    /// gates that remain, refresh their text and create any that are missing.
+    fn sync_labels(&mut self, cx: &mut App) {
+        let mut labels = std::mem::take(&mut self.labels);
+        self.labels = self
+            .document
+            .gates()
+            .map(|gate| {
+                let entity = match labels.remove(&gate.id()) {
+                    Some(entity) => {
+                        let text = SharedString::from(gate.label.clone());
+                        entity.update(cx, |label, cx| label.set_latex(text, cx));
+                        entity
+                    }
+                    None => Self::label_entity(gate, cx),
+                };
+                (gate.id(), entity)
+            })
+            .collect();
     }
 
     fn label_entity(gate: &Gate, cx: &mut App) -> Entity<LatexLabel> {
@@ -42,8 +150,9 @@ impl Circuit {
         })
     }
 
-    pub fn render_settings_mut(&mut self) -> &mut RenderSettings {
-        &mut self.document.render_settings
+    pub fn render_settings_mut(&mut self) -> RenderSettingsEdit<'_> {
+        let before = Some(self.document.clone());
+        RenderSettingsEdit { circuit: self, before }
     }
 
     /// Place `operation` with the preset `label` at the pending cell, select the new gate and clear the
@@ -52,17 +161,26 @@ impl Circuit {
     /// This is the only placement path, so every gate gets a label entity here,
     /// including a CNOT whose label is never shown.
     pub fn place_at_pending(&mut self, operation: GateType, label: &str, cx: &mut App) {
-        if let Some(id) = self.editor.place_at_pending(&mut self.document, operation, label) {
-            self.selection_epoch += 1;
-            self.resize_notice = None;
-            self.operand_notice = None;
+        if let Some(id) = self.place_pending_gate(operation, label) {
             let gate = self.document.gate(id).unwrap();
             self.labels.insert(id, Self::label_entity(gate, cx));
         }
     }
 
+    fn place_pending_gate(&mut self, operation: GateType, label: &str) -> Option<GateId> {
+        let before = self.document.clone();
+        let id = self.editor.place_at_pending(&mut self.document, operation, label)?;
+        self.record(before);
+        self.selection_epoch += 1;
+        self.resize_notice = None;
+        self.operand_notice = None;
+        Some(id)
+    }
+
     pub fn remove_gate(&mut self, id: GateId) {
+        let before = self.document.clone();
         if self.editor.remove(&mut self.document, id).is_some() {
+            self.record(before);
             self.labels.remove(&id);
             self.resize_notice = None;
             self.operand_notice = None;
@@ -79,6 +197,7 @@ impl Circuit {
 
     pub fn select_gate(&mut self, id: GateId) {
         if self.editor.select(&self.document, id) {
+            self.open_label_edit = None;
             self.selection_epoch += 1;
             self.operand_notice = None;
         }
@@ -86,6 +205,7 @@ impl Circuit {
 
     /// Clear both the gate selection and the pending cell.
     pub fn clear_selection(&mut self) {
+        self.open_label_edit = None;
         self.editor.clear();
         self.operand_notice = None;
     }
@@ -108,7 +228,12 @@ impl Circuit {
     /// the gate unchanged and records an explanation in `operand_notice`.
     pub fn set_selected_operands(&mut self, operands: Vec<usize>) {
         let Some(id) = self.editor.selected() else { return };
-        self.operand_notice = self.document.set_operands(id, operands).err().map(Self::operand_error_text);
+        let before = self.document.clone();
+        let result = self.document.set_operands(id, operands);
+        if result.is_ok() && self.document != before {
+            self.record(before);
+        }
+        self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
     fn operand_error_text(error: PlacementError) -> SharedString {
@@ -170,19 +295,33 @@ impl Circuit {
     }
 
     pub fn set_selected_label(&mut self, text: SharedString, cx: &mut App) {
-        if let Some(gate) = self
-            .editor
-            .selected()
-            .and_then(|id| self.document.gate_mut(id))
-        {
-            gate.label = text.to_string();
-            self.labels[&gate.id()].update(cx, |label, cx| label.set_latex(text, cx));
+        if let Some(id) = self.apply_label(&text) {
+            self.labels[&id].update(cx, |label, cx| label.set_latex(text, cx));
         }
     }
 
+    /// Set the selected gate's label, returning its ID if the label changed.
+    /// Edits to the same gate join one undo step until `commit_edit`.
+    fn apply_label(&mut self, text: &str) -> Option<GateId> {
+        let id = self.editor.selected()?;
+        if self.document.gate(id)?.label == text {
+            return None;
+        }
+        if self.open_label_edit != Some(id) {
+            let before = self.document.clone();
+            self.record(before);
+            self.open_label_edit = Some(id);
+        }
+        self.document.gate_mut(id)?.label = text.to_string();
+        Some(id)
+    }
+
     pub fn set_selected_render_latex(&mut self, enabled: bool) {
-        if let Some(gate) = self.editor.selected().and_then(|id| self.document.gate_mut(id)) {
-            gate.render_latex = enabled;
+        let Some(id) = self.editor.selected() else { return };
+        if self.document.gate(id).is_some_and(|gate| gate.render_latex != enabled) {
+            let before = self.document.clone();
+            self.record(before);
+            self.document.gate_mut(id).unwrap().render_latex = enabled;
         }
     }
 
@@ -191,8 +330,12 @@ impl Circuit {
     }
 
     pub fn set_rows(&mut self, rows: i64) {
+        let before = self.document.clone();
         let applied = usize::try_from(rows)
             .is_ok_and(|rows| self.editor.set_rows(&mut self.document, rows));
+        if applied && self.document != before {
+            self.record(before);
+        }
         self.resize_notice = (!applied).then(|| {
             if rows < 1 {
                 "A circuit needs at least one qubit.".into()
@@ -258,6 +401,138 @@ mod tests {
         circuit.choose_selected_operand(0, 0);
         assert_eq!(operands(&circuit), [0, 2]);
         assert!(circuit.operand_notice().is_none());
+    }
+
+    fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {
+        circuit.click_empty_cell(Coordinate { row, column });
+        circuit.place_pending_gate(GateType::SingleQubit, label).unwrap()
+    }
+
+    /// Undo then redo `edit`, checking each restores the exact document.
+    fn assert_round_trip(circuit: &mut Circuit, edit: impl FnOnce(&mut Circuit)) {
+        let before = circuit.document.clone();
+        edit(circuit);
+        let after = circuit.document.clone();
+        assert_ne!(before, after);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, before);
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document, after);
+        assert!(circuit.restore(true));
+    }
+
+    #[test]
+    fn every_edit_kind_undoes_and_redoes_exactly() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        assert_round_trip(&mut circuit, |c| {
+            placed(c, 0, 0, "H");
+        });
+        circuit.restore(false);
+        let id = circuit.document.gates().next().unwrap().id();
+        assert_round_trip(&mut circuit, |c| {
+            c.click_empty_cell(Coordinate { row: 1, column: 1 });
+            c.place_pending_gate(GateType::CNOT, "").unwrap();
+        });
+        circuit.select_gate(id);
+        assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(true));
+        assert_round_trip(&mut circuit, |c| {
+            c.apply_label("X");
+        });
+        assert_round_trip(&mut circuit, |c| c.remove_gate(id));
+        assert_round_trip(&mut circuit, |c| c.set_rows(5));
+        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_gate_size(50.0));
+        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_line_thickness(3.0));
+        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_corner_radius(7.0));
+        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_row_gap(12.0));
+        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_column_gap(15.0));
+
+        circuit.click_empty_cell(Coordinate { row: 1, column: 1 });
+        let cnot = circuit.place_pending_gate(GateType::CNOT, "").unwrap();
+        assert_round_trip(&mut circuit, |c| c.swap_selected_operands());
+    }
+
+    #[test]
+    fn new_edit_discards_redo_and_rejected_edits_record_nothing() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let a = placed(&mut circuit, 0, 0, "A");
+        placed(&mut circuit, 1, 0, "B");
+        assert!(circuit.restore(true));
+        assert!(circuit.can_redo());
+        placed(&mut circuit, 2, 0, "C");
+        assert!(!circuit.can_redo());
+
+        let steps = circuit.history.undo_len();
+        circuit.select_gate(a);
+        circuit.set_selected_operands(vec![1]);
+        let moved = circuit.history.undo_len();
+        circuit.set_selected_operands(vec![2]); // occupied by "C"
+        assert!(circuit.operand_notice().is_some());
+        circuit.set_selected_operands(vec![2, 2]);
+        circuit.set_rows(0);
+        circuit.set_rows(2); // would orphan the gate on row 2
+        circuit.remove_gate(GateId::next());
+        circuit.set_selected_render_latex(false);
+        circuit.apply_label("A");
+        circuit.render_settings_mut().set_gate_size(-1.0);
+        assert_eq!(moved, steps + 1);
+        assert_eq!(circuit.history.undo_len(), moved);
+    }
+
+    #[test]
+    fn label_edits_coalesce_until_committed() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let id = placed(&mut circuit, 0, 0, "");
+        let steps = circuit.history.undo_len();
+        for text in ["H", "H_", "H_1"] {
+            circuit.apply_label(text);
+        }
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        circuit.commit_edit();
+        circuit.apply_label("Z");
+        assert_eq!(circuit.history.undo_len(), steps + 2);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.gate(id).unwrap().label, "H_1");
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.gate(id).unwrap().label, "");
+    }
+
+    #[test]
+    fn restore_keeps_valid_selection_and_clears_the_rest() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let a = placed(&mut circuit, 0, 0, "A");
+        let b = placed(&mut circuit, 1, 0, "B");
+        circuit.select_gate(a);
+        circuit.set_rows(4);
+        circuit.click_empty_cell(Coordinate { row: 3, column: 2 });
+        // Undoing the resize invalidates the pending cell but keeps the selected gate.
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.pending_cell(), None);
+        assert!(circuit.is_selected(a) || circuit.selected_gate().is_none());
+        circuit.select_gate(b);
+        // Undoing B's placement clears the selection that pointed at it.
+        assert!(circuit.restore(true));
+        assert!(circuit.selected_gate().is_none());
+        circuit.select_gate(a);
+        // Redo restores B with its original ID and keeps A selected.
+        assert!(circuit.restore(false));
+        assert!(circuit.document.gate(b).is_some());
+        assert!(circuit.is_selected(a));
+    }
+
+    #[test]
+    fn clearing_history_empties_both_stacks() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        placed(&mut circuit, 0, 0, "A");
+        placed(&mut circuit, 1, 0, "B");
+        circuit.restore(true);
+        assert!(circuit.can_undo() && circuit.can_redo());
+        circuit.history.clear();
+        assert!(!circuit.can_undo() && !circuit.can_redo());
     }
 
     #[test]
