@@ -12,6 +12,8 @@ dependencies = [
  "gpui-kit",
  "roxmltree 0.21.2",
  "rust-embed",
+ "serde",
+ "serde_json",
  "tempfile",
  "tex2typst-rs",
  "time",

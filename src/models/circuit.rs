@@ -25,6 +25,23 @@ impl Circuit {
         &self.document
     }
 
+    pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
+        self.labels = document
+            .gates()
+            .map(|gate| (gate.id(), Self::label_entity(gate, cx)))
+            .collect();
+        self.document = document;
+        self.editor.clear();
+        self.resize_notice = None;
+        self.operand_notice = None;
+    }
+
+    fn label_entity(gate: &Gate, cx: &mut App) -> Entity<LatexLabel> {
+        cx.new(|_| {
+            LatexLabel::new(gate.label.clone(), gate_button::LABEL_FONT_SIZE, gate_button::BUTTON_FG)
+        })
+    }
+
     pub fn render_settings_mut(&mut self) -> &mut RenderSettings {
         &mut self.document.render_settings
     }
@@ -39,11 +56,8 @@ impl Circuit {
             self.selection_epoch += 1;
             self.resize_notice = None;
             self.operand_notice = None;
-            let label = self.document.gate(id).unwrap().label.clone();
-            let entity = cx.new(|_| {
-                LatexLabel::new(label, gate_button::LABEL_FONT_SIZE, gate_button::BUTTON_FG)
-            });
-            self.labels.insert(id, entity);
+            let gate = self.document.gate(id).unwrap();
+            self.labels.insert(id, Self::label_entity(gate, cx));
         }
     }
 
@@ -150,7 +164,7 @@ impl Circuit {
     }
 
     /// Invariant: every gate in the document has an entry in `labels`, created
-    /// in `place_at_pending`. Any new placement path must create the label entity too.
+    /// when placing a gate or replacing the document.
     pub fn latex_label(&self, id: GateId) -> &Entity<LatexLabel> {
         &self.labels[&id]
     }
@@ -182,6 +196,8 @@ impl Circuit {
         self.resize_notice = (!applied).then(|| {
             if rows < 1 {
                 "A circuit needs at least one qubit.".into()
+            } else if !CircuitDocument::supports_grid(rows as usize, self.document.columns()) {
+                "That would exceed the maximum grid size.".into()
             } else {
                 "Can't remove a qubit that still has a gate. Delete the gate first.".into()
             }

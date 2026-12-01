@@ -5,7 +5,7 @@ use crate::utils::dimensions::render_settings as dimensions;
 
 
 /// Settings for circuit-level rendering. 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RenderSettings {
     pub gate_size: f32,
     pub line_thickness: f32,
