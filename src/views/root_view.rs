@@ -1,19 +1,25 @@
+use std::path::{Path, PathBuf};
+
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
-    Icon, Sizable, TitleBar, Theme, WindowExt,
+    ActiveTheme, Icon, Sizable, TitleBar, Theme, WindowExt,
     notification::Notification,
     h_flex, v_flex, 
     button::*, 
     tab::*,
     separator::Separator,
     label::Label,
+    tooltip::Tooltip,
     resizable::{
         h_resizable, resizable_panel, v_resizable
     }
 };
 use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, CircuitView };
 use crate::utils::{ constants, dimensions };
-use crate::models::{ AppSettings, Circuit };
+use crate::models::{ AppSettings, Circuit, CircuitDocument };
+use crate::project_file::Project;
+use anyhow::{Context as _, Result};
 
 // --- end of imports ---
 
@@ -24,6 +30,11 @@ pub struct RootView {
     gate_selector_view: Entity<GateSelectorView>,
     circuit_settings_view: Entity<CircuitSettingsView>,
     gate_settings_view: Entity<GateSettingsView>,
+
+    circuit: Entity<Circuit>,
+    project_path: Option<PathBuf>,
+    saved_project: Project,
+    file_action_pending: bool,
 
     // Private fields
     active_tab_ix: usize,
@@ -59,7 +70,12 @@ impl RootView {
             }
         }).detach();
 
-        Self { 
+        let saved_project = Project::capture(circuit.read(cx).document());
+        Self {
+            circuit,
+            project_path: None,
+            saved_project,
+            file_action_pending: false,
             circuit_view: circuit_view,
             gate_selector_view: gate_selector_view,
             circuit_settings_view: circuit_settings_view,
@@ -74,9 +90,196 @@ impl RootView {
         cx.notify();
     }
 
+    pub(crate) fn save_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_project(false, window, cx);
+    }
+
+    pub(crate) fn save_project_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_project(true, window, cx);
+    }
+
+    fn write_project(&mut self, choose_destination: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.file_action_pending = true;
+
+        let root = cx.entity().downgrade();
+        let project = Project::capture(self.circuit.read(cx).document());
+        let mut path = self.project_path.clone();
+        let picker = (choose_destination || path.is_none()).then(|| {
+            let current = path.as_deref();
+            let directory = current
+                .and_then(Path::parent)
+                .filter(|directory| !directory.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let filename = current
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or("circuit.qcd");
+            cx.prompt_for_new_path(&directory, Some(filename))
+        });
+        let executor = cx.background_executor().clone();
+
+        window.spawn(cx, async move |cx| {
+            let result: Result<_> = async {
+                if let Some(picker) = picker {
+                    path = picker.await.context("The save dialog closed unexpectedly")??;
+                }
+                let Some(path) = path else { return Ok(None) };
+                executor.spawn(async move {
+                    project.write(&path)?;
+                    Ok(Some((path, project)))
+                }).await
+            }.await;
+
+            let _ = cx.update(|window, cx| {
+                if let Some(root) = root.upgrade() {
+                    root.update(cx, |this, cx| {
+                        this.file_action_pending = false;
+                        match result {
+                            Ok(Some((path, project))) => {
+                                this.project_path = Some(path);
+                                this.saved_project = project;
+                                cx.notify();
+                            }
+                            Ok(None) => {}
+                            Err(error) => Self::show_file_error("save project", &error, window, cx),
+                        }
+                    });
+                }
+            });
+        }).detach();
+    }
+
+    pub(crate) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.file_action_pending = true;
+
+        let root = cx.entity().downgrade();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open circuit project".into()),
+        });
+        let executor = cx.background_executor().clone();
+
+        window.spawn(cx, async move |cx| {
+            let result: Result<_> = async {
+                let Some(path) = picker.await.context("The open dialog closed unexpectedly")??
+                    .and_then(|paths| paths.into_iter().next())
+                else {
+                    return Ok(None);
+                };
+                executor.spawn(async move {
+                    let document = Project::read(&path)?;
+                    Ok(Some((path, document)))
+                }).await
+            }.await;
+
+            let Some(root) = root.upgrade() else { return };
+            let (path, document) = match result {
+                Ok(Some(opened)) => opened,
+                other => {
+                    let _ = cx.update(|window, cx| {
+                        root.update(cx, |this, cx| {
+                            this.file_action_pending = false;
+                            if let Err(error) = other {
+                                Self::show_file_error("open project", &error, window, cx);
+                            }
+                        });
+                    });
+                    return;
+                }
+            };
+            let prompt = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    if current == this.saved_project {
+                        return None;
+                    }
+                    let answer = window.prompt(
+                        PromptLevel::Warning,
+                        "Discard unsaved circuit changes?",
+                        Some("Cancel to keep editing or save this circuit before opening another."),
+                        &[PromptButton::cancel("Cancel"), PromptButton::new("Discard Changes")],
+                        cx,
+                    );
+                    Some((current, answer))
+                })
+            });
+            let Ok(prompt) = prompt else { return };
+            let confirmed_project = match prompt {
+                Some((project, answer)) => {
+                    let choice = answer.await.ok();
+                    // GPUI's native macOS prompt forwards NSAlert's raw
+                    // response code (1000 for the first button), while GPUI's
+                    // custom prompt returns the zero-based button index.
+                    let discard = choice == Some(1)
+                        || (cfg!(target_os = "macos") && choice == Some(1001));
+                    if !discard {
+                        let _ = cx.update(|_, cx| {
+                            root.update(cx, |this, _| this.file_action_pending = false);
+                        });
+                        return;
+                    }
+                    Some(project)
+                }
+                None => None,
+            };
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
+                    if &current == expected {
+                        this.use_project(path, document, window, cx);
+                    } else {
+                        Self::show_file_error(
+                            "open project",
+                            &anyhow::anyhow!("The circuit changed during confirmation. Open the project again."),
+                            window, cx,
+                        );
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    fn use_project(
+        &mut self,
+        path: PathBuf,
+        document: CircuitDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.saved_project = Project::capture(&document);
+        self.project_path = Some(path);
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.replace_document(document, cx);
+            cx.notify();
+        });
+        self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
+        cx.notify();
+    }
+
+    fn show_file_error(action: &str, error: &anyhow::Error, window: &mut Window, cx: &mut App) {
+        window.push_notification(
+            Notification::new().message(format!("Could not {action}: {error:#}")),
+            cx,
+        );
+    }
+
      // --- Titlebar ---
 
     fn export_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
         let svg = match self.circuit_view.read(cx).export_svg(window, cx) {
             Ok(svg) => svg,
             Err(error) => {
@@ -88,6 +291,8 @@ impl RootView {
             }
         };
         let directory = std::env::current_dir().unwrap_or_default();
+        self.file_action_pending = true;
+        let root = cx.entity().downgrade();
         let selection = cx.prompt_for_new_path(&directory, Some("circuit.svg"));
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
@@ -98,29 +303,62 @@ impl RootView {
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(_) => Some("The save dialog closed unexpectedly.".into()),
             };
-            if let Some(error) = error {
-                let _ = cx.update(|window, cx| {
+            let _ = cx.update(|window, cx| {
+                if let Some(root) = root.upgrade() {
+                    root.update(cx, |this, _| this.file_action_pending = false);
+                }
+                if let Some(error) = error {
                     window.push_notification(
                         Notification::new().message(format!("Could not save SVG: {error}")),
                         cx,
                     );
-                });
-            }
+                }
+            });
         }).detach();
     }
 
-    fn render_titlebar(cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project_path = self.project_path.as_ref().map(|path| {
+            SharedString::from(path.to_string_lossy().into_owned())
+        });
+        let title = h_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px(dimensions::PADDING)
+            .gap_2()
+            .child(Label::new(constants::titlebar::TITLE_PLACEHOLDER).flex_shrink_0())
+            .when_some(project_path, |title, path| {
+                title.child(
+                    // Stretch the text to the path column's resolved width.
+                    // A row gives it an intrinsic width and clips the tail.
+                    v_flex()
+                        .id("active-project-path")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground.opacity(0.85))
+                        .child(path.clone())
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
+                )
+            });
+
         TitleBar::new()
-            .child(
-                Label::new(constants::titlebar::TITLE_PLACEHOLDER)
-                .px(dimensions::PADDING)
-            )
+            .w_full()
+            .min_w(px(0.0))
+            // On macOS the OS draws the window controls. A single bounded
+            // track also lets GPUI's content row shrink with the window.
+            .when(cfg!(target_os = "macos"), |bar| bar.grid().grid_cols(1).grid_rows(1))
+            .child(title)
             .child(
                 h_flex()
                     .id("titlebar-actions")
                     .px(dimensions::PADDING)
-                    .size_full()
-                    .justify_end()
+                    .h_full()
+                    .flex_shrink_0()
                     .child(
                         Button::new("theme toggle")
                             .small()
@@ -153,7 +391,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = Self::render_titlebar(cx);
+        let titlebar = self.render_titlebar(cx);
 
         let circuit_view = self.circuit_view.clone();
         let gate_selector_view = self.gate_selector_view.clone();

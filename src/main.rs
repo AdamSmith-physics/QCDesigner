@@ -9,6 +9,7 @@ mod components;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod svg_export;
+mod project_file;
 
 // --- Imports ---
 use gpui_kit::*;

@@ -336,6 +336,32 @@ mod tests {
     use roxmltree::Document;
 
     #[test]
+    fn reopening_a_bell_project_preserves_the_svg() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::default();
+        document.render_settings.set_row_gap(12.0);
+        let id = document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        document.set_gate_latex(id, true);
+        document.place(GateType::CNOT, 1, vec![1, 0], "").unwrap();
+
+        let file = tempfile::tempdir().unwrap();
+        let path = file.path().join("bell.qcd");
+        crate::project_file::Project::capture(&document).write(&path).unwrap();
+        let reopened = crate::project_file::Project::read(&path).unwrap();
+
+        let draw = |document: &CircuitDocument| {
+            let gate = document.gates().find(|gate| gate.render_latex).unwrap();
+            let math = latex_to_svg(&gate.label, LABEL_FONT_SIZE).unwrap();
+            let labels = HashMap::from([(gate.id(), Label::Math {
+                size: LabelSize { width: math.width_pt, height: math.height_pt },
+                svg: math.svg_bytes.into(),
+            })]);
+            write_svg(document, &labels).unwrap()
+        };
+        assert_eq!(draw(&document), draw(&reopened));
+    }
+
+    #[test]
     fn empty_document_exports_every_wire() {
         let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();

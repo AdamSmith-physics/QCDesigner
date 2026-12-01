@@ -1,13 +1,19 @@
 use gpui_kit::*;
+use gpui_kit::component::Root;
+
+use crate::views::RootView;
 
 // --- Actions ---
 
-actions!(gpui_menu, [SaveFile, Quit]);
+actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit]);
 actions!(app, [ExitFullscreen]);
 
 pub fn init(cx: &mut App) {
     // Register action handlers
     cx.on_action(quit);
+    cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
+    cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
+    cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
     cx.on_action(exit_fullscreen);
 
      // Menu bar setup
@@ -22,7 +28,9 @@ pub fn init(cx: &mut App) {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("Open…", OpenFile),
                 MenuItem::action("Save", SaveFile),
+                MenuItem::action("Save As…", SaveFileAs),
             ],
             disabled: false,
         },
@@ -35,6 +43,21 @@ pub fn init(cx: &mut App) {
 }
 
 // --- Handlers ---
+
+fn with_root(
+    cx: &mut App,
+    action: impl FnOnce(&mut RootView, &mut Window, &mut Context<RootView>) + 'static,
+) {
+    if let Some(window) = cx.active_window().and_then(|window| window.downcast::<Root>()) {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |root, window, cx| {
+                if let Ok(view) = root.view().clone().downcast::<RootView>() {
+                    view.update(cx, |view, cx| action(view, window, cx));
+                }
+            });
+        });
+    }
+}
 
 fn quit(_: &Quit, cx: &mut App) {
     cx.quit();

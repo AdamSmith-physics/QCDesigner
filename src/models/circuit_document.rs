@@ -19,8 +19,10 @@ pub enum PlacementError {
 }
 
 impl CircuitDocument {
+    pub(crate) const MAX_CELLS: usize = 10_000;
+
     pub fn new(rows: usize, columns: usize) -> Option<Self> {
-        if rows == 0 || columns == 0 {
+        if !Self::supports_grid(rows, columns) {
             return None;
         }
         Some(Self {
@@ -29,6 +31,10 @@ impl CircuitDocument {
             gates: Vec::new(),
             render_settings: RenderSettings::default(),
         })
+    }
+
+    pub(super) fn supports_grid(rows: usize, columns: usize) -> bool {
+        rows > 0 && columns > 0 && rows.saturating_mul(columns) <= Self::MAX_CELLS
     }
 
     pub fn rows(&self) -> usize {
@@ -40,7 +46,9 @@ impl CircuitDocument {
     }
 
     pub fn set_rows(&mut self, rows: usize) -> bool {
-        if rows == 0 || self.gates.iter().any(|gate| *gate.span().end() >= rows) {
+        if !Self::supports_grid(rows, self.columns)
+            || self.gates.iter().any(|gate| *gate.span().end() >= rows)
+        {
             return false;
         }
         self.rows = rows;
@@ -107,6 +115,12 @@ impl CircuitDocument {
         let id = gate.id();
         self.gates.push(gate);
         Ok(id)
+    }
+
+    pub(crate) fn set_gate_latex(&mut self, id: GateId, render_latex: bool) {
+        if let Some(gate) = self.gate_mut(id) {
+            gate.render_latex = render_latex;
+        }
     }
 
     /// Replace a gate's ordered operands in place, keeping its ID, column and

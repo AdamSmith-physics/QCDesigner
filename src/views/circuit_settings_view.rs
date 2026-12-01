@@ -107,6 +107,19 @@ impl CircuitSettingsView {
         }
     }
 
+    pub(crate) fn refresh_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            self.num_qubits_input.clone(),
+            self.gate_size_input.clone(),
+            self.line_thickness_input.clone(),
+            self.corner_radius_input.clone(),
+            self.row_gap_input.clone(),
+            self.column_gap_input.clone(),
+        ] {
+            self.update_strings(&input, window, cx);
+        }
+    }
+
     // --- Input handlers ---
     // 
     fn update_strings(&mut self, state: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>){
