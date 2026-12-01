@@ -19,3 +19,5 @@ typst-render = "0.15.1"
 comemo = "0.5.1"
 time = "0.3.55"
 tex2typst-rs = "0.4.1"
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }

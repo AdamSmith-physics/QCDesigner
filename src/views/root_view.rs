@@ -38,6 +38,7 @@ pub struct RootView {
 
     // Private fields
     active_tab_ix: usize,
+    focus_handle: FocusHandle,
 }
 
 impl RootView {
@@ -81,8 +82,13 @@ impl RootView {
             }
         }).detach();
 
+        // Keeps the editor key context active when nothing else has focus.
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+
         let saved_project = Project::capture(circuit.read(cx).document());
         Self {
+            focus_handle,
             circuit,
             project_path: None,
             saved_project,
@@ -99,7 +105,10 @@ impl RootView {
         self.step_history(true, window, cx);
     }
 
-    pub(crate) fn delete_selected_gate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_selected_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::app::text_input_focused(window) {
+            return;
+        }
         self.circuit.update(cx, |circuit, cx| {
             circuit.remove_selected_gate();
             cx.notify();
@@ -445,6 +454,8 @@ impl Render for RootView {
 
         div()
             .size_full()
+            .key_context(crate::app::EDITOR_CONTEXT)
+            .track_focus(&self.focus_handle)
             .child(
                 v_flex()
                     .size_full()
