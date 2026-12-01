@@ -1,23 +1,30 @@
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
-    Sizable, 
-    input::{InputState, InputEvent, Input}, 
+    Sizable,
+    input::{InputState, InputEvent, Input},
+    Disableable, Selectable,
     separator::Separator,
     switch::Switch,
     button::*,
     v_flex, h_flex,
 };
 use crate::models::Circuit;
+use crate::utils::GateType;
+
+/// Operand positions for CNOT, matching the document's `[control, target]` order.
+const CONTROL: usize = 0;
+const TARGET: usize = 1;
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
-pub struct GateSettingsView {  
+pub struct GateSettingsView {
     // Models
-    circuit: Entity<Circuit>, 
+    circuit: Entity<Circuit>,
 
     // Inpuyt Entities
     label_input: Entity<InputState>,
-    
+
     // Private fields
     checked: Vec<bool>,
 
@@ -38,12 +45,11 @@ impl GateSettingsView {
         let _subscriptions = vec![
             cx.subscribe_in(&label_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
-                let label_input = this.label_input.clone();
-                this.update_strings(&label_input, window, cx);
+                this.update_strings(window, cx);
                 cx.notify()
             }),
         ];
-        
+
         Self {
             circuit: circuit,
             label_input: label_input,
@@ -52,22 +58,19 @@ impl GateSettingsView {
          }
      }
 
+     /// Reset the label field to the selected gate's current label.
+     fn update_strings(&mut self, window: &mut Window, cx: &mut Context<Self>){
+        let label = self.circuit.read(cx)
+            .selected_gate()
+            .map(|gate| gate.label.clone())
+            .unwrap_or_default();
 
-     fn update_strings(&mut self, state: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>){
-        if state == &self.label_input {
-            let label = self.circuit.read(cx)
-                .selected_gate()
-                .map(|gate| gate.label.clone())
-                .unwrap_or_default();
-
-            state.update(cx, |input, cx| {
-                input.set_value(label, window, cx);
-            });
-        }
+        self.label_input.update(cx, |input, cx| {
+            input.set_value(label, window, cx);
+        });
      }
 
-     
-     /// Reacts to text changes and Enter key in the row-count input.
+     /// Reacts to the Enter key in the label input.
      fn on_input_event(
          &mut self,
          state: &Entity<InputState>,
@@ -85,12 +88,117 @@ impl GateSettingsView {
                          cx.notify();
                      })
                  }
-                 self.update_strings(state, window, cx);
+                 self.update_strings(window, cx);
              },
              InputEvent::Focus => {},
              InputEvent::Blur => {},
          }
 
+     }
+
+     /// One row of connected toggle buttons, one per wire, for operand `index`.
+     /// The current wire is pressed; wires that would make the span cross
+     /// another gate are disabled with the reason as a tooltip.
+     fn operand_picker(&self, index: usize, name: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+         let circuit = self.circuit.read(cx);
+         let current = circuit.selected_gate().and_then(|gate| gate.operands().get(index).copied());
+         let buttons: Vec<Button> = (0..circuit.document().rows())
+             .map(|wire| {
+                 let choice = circuit.operand_choice(index, wire);
+                 Button::new((name, wire))
+                     .label(wire.to_string())
+                     .selected(current == Some(wire))
+                     .disabled(choice.is_err())
+                     .when_some(choice.err(), |button, reason| button.tooltip(reason))
+             })
+             .collect();
+
+         h_flex()
+             .w_full()
+             .justify_between()
+             .items_center()
+             .gap_2()
+             .child(name)
+             .child(
+                 ButtonGroup::new(name)
+                     .small()
+                     .outline()
+                     .children(buttons)
+                     .on_click(cx.listener(move |this, selected: &Vec<usize>, _, cx| {
+                         let Some(&wire) = selected.first() else { return };
+                         this.circuit.update(cx, |circuit, cx| {
+                             // Re-pressing the current wire changes nothing.
+                             let current = circuit.selected_gate()
+                                 .and_then(|gate| gate.operands().get(index).copied());
+                             if current != Some(wire) {
+                                 circuit.choose_selected_operand(index, wire);
+                                 cx.notify();
+                             }
+                         });
+                     }))
+             )
+     }
+
+     /// Control and Target pickers, a swap button and any rejection notice.
+     fn render_cnot_operands(&self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+         v_flex()
+             .w_full()
+             .gap_2()
+             .child(self.operand_picker(CONTROL, "Control", cx))
+             .child(self.operand_picker(TARGET, "Target", cx))
+             .children(notice.map(|text| {
+                 div().w_full().text_sm().text_color(red()).child(text)
+             }))
+             .child(
+                 Button::new("swap-operands")
+                     .small()
+                     .label("Swap control and target")
+                     .on_click(cx.listener(|this, _, _, cx| {
+                         this.circuit.update(cx, |circuit, cx| {
+                             circuit.swap_selected_operands();
+                             cx.notify();
+                         });
+                         cx.stop_propagation();
+                     }))
+             )
+     }
+
+     /// Label text field and LaTeX switch for gates drawn as labelled boxes.
+     fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
+         v_flex()
+             .w_full()
+             .gap_2()
+             .child(
+                 h_flex()
+                     .w_full()
+                     .justify_start()
+                     .child("Gate Label")
+             )
+             .child(
+                 h_flex()
+                     .justify_center()
+                     .w_full()
+                     .child(Input::new(&self.label_input).cleanable(true))
+             )
+             .child(
+                 h_flex()
+                     .w_full()
+                     .justify_between()
+                     .items_center()
+                     .child("Render as LaTeX")
+                     .child(
+                         Switch::new("render-latex-switch")
+                             .small()
+                             .checked(render_latex)
+                             .on_click(cx.listener(|this, checked: &bool, _window, cx| {
+                                 let checked = *checked;
+                                 this.circuit.update(cx, |circuit, cx| {
+                                     circuit.set_selected_render_latex(checked);
+                                     cx.notify();
+                                 });
+                             }))
+                     )
+             )
      }
 }
 
@@ -100,21 +208,26 @@ impl Render for GateSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 
         let circuit = self.circuit.read(cx);
-        let selected_gate = circuit.selected_gate();
-        let render_latex = selected_gate.map(|gate| gate.render_latex).unwrap_or(false);
-        let operation = selected_gate.map(|gate| gate.operation().clone());
-        let selected_id = selected_gate.map(|gate| gate.id());
+        let Some(selected_gate) = circuit.selected_gate() else {
+            // Shown if no gate is selected
+            return v_flex()
+                 .p_2()
+                 .gap_2()
+                 .size_full()
+                 .items_center()
+                 .child("Please select a gate!");
+        };
+        let render_latex = selected_gate.render_latex;
+        let operation = selected_gate.operation().clone();
+        let selected_id = selected_gate.id();
+        let notice = circuit.operand_notice().cloned();
 
-        // Div to be shown if no gate is selected
-        let none_div = v_flex()
-             .p_2()
-             .gap_2()
-             .size_full()
-             .items_center()
-             .child("Please select a gate!");
+        let properties = match operation {
+            GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
+            _ => self.render_label_controls(render_latex, cx).into_any_element(),
+        };
 
-        // Settings shown when gate is selected
-        let some_div = v_flex()
+        v_flex()
             .p_2()
             .gap_2()
             .size_full()
@@ -123,42 +236,9 @@ impl Render for GateSettingsView {
                 h_flex()
                     .w_full()
                     .justify_start()
-                    .child(format!(
-                        "Type: {}",
-                        operation.as_ref().map(|op| op.display_name()).unwrap_or_default()
-                    ))
+                    .child(format!("Type: {}", operation.display_name()))
             )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_start()
-                        .child("Gate Label")
-                )
-                .child(
-                    h_flex()
-                        .justify_center()
-                        .w_full()
-                        .child(Input::new(&self.label_input).cleanable(true))
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .child("Render as LaTeX")
-                        .child(
-                            Switch::new("render-latex-switch")
-                                .small()
-                                .checked(render_latex)
-                                .on_click(cx.listener(|this, checked: &bool, _window, cx| {
-                                    let checked = *checked;
-                                    this.circuit.update(cx, |circuit, cx| {
-                                        circuit.set_selected_render_latex(checked);
-                                        cx.notify();
-                                    });
-                                }))
-                        )
-                )
+            .child(properties)
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 Button::new("delete-gate")
@@ -166,25 +246,12 @@ impl Render for GateSettingsView {
                     .label("Delete gate")
                     .with_variant(ButtonVariant::Danger)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = selected_id {
-                            this.circuit.update(cx, |circuit, cx| {
-                                circuit.remove_gate(id);
-                                cx.notify();
-                            });
-                        }
+                        this.circuit.update(cx, |circuit, cx| {
+                            circuit.remove_gate(selected_id);
+                            cx.notify();
+                        });
                         cx.stop_propagation();
                     }))
-            );
-
-        match selected_gate {
-            Some(_) => {
-                some_div
-            },
-            None => {
-                none_div
-            }
-        }
-
-        
+            )
      }
 }

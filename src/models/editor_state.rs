@@ -43,15 +43,21 @@ impl EditorState {
         self.pending = None;
     }
 
-    /// Place a single-qubit gate with the preset `label` at the pending cell and select it.
-    /// A rejected placement leaves the state unchanged.
+    /// Place `operation` with the preset `label` at the pending cell and select it.
+    /// The pending wire is the gate's first operand; a CNOT's target is chosen by
+    /// `CircuitDocument::cnot_target`. A rejected placement leaves the state unchanged.
     pub fn place_at_pending(
         &mut self,
         document: &mut CircuitDocument,
+        operation: GateType,
         label: &str,
     ) -> Option<GateId> {
         let cell = self.pending?;
-        let id = document.place(GateType::SingleQubit, cell.column, vec![cell.row], label).ok()?;
+        let operands = match operation {
+            GateType::CNOT => vec![cell.row, document.cnot_target(cell)?],
+            _ => vec![cell.row],
+        };
+        let id = document.place(operation, cell.column, operands, label).ok()?;
         self.pending = None;
         self.selected = Some(id);
         Some(id)
@@ -127,14 +133,14 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let mut state = EditorState::default();
-        assert!(state.place_at_pending(&mut doc, "H").is_none());
+        assert!(state.place_at_pending(&mut doc, GateType::SingleQubit, "H").is_none());
         state.click_empty_cell(cell(1, 3));
-        let id = state.place_at_pending(&mut doc, "H").unwrap();
+        let id = state.place_at_pending(&mut doc, GateType::SingleQubit, "H").unwrap();
         assert_eq!((state.selected(), state.pending()), (Some(id), None));
         assert_eq!(doc.gate_at(cell(1, 3)).unwrap().id(), id);
         assert_eq!(doc.gate(id).unwrap().label, "H");
         state.click_empty_cell(cell(2, 3));
-        let u = state.place_at_pending(&mut doc, "U").unwrap();
+        let u = state.place_at_pending(&mut doc, GateType::SingleQubit, "U").unwrap();
         assert_eq!(doc.gate(u).unwrap().label, "U");
     }
 
@@ -146,10 +152,10 @@ mod tests {
         let first = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         // Force a pending cell on an occupied cell (not reachable from the UI).
         state.pending = Some(cell(0, 0));
-        assert!(state.place_at_pending(&mut doc, "H").is_none());
+        assert!(state.place_at_pending(&mut doc, GateType::SingleQubit, "H").is_none());
         assert_eq!(state.pending(), Some(cell(0, 0)));
         state.click_empty_cell(cell(1, 0));
-        let next = state.place_at_pending(&mut doc, "H").unwrap();
+        let next = state.place_at_pending(&mut doc, GateType::SingleQubit, "H").unwrap();
         assert_eq!(raw(next), raw(first) + 1);
     }
 
@@ -165,7 +171,7 @@ mod tests {
         assert!(doc.gate_at(cell(1, 2)).is_none());
         assert!(state.remove(&mut doc, id).is_none());
         state.click_empty_cell(cell(1, 2));
-        assert!(state.place_at_pending(&mut doc, "H").is_some());
+        assert!(state.place_at_pending(&mut doc, GateType::SingleQubit, "H").is_some());
     }
 
     #[test]
@@ -194,5 +200,23 @@ mod tests {
         assert_eq!(doc.rows(), 3);
         assert!(doc.gate(id).is_some());
         assert_eq!(state.pending(), Some(cell(1, 1)));
+    }
+
+    #[test]
+    fn placing_cnot_from_pending_uses_pending_wire_as_control() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let mut state = EditorState::default();
+        state.click_empty_cell(cell(2, 1));
+        let id = state.place_at_pending(&mut doc, GateType::CNOT, "").unwrap();
+        assert_eq!((state.selected(), state.pending()), (Some(id), None));
+        assert_eq!(doc.gate(id).unwrap().operands(), [2, 1]);
+        // No legal target: the pending cell and IDs are kept.
+        let mut single = CircuitDocument::new(1, 2).unwrap();
+        state.click_empty_cell(cell(0, 0));
+        assert!(state.place_at_pending(&mut single, GateType::CNOT, "").is_none());
+        assert_eq!(state.pending(), Some(cell(0, 0)));
+        let next = state.place_at_pending(&mut single, GateType::SingleQubit, "H").unwrap();
+        assert_eq!(raw(next), raw(id) + 1);
     }
 }

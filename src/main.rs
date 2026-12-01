@@ -5,6 +5,10 @@ mod models;
 mod app;
 mod utils;
 mod components;
+// Only the CNOT symbol helpers drive the canvas so far; the full layout pass
+// is exercised by tests and will be consumed by SVG export (task 5).
+#[cfg_attr(not(test), allow(dead_code))]
+mod layout;
 
 // --- Imports ---
 use gpui_kit::*;

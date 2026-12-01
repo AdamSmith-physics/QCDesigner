@@ -46,5 +46,5 @@ pub mod render_settings {
 pub mod gate_button {
     use super::*;
     
-    pub const LABEL_PADDING: Pixels = px(8.0);
+    pub const LABEL_PADDING: Pixels = px(crate::layout::LABEL_PADDING);
 }

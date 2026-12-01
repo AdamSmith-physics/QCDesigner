@@ -3,12 +3,13 @@ mod circuit;
 mod circuit_document;
 mod editor_state;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod render_settings;
 mod gate;
 
 pub use app_settings::AppSettings;
 pub use circuit::Circuit;
+pub use circuit_document::CircuitDocument;
 
 pub use render_settings::RenderSettings;
 pub use gate::Gate;

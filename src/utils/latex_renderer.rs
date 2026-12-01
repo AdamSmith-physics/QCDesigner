@@ -26,6 +26,7 @@ use tex2typst_rs::tex2typst;
 use time::OffsetDateTime;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
+use typst::layout::{Frame, FrameItem, Point, Rect, Transform};
 use typst::syntax::{FileId, Source};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -132,9 +133,22 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
     // `typst_svg::svg` is Typst's own SVG back-end; it embeds the font glyphs
     // as paths so the output is fully self-contained (no external font needed
     // by the SVG renderer).
-    let svg_str = typst_svg::svg(&document.pages()[0], &typst_svg::SvgOptions::default());
+    let page = &document.pages()[0];
+    let mut svg_str = typst_svg::svg(page, &typst_svg::SvgOptions::default());
 
-    // Step 5: Extract the intrinsic dimensions from the SVG attributes so the
+    // Step 5: Crop horizontally to the visible ink. The page is as wide as the
+    // glyphs' advance widths plus the margin, and italic math letters carry
+    // side bearings, so without cropping a short label such as `H` is several
+    // points wider than what is drawn. The height (and so the baseline) is kept.
+    if let Some((left, right)) = ink_x_extent(&page.frame) {
+        let x = left - INK_PADDING_PT;
+        let width = right - left + 2.0 * INK_PADDING_PT;
+        if let Some((_, height)) = parse_svg_dimensions(&svg_str) {
+            svg_str = crop_svg_root(&svg_str, x as f32, width as f32, height);
+        }
+    }
+
+    // Step 6: Extract the intrinsic dimensions from the SVG attributes so the
     // caller can size the GPUI element correctly without parsing the SVG again.
     // Fall back to a sensible default if the attributes are missing/malformed.
     let (width_pt, height_pt) = parse_svg_dimensions(&svg_str).unwrap_or((100.0, 30.0));
@@ -144,6 +158,64 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
         width_pt,
         height_pt,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Ink cropping
+// ---------------------------------------------------------------------------
+
+/// Space kept on each side of the ink so anti-aliased edges are not clipped.
+const INK_PADDING_PT: f64 = 0.5;
+
+/// Horizontal extent, in points, of everything drawn on `frame`: glyph
+/// outlines (not advance widths), shapes such as fraction lines, and images.
+fn ink_x_extent(frame: &Frame) -> Option<(f64, f64)> {
+    fn visit(frame: &Frame, ts: Transform, extent: &mut Option<(f64, f64)>) {
+        for (pos, item) in frame.items() {
+            let ts = ts.pre_concat(Transform::translate(pos.x, pos.y));
+            let rect = match item {
+                FrameItem::Group(group) => {
+                    visit(&group.frame, ts.pre_concat(group.transform), extent);
+                    continue;
+                }
+                FrameItem::Text(text) => text.bbox(),
+                FrameItem::Shape(shape, _) => shape.bbox(true),
+                FrameItem::Image(_, size, _) => Rect::new(Point::zero(), size.to_point()),
+                FrameItem::Link(..) | FrameItem::Tag(_) => continue,
+            };
+            if !rect.min.x.to_pt().is_finite() || !rect.max.x.to_pt().is_finite() {
+                continue;
+            }
+            for corner in [rect.min, rect.max, Point::new(rect.min.x, rect.max.y), Point::new(rect.max.x, rect.min.y)] {
+                let x = corner.transform(ts).x.to_pt();
+                *extent = Some(match *extent {
+                    Some((left, right)) => (left.min(x), right.max(x)),
+                    None => (x, x),
+                });
+            }
+        }
+    }
+
+    let mut extent = None;
+    visit(frame, Transform::identity(), &mut extent);
+    extent.filter(|(left, right)| right > left)
+}
+
+/// Replace the root element's `viewBox`, `width` and `height` so it shows
+/// `width` points starting at `x`. The root is the first element, so its
+/// attributes are the first occurrences.
+fn crop_svg_root(svg: &str, x: f32, width: f32, height: f32) -> String {
+    let mut out = svg.to_owned();
+    for (attr, value) in [
+        ("viewBox", format!("{x} 0 {width} {height}")),
+        ("width", format!("{width}pt")),
+    ] {
+        let needle = format!(" {attr}=\"");
+        let Some(start) = out.find(&needle).map(|i| i + needle.len()) else { return svg.to_owned() };
+        let Some(end) = out[start..].find('"').map(|i| start + i) else { return svg.to_owned() };
+        out.replace_range(start..end, &value);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -315,5 +387,27 @@ impl World for StubWorld {
     /// may invoke this method during library initialisation.
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
         Some(Datetime::Date(self.time.date()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crops_to_ink_and_keeps_height() {
+        let h = latex_to_svg("H", 20.0).unwrap();
+        // Uncropped, the page is the advance width plus a 1 pt margin on each side (20.18 pt).
+        assert!(h.width_pt < 19.0, "{}", h.width_pt);
+        assert!(h.width_pt > 15.0, "{}", h.width_pt);
+        assert!((h.height_pt - 15.66).abs() < 0.01, "{}", h.height_pt);
+        let svg = String::from_utf8(h.svg_bytes).unwrap();
+        assert!(svg.starts_with("<svg viewBox=\""));
+        assert_eq!(parse_svg_dimensions(&svg), Some((h.width_pt, h.height_pt)));
+
+        // Fractions include their rule; wider content stays wider.
+        let frac = latex_to_svg(r"\frac{a}{b}", 20.0).unwrap();
+        let wide = latex_to_svg(r"\frac{a+b}{c}", 20.0).unwrap();
+        assert!(wide.width_pt > frac.width_pt + 5.0);
     }
 }
