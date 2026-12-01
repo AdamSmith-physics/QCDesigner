@@ -25,7 +25,7 @@ Use the existing SVG save path as an example for asynchronous dialogs and atomic
 
 ## Version 1 project format
 
-The save dialog suggests `circuit.qcd`. The file is UTF-8 JSON with a top-level integer `version` set to `1`, positive `rows` and `columns` allowing up to 10,000 cells, `figure` settings, and a `gates` array. Each gate stores its operation, zero-based column, ordered zero-based operands, label text, and LaTeX toggle. Gate IDs are allocated anew when loading. Project files contain the editable circuit data, including labels and styles.
+The save dialog suggests `circuit.qcd`. The file is UTF-8 JSON with a top-level integer `version` set to `1`, positive `rows` and `columns` allowing up to 10,000 cells, `figure` settings, and a `gates` array. Version 1 supports single-qubit gates and CNOT. Each gate stores its operation, zero-based column, ordered zero-based operands, label text, and LaTeX toggle. Gate IDs are allocated anew when loading. Project files contain the editable circuit data, including labels and styles.
 
 ## Manual verification
 

@@ -101,6 +101,12 @@ impl Project {
         document.render_settings = figure;
 
         for (index, gate) in self.gates.into_iter().enumerate() {
+            ensure!(
+                matches!(gate.operation, GateType::SingleQubit | GateType::CNOT),
+                "Unsupported gate type for gate {}: {}",
+                index + 1,
+                gate.operation.display_name()
+            );
             let id = document
                 .place(gate.operation, gate.column, gate.operands, &gate.label)
                 .map_err(|error| {
@@ -222,6 +228,13 @@ mod tests {
                     {"operation": "single_qubit", "column": 0, "operands": [1], "label": "H", "render_latex": false},
                 ]),
                 "Occupied",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "toffoli", "column": 0, "operands": [0, 1, 2], "label": "", "render_latex": false},
+                ]),
+                "Unsupported gate type for gate 1: Toffoli",
             ),
         ] {
             let mut invalid = original.clone();
