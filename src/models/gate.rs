@@ -31,6 +31,18 @@ impl Gate {
         &self.operands
     }
 
+    /// Operands after moving operand `index` to `wire`. Choosing a wire held by
+    /// another operand swaps the two, so the picker can never repeat a wire.
+    pub fn operands_with(&self, index: usize, wire: usize) -> Vec<usize> {
+        let mut operands = self.operands.clone();
+        if let Some(other) = operands.iter().position(|&w| w == wire) {
+            operands.swap(index, other);
+        } else {
+            operands[index] = wire;
+        }
+        operands
+    }
+
     pub fn span(&self) -> RangeInclusive<usize> {
         // CircuitDocument accepts only gates with at least one operand.
         let top = *self.operands.iter().min().unwrap();

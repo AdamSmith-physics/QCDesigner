@@ -94,48 +94,36 @@ impl Circuit {
     /// the gate unchanged and records an explanation in `operand_notice`.
     pub fn set_selected_operands(&mut self, operands: Vec<usize>) {
         let Some(id) = self.editor.selected() else { return };
-        self.operand_notice = match self.document.set_operands(id, operands) {
-            Ok(()) => None,
-            Err(PlacementError::RepeatedOperand) => {
-                Some("Control and target must be on different wires.".into())
-            }
-            Err(PlacementError::OutsideGrid) => Some(self.outside_grid_notice()),
-            Err(PlacementError::Occupied) => Some(
-                "That would cross another gate in this column. Move or delete it first.".into(),
-            ),
-            Err(PlacementError::WrongOperandCount | PlacementError::UnknownGate) => {
-                Some("This gate can't use those wires.".into())
-            }
-        };
+        self.operand_notice = self.document.set_operands(id, operands).err().map(Self::operand_error_text);
     }
 
-    fn outside_grid_notice(&self) -> SharedString {
-        format!("Choose a wire from 0 to {}.", self.document.rows() - 1).into()
-    }
-
-    /// Set operand `index` of the selected gate to `wire`, keeping the others.
-    /// Negative wires are rejected like any other wire outside the grid.
-    pub fn set_selected_operand(&mut self, index: usize, wire: i64) {
-        let Some(mut operands) = self.selected_gate().map(|gate| gate.operands().to_vec()) else {
-            return;
-        };
-        if index >= operands.len() {
-            return;
-        }
-        match usize::try_from(wire) {
-            Ok(wire) => {
-                operands[index] = wire;
-                self.set_selected_operands(operands);
+    fn operand_error_text(error: PlacementError) -> SharedString {
+        match error {
+            PlacementError::RepeatedOperand => "Control and target must be on different wires.".into(),
+            PlacementError::OutsideGrid => "That wire is outside the circuit.".into(),
+            PlacementError::Occupied => {
+                "That would cross another gate in this column. Move or delete it first.".into()
             }
-            Err(_) => self.operand_notice = Some(self.outside_grid_notice()),
+            PlacementError::WrongOperandCount | PlacementError::UnknownGate => {
+                "This gate can't use those wires.".into()
+            }
         }
     }
 
-    /// Like `set_selected_operand`, from text typed into an operand field.
-    pub fn set_selected_operand_text(&mut self, index: usize, text: &str) {
-        match text.trim().parse::<i64>() {
-            Ok(wire) => self.set_selected_operand(index, wire),
-            Err(_) => self.operand_notice = Some("Enter a whole wire number.".into()),
+    /// Whether operand `index` of the selected gate can move to `wire` (swapping
+    /// with another operand already there), or why not.
+    pub fn operand_choice(&self, index: usize, wire: usize) -> Result<(), SharedString> {
+        let gate = self.selected_gate().ok_or_else(|| SharedString::from("No gate is selected."))?;
+        self.document
+            .check_operands(gate.id(), &gate.operands_with(index, wire))
+            .map_err(Self::operand_error_text)
+    }
+
+    /// Move operand `index` of the selected gate to `wire`; choosing another
+    /// operand's wire swaps the two.
+    pub fn choose_selected_operand(&mut self, index: usize, wire: usize) {
+        if let Some(operands) = self.selected_gate().map(|gate| gate.operands_with(index, wire)) {
+            self.set_selected_operands(operands);
         }
     }
 
@@ -217,7 +205,7 @@ mod tests {
     use crate::models::test_support::lock_ids;
 
     #[test]
-    fn operand_edits_explain_rejections_and_keep_the_gate() {
+    fn operand_choices_swap_disable_and_explain() {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
         let id = circuit.document.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
@@ -229,20 +217,29 @@ mod tests {
         assert_eq!(operands(&circuit), [1, 0]);
         circuit.swap_selected_operands();
         assert_eq!(operands(&circuit), [0, 1]);
+
+        // Every wire but the blocked one is a legal choice; picking the
+        // control's wire for the target swaps them.
+        assert!(circuit.operand_choice(1, 0).is_ok());
+        assert!(circuit.operand_choice(0, 1).is_ok());
+        assert!(circuit.operand_choice(1, 2).is_err());
+        assert!(circuit.operand_choice(0, 2).is_err());
+        circuit.choose_selected_operand(1, 0);
+        assert_eq!(operands(&circuit), [1, 0]);
         assert!(circuit.operand_notice().is_none());
 
-        for (index, wire) in [(1, 0), (1, 2), (1, 3), (0, -1)] {
-            circuit.set_selected_operand(index, wire);
-            assert!(circuit.operand_notice().is_some(), "{index} {wire}");
-            assert_eq!(operands(&circuit), [0, 1]);
-            assert_eq!(circuit.selected_gate().unwrap().id(), id);
-        }
-        circuit.set_selected_operand_text(1, "two");
+        // A rejected change explains itself and keeps the gate.
+        circuit.choose_selected_operand(0, 2);
         assert!(circuit.operand_notice().is_some());
+        assert_eq!(operands(&circuit), [1, 0]);
+        assert_eq!(circuit.selected_gate().unwrap().id(), id);
 
-        // A legal change clears the notice.
-        circuit.document.remove(circuit.document.gate_at(Coordinate { row: 2, column: 1 }).unwrap().id());
-        circuit.set_selected_operand_text(1, " 2 ");
+        // Freeing wire 2 allows a CNOT across the empty wire 1.
+        let blocker = circuit.document.gate_at(Coordinate { row: 2, column: 1 }).unwrap().id();
+        circuit.document.remove(blocker);
+        circuit.choose_selected_operand(1, 2);
+        assert_eq!(operands(&circuit), [1, 2]);
+        circuit.choose_selected_operand(0, 0);
         assert_eq!(operands(&circuit), [0, 2]);
         assert!(circuit.operand_notice().is_none());
     }

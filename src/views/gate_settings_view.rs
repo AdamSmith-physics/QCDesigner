@@ -1,14 +1,16 @@
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     Sizable,
-    input::{InputState, InputEvent, Input, NumberInput, NumberInputEvent, StepAction},
+    input::{InputState, InputEvent, Input},
+    Disableable, Selectable,
     separator::Separator,
     switch::Switch,
     button::*,
     v_flex, h_flex,
 };
 use crate::models::Circuit;
-use crate::utils::{GateType, dimensions};
+use crate::utils::GateType;
 
 /// Operand positions for CNOT, matching the document's `[control, target]` order.
 const CONTROL: usize = 0;
@@ -22,8 +24,6 @@ pub struct GateSettingsView {
 
     // Inpuyt Entities
     label_input: Entity<InputState>,
-    /// Wire fields for CNOT operands, indexed by `CONTROL` and `TARGET`.
-    operand_inputs: [Entity<InputState>; 2],
 
     // Private fields
     checked: Vec<bool>,
@@ -42,60 +42,35 @@ impl GateSettingsView {
                 .default_value(gate_label.unwrap_or_default())
         });
 
-        let operand_inputs = [CONTROL, TARGET].map(|index| {
-            let wire = circuit.read(cx).selected_gate()
-                .and_then(|gate| gate.operands().get(index).copied());
-            cx.new(|cx| {
-                let mut state = InputState::new(window, cx)
-                    .placeholder("Wire")
-                    .default_value(wire.map(|wire| wire.to_string()).unwrap_or_default());
-                state.set_step(None, window, cx);
-                state
-            })
-        });
-
-        let mut _subscriptions = vec![
+        let _subscriptions = vec![
             cx.subscribe_in(&label_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
                 this.update_strings(window, cx);
                 cx.notify()
             }),
         ];
-        for input in &operand_inputs {
-            _subscriptions.push(cx.subscribe_in(input, window, Self::on_input_event));
-            _subscriptions.push(cx.subscribe_in(input, window, Self::on_number_input_event));
-        }
 
         Self {
             circuit: circuit,
             label_input: label_input,
-            operand_inputs,
             checked: vec![false; 10],
             _subsciptions: _subscriptions,
          }
      }
 
-     /// Reset every field to the selected gate's current values.
+     /// Reset the label field to the selected gate's current label.
      fn update_strings(&mut self, window: &mut Window, cx: &mut Context<Self>){
-        let (label, operands) = self.circuit.read(cx)
+        let label = self.circuit.read(cx)
             .selected_gate()
-            .map(|gate| (gate.label.clone(), gate.operands().to_vec()))
+            .map(|gate| gate.label.clone())
             .unwrap_or_default();
 
         self.label_input.update(cx, |input, cx| {
             input.set_value(label, window, cx);
         });
-        for (index, input) in self.operand_inputs.iter().enumerate() {
-            let wire = operands.get(index).map(|wire| wire.to_string()).unwrap_or_default();
-            input.update(cx, |input, cx| input.set_value(wire, window, cx));
-        }
      }
 
-     fn operand_index(&self, state: &Entity<InputState>) -> Option<usize> {
-         self.operand_inputs.iter().position(|input| input == state)
-     }
-
-     /// Reacts to the Enter key in the label and operand inputs.
+     /// Reacts to the Enter key in the label input.
      fn on_input_event(
          &mut self,
          state: &Entity<InputState>,
@@ -112,11 +87,6 @@ impl GateSettingsView {
                          circuit.set_selected_label(text, cx);
                          cx.notify();
                      })
-                 } else if let Some(index) = self.operand_index(state) {
-                     self.circuit.update(cx, |circuit, cx| {
-                         circuit.set_selected_operand_text(index, &text);
-                         cx.notify();
-                     })
                  }
                  self.update_strings(window, cx);
              },
@@ -126,50 +96,56 @@ impl GateSettingsView {
 
      }
 
-     /// Moves an operand one wire up or down from the NumberInput step buttons.
-     fn on_number_input_event(
-         &mut self,
-         state: &Entity<InputState>,
-         event: &NumberInputEvent,
-         window: &mut Window,
-         cx: &mut Context<Self>,
-     ) {
-         let NumberInputEvent::Step(step_action) = event;
-         let Some(index) = self.operand_index(state) else { return };
-         let delta = match step_action {
-             StepAction::Decrement => -1,
-             StepAction::Increment => 1,
-         };
-         self.circuit.update(cx, |circuit, cx| {
-             if let Some(&wire) = circuit.selected_gate().and_then(|gate| gate.operands().get(index)) {
-                 circuit.set_selected_operand(index, wire as i64 + delta);
-                 cx.notify();
-             }
-         });
-         self.update_strings(window, cx);
+     /// One row of connected toggle buttons, one per wire, for operand `index`.
+     /// The current wire is pressed; wires that would make the span cross
+     /// another gate are disabled with the reason as a tooltip.
+     fn operand_picker(&self, index: usize, name: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+         let circuit = self.circuit.read(cx);
+         let current = circuit.selected_gate().and_then(|gate| gate.operands().get(index).copied());
+         let buttons: Vec<Button> = (0..circuit.document().rows())
+             .map(|wire| {
+                 let choice = circuit.operand_choice(index, wire);
+                 Button::new((name, wire))
+                     .label(wire.to_string())
+                     .selected(current == Some(wire))
+                     .disabled(choice.is_err())
+                     .when_some(choice.err(), |button, reason| button.tooltip(reason))
+             })
+             .collect();
+
+         h_flex()
+             .w_full()
+             .justify_between()
+             .items_center()
+             .gap_2()
+             .child(name)
+             .child(
+                 ButtonGroup::new(name)
+                     .small()
+                     .outline()
+                     .children(buttons)
+                     .on_click(cx.listener(move |this, selected: &Vec<usize>, _, cx| {
+                         let Some(&wire) = selected.first() else { return };
+                         this.circuit.update(cx, |circuit, cx| {
+                             // Re-pressing the current wire changes nothing.
+                             let current = circuit.selected_gate()
+                                 .and_then(|gate| gate.operands().get(index).copied());
+                             if current != Some(wire) {
+                                 circuit.choose_selected_operand(index, wire);
+                                 cx.notify();
+                             }
+                         });
+                     }))
+             )
      }
 
-     /// Named Control and Target wire fields, a swap button and any rejection notice.
+     /// Control and Target pickers, a swap button and any rejection notice.
      fn render_cnot_operands(&self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
-         let field = |name: &'static str, input: &Entity<InputState>| {
-             h_flex()
-                 .w_full()
-                 .justify_between()
-                 .items_center()
-                 .child(name)
-                 .child(
-                     div()
-                         .w(dimensions::NUMBER_INPUT_WIDTH)
-                         .child(NumberInput::new(input).small())
-                 )
-         };
-
          v_flex()
              .w_full()
              .gap_2()
-             .child(field("Control", &self.operand_inputs[CONTROL]))
-             .child(field("Target", &self.operand_inputs[TARGET]))
-             .child(div().w_full().text_sm().opacity(0.7).child("Wires are numbered from 0 at the top."))
+             .child(self.operand_picker(CONTROL, "Control", cx))
+             .child(self.operand_picker(TARGET, "Target", cx))
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)
              }))

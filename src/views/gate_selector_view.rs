@@ -28,17 +28,18 @@ impl GateSelectorView {
     }
 
     /// A fixed-style palette box that places `operation` with `label` at the
-    /// pending cell. `glyph` is what the box shows.
+    /// pending cell. `glyph` builds what the box shows in the given colour.
     fn palette_entry(
         &self,
         id: &'static str,
         operation: GateType,
         label: &'static str,
-        glyph: AnyElement,
+        glyph: impl FnOnce(Hsla) -> AnyElement,
         tooltip: &'static str,
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let fg = if enabled { gate_button::BUTTON_FG } else { gate_selector::DISABLED_FG };
         let entry = div()
             .id(id)
             .relative()
@@ -49,10 +50,10 @@ impl GateSelectorView {
             .h(px(gate_selector::BOX_SIZE))
             .rounded(px(gate_selector::BOX_CORNER_RADIUS))
             .border(px(gate_selector::BOX_BORDER_WIDTH))
-            .border_color(gate_button::BUTTON_FG)
+            .border_color(fg)
             .bg(gate_button::BUTTON_BG)
-            .text_color(gate_button::BUTTON_FG)
-            .child(glyph)
+            .text_color(fg)
+            .child(glyph(fg))
             .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx));
 
         if enabled {
@@ -71,13 +72,12 @@ impl GateSelectorView {
         } else {
             // A disabled entry ignores clicks; the stop keeps them from reaching ancestors.
             entry
-                .opacity(gate_selector::BOX_DISABLED_OPACITY)
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         }
     }
 
     /// Small CNOT glyph for the palette box: control dot above, target below.
-    fn cnot_glyph() -> AnyElement {
+    fn cnot_glyph(color: Hsla) -> AnyElement {
         let size = gate_selector::BOX_SIZE;
         let x = size / 2.0;
         let geometry = CnotGeometry {
@@ -100,7 +100,7 @@ impl GateSelectorView {
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _state, window, _cx| {
-                paint_cnot(window, bounds.origin, &geometry, gate_button::BUTTON_FG)
+                paint_cnot(window, bounds.origin, &geometry, color)
             },
         )
         // Cover the whole box (border included) so the glyph is centred in it.
@@ -139,13 +139,13 @@ impl Render for GateSelectorView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(self.palette_entry("palette-h", GateType::SingleQubit, gate_selector::H_LABEL, gate_selector::H_LABEL.into_any_element(), gate_selector::H_TOOLTIP, has_pending, cx))
-                            .child(self.palette_entry("palette-custom", GateType::SingleQubit, gate_selector::CUSTOM_LABEL, gate_selector::CUSTOM_LABEL.into_any_element(), gate_selector::CUSTOM_TOOLTIP, has_pending, cx))
+                            .child(self.palette_entry("palette-h", GateType::SingleQubit, gate_selector::H_LABEL, |_| gate_selector::H_LABEL.into_any_element(), gate_selector::H_TOOLTIP, has_pending, cx))
+                            .child(self.palette_entry("palette-custom", GateType::SingleQubit, gate_selector::CUSTOM_LABEL, |_| gate_selector::CUSTOM_LABEL.into_any_element(), gate_selector::CUSTOM_TOOLTIP, has_pending, cx))
                             .child(self.palette_entry(
                                 "palette-cnot",
                                 GateType::CNOT,
                                 "",
-                                Self::cnot_glyph(),
+                                Self::cnot_glyph,
                                 cnot_reason.unwrap_or(gate_selector::CNOT_TOOLTIP),
                                 has_pending && cnot_reason.is_none(),
                                 cx,

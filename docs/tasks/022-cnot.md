@@ -56,6 +56,24 @@ This section was revised after a user decision during implementation: keep the e
 ### Model
 - The document keeps operand order (`[control, target]`) separate from the span. Resizing rows must still refuse to orphan any wire a CNOT spans.
 
+### User feedback round (after manual testing)
+These items supersede earlier text where they conflict.
+- **Palette disabled state:** draw disabled entries at full opacity in a light grey for the border, label and glyph strokes, instead of reducing opacity. Overlapping strokes in the CNOT glyph must not darken. Centre the palette CNOT glyph's connector exactly on its control dot.
+- **Hover feedback:**
+  - When a CNOT is hovered, fill its whole element area (`gate_size` × span height) with the white gate background and show a drop shadow behind it.
+  - The whole CNOT element area is its hit region, replacing the separate dot, connector and target regions. Update `layout` hit regions and tests to match.
+  - Make the hover shadow on all gate buttons softer: lower intensity and smaller blur.
+  - The selected CNOT keeps the selection colour.
+- **Marked cell:** the pending cell's add-gate button keeps its faint-blue marker but shows no "+" or hover change.
+- **Operand picker:** replace the Control and Target number inputs with two rows of small connected toggle buttons, one per wire, labelled with wire numbers from 0. The current wire stays pressed.
+  - Choosing the other operand's wire swaps control and target.
+  - Disable wires that would make the span cross another gate, with a tooltip saying why.
+  - Keep **Swap control and target** and **Delete gate**.
+  - Keep `set_operands` as the single atomic path, and keep a visible explanation if a change is still rejected.
+  - Check gpui-kit for a button group or toggle group before building one.
+- **LaTeX label width:** turning on "Render as LaTeX" for a short label like "H" makes the box noticeably wider than plain text. Find the cause, for example whitespace or margins in the Typst/SVG output, or padding that applies differently to LaTeX. Fix it so a LaTeX label's box width tracks its visible glyph width, adjusting padding or trimming as appropriate.
+- **Out of scope, tracked separately:** multiple controls and targets (#24) and dark mode with a fixed white canvas (#25).
+
 ### Out of scope
 - SVG export.
 - Other controlled gates (CZ, Toffoli and others).
@@ -75,6 +93,11 @@ This section was revised after a user decision during implementation: keep the e
 - [ ] Deleting a CNOT frees its whole span.
 - [ ] Single-qubit gates look and behave as before: box sizing, wide and LaTeX labels widening their column, selection, label editing, pending marker and palette.
 - [ ] The layout module has no GPUI window dependency and is covered by tests.
+- [ ] Disabled palette entries are light grey at full opacity, and the CNOT glyph is centred on its dot.
+- [ ] Hovering a CNOT shows a white background over its whole area with a soft shadow. Clicking anywhere in that area selects it. Gate hover shadows are softer.
+- [ ] The marked cell shows no "+" on hover.
+- [ ] Control and Target are chosen from per-wire toggle buttons. Choosing the other operand's wire swaps them, and illegal wires are disabled with a reason.
+- [ ] A short LaTeX label such as "H" is about as wide as its plain-text equivalent.
 
 ## Verification
 

@@ -21,8 +21,6 @@ pub const LABEL_PADDING: f32 = 8.0;
 pub const CNOT_CONTROL_RADIUS_FRAC: f32 = 0.12;
 /// CNOT target circle radius (to the centre of its stroke) as a fraction of `gate_size`.
 pub const CNOT_TARGET_RADIUS_FRAC: f32 = 0.3;
-/// Extra clickable margin around each CNOT part, in logical pixels.
-pub const CNOT_HIT_SLOP: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
@@ -100,20 +98,6 @@ impl CnotGeometry {
         }
     }
 
-    /// Clickable parts, in order: control dot, connector, target.
-    pub fn hit_regions(&self) -> [Rect; 3] {
-        let half_width = self.bounds.width / 2.0;
-        let dot = Rect::around(self.control.center, (self.control.radius + CNOT_HIT_SLOP).min(half_width));
-        let target = Rect::around(
-            self.target.center,
-            (self.target.radius + self.stroke / 2.0 + CNOT_HIT_SLOP).min(half_width),
-        );
-        let top = self.connector.y_start.min(self.connector.y_end);
-        let bottom = self.connector.y_start.max(self.connector.y_end);
-        let half = (self.stroke / 2.0 + CNOT_HIT_SLOP).min(half_width);
-        let connector = Rect { x: self.connector.x - half, y: top, width: 2.0 * half, height: bottom - top };
-        [dot, connector, target]
-    }
 }
 
 /// Distance between the centres of adjacent wires.
@@ -247,7 +231,8 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             let operands = gate.operands();
             let geometry = cnot_symbol(settings, operands[0], operands[1])
                 .translate(column.x + (column.width - gs) / 2.0, top);
-            hit_regions.extend(geometry.hit_regions().map(|rect| (rect, gate.id())));
+            // The whole element is clickable, as on the canvas.
+            hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Cnot(geometry)
         };
         gate_layouts.push(GateLayout { id: gate.id(), shape });
@@ -357,14 +342,14 @@ mod tests {
     }
 
     #[test]
-    fn every_cnot_part_hits_the_gate_and_gaps_hit_nothing() {
+    fn the_whole_cnot_element_hits_the_gate_and_gaps_hit_nothing() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let id = doc.place(GateType::CNOT, 1, vec![0, 2], "").unwrap();
         let h = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         let layout = layout(&doc, &HashMap::new());
         let g = cnot(&layout, id);
-        assert_eq!(layout.hit_regions.iter().filter(|(_, hit)| *hit == id).count(), 3);
+        assert_eq!(layout.hit_regions.iter().filter(|(_, hit)| *hit == id).collect::<Vec<_>>(), [&(g.bounds, id)]);
         for point in [
             g.control.center,
             Point { x: g.control.center.x + g.control.radius, y: g.control.center.y },
@@ -372,6 +357,10 @@ mod tests {
             Point { x: g.connector.x, y: layout.wire_ys[1] },
             g.target.center,
             Point { x: g.target.center.x - g.target.radius, y: g.target.center.y },
+            // Away from the symbol but inside the element, including the corners.
+            Point { x: 58.0, y: layout.wire_ys[1] },
+            Point { x: g.bounds.x, y: g.bounds.y },
+            Point { x: g.bounds.x + g.bounds.width, y: g.bounds.y + g.bounds.height },
         ] {
             assert_eq!(layout.gate_at_point(point), Some(id), "{point:?}");
         }
@@ -383,8 +372,8 @@ mod tests {
             Point { x: 4.0, y: 20.0 },
             // Row gap below the H box.
             Point { x: 28.0, y: 44.0 },
-            // Inside the CNOT element but away from its parts.
-            Point { x: 58.0, y: layout.wire_ys[1] },
+            // Column gap beside the CNOT element.
+            Point { x: 100.0, y: layout.wire_ys[1] },
             // Empty column.
             Point { x: 124.0, y: 20.0 },
         ] {

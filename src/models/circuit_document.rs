@@ -113,10 +113,15 @@ impl CircuitDocument {
     /// operation. The new span may overlap only the gate itself. A rejected
     /// change leaves the gate unchanged.
     pub fn set_operands(&mut self, id: GateId, operands: Vec<usize>) -> Result<(), PlacementError> {
-        let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
-        self.validate(gate.operation(), gate.column, &operands, Some(id))?;
+        self.check_operands(id, &operands)?;
         self.gate_mut(id).unwrap().operands = operands;
         Ok(())
+    }
+
+    /// Whether `set_operands(id, operands)` would succeed, without changing anything.
+    pub fn check_operands(&self, id: GateId, operands: &[usize]) -> Result<(), PlacementError> {
+        let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
+        self.validate(gate.operation(), gate.column, operands, Some(id))
     }
 
     /// Target wire for a CNOT whose control is `cell`: the wire directly below
@@ -373,5 +378,22 @@ mod tests {
         assert_eq!(doc.gates.len(), 2);
         doc.remove(id);
         assert_eq!(doc.set_operands(id, vec![0, 1]), Err(PlacementError::UnknownGate));
+    }
+
+    #[test]
+    fn choosing_the_other_operands_wire_swaps() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        let id = doc.place(GateType::CNOT, 0, vec![1, 2], "").unwrap();
+        doc.place(GateType::SingleQubit, 0, vec![3], "U").unwrap();
+        let gate = doc.gate(id).unwrap();
+        assert_eq!(gate.operands_with(1, 1), [2, 1]);
+        assert_eq!(gate.operands_with(0, 2), [2, 1]);
+        assert_eq!(gate.operands_with(1, 0), [1, 0]);
+        assert_eq!(gate.operands_with(1, 2), [1, 2]);
+        assert_eq!(doc.check_operands(id, &gate.operands_with(1, 0)), Ok(()));
+        assert_eq!(doc.check_operands(id, &gate.operands_with(1, 3)), Err(PlacementError::Occupied));
+        // Checking changes nothing.
+        assert_eq!(doc.gate(id).unwrap().operands(), [1, 2]);
     }
 }

@@ -27,12 +27,14 @@ Each row is one issue. Deliver each new gate family with its inspector, canvas d
 | 6 | Save and reopen editable projects | File → Save and Open round-trip a versioned document with gate roles, labels, grid dimensions, and figure settings. Reopening reproduces the same figure. |
 | 7 | Undo and redo | Each placement, deletion, committed property edit, or resize takes one undo step. Restore or retain a valid selection. |
 | 8 | Standard single-qubit palette | Add I, X, Y, Z, S, S†, T, T†, Rx, Ry, and Rz alongside H and the custom gate. Fixed gates such as H, X and S are custom single-qubit gates with preset, editable labels. Store rotation angles separately from display labels. |
-| 9 | Controlled and exchange gates | Add CZ, SWAP, controlled phase, and Toffoli using the existing span rules. Expose the controlled-phase angle and Toffoli's two controls and target. |
+| 9 | Controlled and exchange gates | Add CZ, SWAP, controlled phase, and Toffoli using the existing span rules. Expose the controlled-phase angle and Toffoli's two controls and target. Also generalise CNOT to multiple controls and targets ([#24](https://github.com/AdamSmith-physics/QCDesigner/issues/24)). |
 | 10 | Interaction rotations and general blocks | Add RXX, RYY, and RZZ with editable angles. Start a labeled multi-qubit block on two adjacent wires and allow editing its contiguous range. |
 | 11 | Wire labels and initial states | Allow plain-text and math labels per wire, including initial states. Account for their measured width on the canvas and in exports. |
 | 12 | Measurement and classical wires | Draw measurement symbols and whole classical wires. Allow a wire to become classical after a measurement while preserving its earlier appearance. |
 | 13 | Quantikz export | Generate an editable LaTeX quantikz environment for the supported gates, wire labels, and measurements. Compile representative output. [Quantikz package](https://ctan.org/pkg/quantikz) |
 | 14 | Measurement feedback | Represent an explicit measurement result and a later operation conditioned on it. Show the relationship in the inspector, canvas, SVG, and Quantikz. |
+
+**Theming.** All editor UI follows light and dark mode, while the circuit canvas keeps a white figure background ([#25](https://github.com/AdamSmith-physics/QCDesigner/issues/25)). New UI should use theme colours rather than hard-coded ones.
 
 **Optional exporters.** Add standalone TikZ for papers that need figures without the Quantikz dependency. For executable circuits, prioritize OpenQASM 3, followed by Qiskit Python if direct scripts are useful. Report the specific operation that prevents translation, such as a labeled custom block with no mathematical definition. [OpenQASM specification](https://openqasm.com/)
 

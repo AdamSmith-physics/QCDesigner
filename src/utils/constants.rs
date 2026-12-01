@@ -18,7 +18,9 @@ pub mod gate_selector {
     pub const BOX_SIZE: f32 = 40.0;
     pub const BOX_BORDER_WIDTH: f32 = 1.5;
     pub const BOX_CORNER_RADIUS: f32 = 4.0;
-    pub const BOX_DISABLED_OPACITY: f32 = 0.35;
+    /// Border, label and glyph colour of a disabled entry, drawn at full opacity
+    /// so overlapping glyph strokes don't darken.
+    pub const DISABLED_FG: super::Hsla = super::Hsla { h: 0., s: 0., l: 0.78, a: 1.0 };
     pub const H_LABEL: &str = "H";
     pub const H_TOOLTIP: &str = "Hadamard";
     pub const CUSTOM_LABEL: &str = "U";
@@ -70,10 +72,11 @@ pub mod gate_button {
     pub const BUTTON_BG: Hsla = Hsla { h: 0., s: 0., l: 1.0,  a: 1.0 }; // white
     pub const BUTTON_FG: Hsla = Hsla { h: 0., s: 0., l: 0.0,  a: 1.0 }; // black
     pub const BUTTON_SELECTED: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57,  a: 1.0 };
+    /// Hover lift for gate boxes, CNOTs and palette entries.
     pub const BOX_SHADOW: BoxShadow = BoxShadow {
-        color: Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 },
+        color: Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.3 },
         offset: Point { x: px(0.0), y: px(1.0) },
-        blur_radius: px(3.0),
+        blur_radius: px(2.0),
         spread_radius: px(0.0),
         inset: false,
     };
