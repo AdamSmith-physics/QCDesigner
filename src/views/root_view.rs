@@ -1,14 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
-    Icon, Sizable, TitleBar, Theme, WindowExt,
+    ActiveTheme, Icon, Sizable, TitleBar, Theme, WindowExt,
     notification::Notification,
     h_flex, v_flex, 
     button::*, 
     tab::*,
     separator::Separator,
     label::Label,
+    tooltip::Tooltip,
     resizable::{
         h_resizable, resizable_panel, v_resizable
     }
@@ -140,6 +142,7 @@ impl RootView {
                             Ok(Some((path, project))) => {
                                 this.project_path = Some(path);
                                 this.saved_project = project;
+                                cx.notify();
                             }
                             Ok(None) => {}
                             Err(error) => Self::show_file_error("save project", &error, window, cx),
@@ -261,6 +264,7 @@ impl RootView {
             cx.notify();
         });
         self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
+        cx.notify();
     }
 
     fn show_file_error(action: &str, error: &anyhow::Error, window: &mut Window, cx: &mut App) {
@@ -313,18 +317,40 @@ impl RootView {
         }).detach();
     }
 
-    fn render_titlebar(cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project_path = self.project_path.as_ref().map(|path| {
+            SharedString::from(path.to_string_lossy().into_owned())
+        });
+        let title = h_flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .px(dimensions::PADDING)
+            .gap_2()
+            .child(Label::new(constants::titlebar::TITLE_PLACEHOLDER).flex_shrink_0())
+            .when_some(project_path, |title, path| {
+                title.child(
+                    div()
+                        .id("active-project-path")
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(path.clone())
+                        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
+                )
+            });
+
         TitleBar::new()
-            .child(
-                Label::new(constants::titlebar::TITLE_PLACEHOLDER)
-                .px(dimensions::PADDING)
-            )
+            .child(title)
             .child(
                 h_flex()
                     .id("titlebar-actions")
                     .px(dimensions::PADDING)
-                    .size_full()
-                    .justify_end()
+                    .h_full()
+                    .flex_shrink_0()
                     .child(
                         Button::new("theme toggle")
                             .small()
@@ -357,7 +383,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = Self::render_titlebar(cx);
+        let titlebar = self.render_titlebar(cx);
 
         let circuit_view = self.circuit_view.clone();
         let gate_selector_view = self.gate_selector_view.clone();
