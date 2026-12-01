@@ -24,6 +24,9 @@ pub fn gate_button(
         .id(gate.id())
         .group("gate-button")
         .p(dimensions::gate_button::LABEL_PADDING)
+        // Set explicitly, not inherited from the theme, so plain text matches
+        // the LaTeX label size.
+        .text_size(px(constants::LABEL_FONT_SIZE))
         .flex()
         .justify_center()
         .items_center()

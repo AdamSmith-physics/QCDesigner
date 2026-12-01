@@ -74,6 +74,15 @@ These items supersede earlier text where they conflict.
 - **LaTeX label width:** turning on "Render as LaTeX" for a short label like "H" makes the box noticeably wider than plain text. Find the cause, for example whitespace or margins in the Typst/SVG output, or padding that applies differently to LaTeX. Fix it so a LaTeX label's box width tracks its visible glyph width, adjusting padding or trimming as appropriate.
 - **Out of scope, tracked separately:** multiple controls and targets (#24) and dark mode with a fixed white canvas (#25).
 
+### Second user feedback round
+- **LaTeX font size:** LaTeX labels use the same font size as plain-text labels, so set `LATEX_FONT_SIZE` to the plain-text label size; don't hard-code a separate value. A user-adjustable label font size is tracked in #26.
+- **Selected CNOT:** show the white background with the blue selection outline, like a selected gate box. The CNOT symbol itself stays black.
+- **Stable symbol size:** stepping line thickness by 0.5 must not make the control dot or target ring visibly grow and shrink.
+  - Circles and rings are anti-aliased, so they don't need whole-pixel snapping. Centre them exactly on the snapped wire's centre and keep their size fixed, a function of `gate_size` only.
+  - Let only the ring's stroke width follow line thickness.
+  - Straight parts (wires, connector, plus arms) keep the shared GPUI snapping rule.
+- **Label padding:** reduce the horizontal label padding slightly, for example `LABEL_PADDING` from 8 to 6. Keep it shared between `gate_button` and `layout`.
+
 ### Out of scope
 - SVG export.
 - Other controlled gates (CZ, Toffoli and others).
@@ -98,6 +107,10 @@ These items supersede earlier text where they conflict.
 - [ ] The marked cell shows no "+" on hover.
 - [ ] Control and Target are chosen from per-wire toggle buttons. Choosing the other operand's wire swaps them, and illegal wires are disabled with a reason.
 - [ ] A short LaTeX label such as "H" is about as wide as its plain-text equivalent.
+- [ ] LaTeX and plain-text labels use the same font size.
+- [ ] A selected CNOT shows a white background with a blue outline, and its symbol stays black.
+- [ ] Stepping line thickness never makes the control dot or target ring change size, only the ring's stroke width.
+- [ ] Gate label padding is slightly smaller, and the layout tests are updated to match.
 
 ## Verification
 

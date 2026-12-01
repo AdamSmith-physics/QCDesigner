@@ -16,7 +16,7 @@ use crate::models::{CircuitDocument, Gate, RenderSettings};
 use crate::utils::{Coordinate, GateId, GateType};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
-pub const LABEL_PADDING: f32 = 8.0;
+pub const LABEL_PADDING: f32 = 6.0;
 /// CNOT control dot radius as a fraction of `gate_size`.
 pub const CNOT_CONTROL_RADIUS_FRAC: f32 = 0.12;
 /// CNOT target circle radius (to the centre of its stroke) as a fraction of `gate_size`.
@@ -302,14 +302,14 @@ mod tests {
             (wide, LabelSize { width: 60.0, height: 16.0 }),
         ]);
         let layout = layout(&doc, &sizes);
-        // 60 + 2 * (8 + 2) = 80.
+        // 60 + 2 * (6 + 2) = 76.
         assert_eq!(layout.columns[0], ColumnLayout { x: 8.0, width: 40.0 });
-        assert_eq!(layout.columns[1], ColumnLayout { x: 56.0, width: 80.0 });
-        assert_eq!(layout.columns[2], ColumnLayout { x: 144.0, width: 40.0 });
+        assert_eq!(layout.columns[1], ColumnLayout { x: 56.0, width: 76.0 });
+        assert_eq!(layout.columns[2], ColumnLayout { x: 140.0, width: 40.0 });
         // Empty cells in the wide column are centred.
         let (_, cell) = layout.empty_cells.iter().find(|(c, _)| *c == Coordinate { row: 0, column: 1 }).unwrap();
-        assert_eq!(*cell, Rect { x: 76.0, y: 0.0, width: 40.0, height: 40.0 });
-        let rect = Rect { x: 56.0, y: 48.0, width: 80.0, height: 40.0 };
+        assert_eq!(*cell, Rect { x: 74.0, y: 0.0, width: 40.0, height: 40.0 });
+        let rect = Rect { x: 56.0, y: 48.0, width: 76.0, height: 40.0 };
         assert!(layout.gates.contains(&GateLayout { id: wide, shape: GateShape::Box(rect) }));
         assert_eq!(layout.gate_at_point(Point { x: 60.0, y: 60.0 }), Some(wide));
     }

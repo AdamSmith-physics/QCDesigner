@@ -41,7 +41,7 @@ impl Circuit {
             self.operand_notice = None;
             let label = self.document.gate(id).unwrap().label.clone();
             let entity = cx.new(|_| {
-                LatexLabel::new(label, gate_button::LATEX_FONT_SIZE, gate_button::BUTTON_FG)
+                LatexLabel::new(label, gate_button::LABEL_FONT_SIZE, gate_button::BUTTON_FG)
             });
             self.labels.insert(id, entity);
         }

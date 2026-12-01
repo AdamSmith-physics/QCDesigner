@@ -65,8 +65,12 @@ pub mod add_gate_button {
 pub mod gate_button {
     use super::*;
 
-    /// Font size (logical px / pt) used when rendering a gate's label as LaTeX.
-    pub const LATEX_FONT_SIZE: f32 = 20.0;
+    /// Font size of gate labels in logical px, for plain text and LaTeX alike.
+    /// The single source of truth until a user setting replaces it (#26).
+    /// LaTeX is typeset at this many pt, and `LatexLabel` draws 1 pt as 1 px,
+    /// so both kinds of label come out the same size. It matches the theme's
+    /// default 16 px text that plain labels used to inherit.
+    pub const LABEL_FONT_SIZE: f32 = 16.0;
 
     // Colours used by gate_button — fixed regardless of theme.
     pub const BUTTON_BG: Hsla = Hsla { h: 0., s: 0., l: 1.0,  a: 1.0 }; // white
