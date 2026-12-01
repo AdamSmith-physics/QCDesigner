@@ -330,20 +330,28 @@ impl RootView {
             .child(Label::new(constants::titlebar::TITLE_PLACEHOLDER).flex_shrink_0())
             .when_some(project_path, |title, path| {
                 title.child(
-                    div()
+                    // Stretch the text to the path column's resolved width.
+                    // A row gives it an intrinsic width and clips the tail.
+                    v_flex()
                         .id("active-project-path")
+                        .flex_1()
                         .min_w(px(0.0))
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_start()
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().muted_foreground.opacity(0.85))
                         .child(path.clone())
                         .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)),
                 )
             });
 
         TitleBar::new()
+            .w_full()
+            .min_w(px(0.0))
+            // On macOS the OS draws the window controls. A single bounded
+            // track also lets GPUI's content row shrink with the window.
+            .when(cfg!(target_os = "macos"), |bar| bar.grid().grid_cols(1).grid_rows(1))
             .child(title)
             .child(
                 h_flex()
