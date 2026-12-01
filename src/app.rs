@@ -5,7 +5,7 @@ use crate::views::RootView;
 
 // --- Actions ---
 
-actions!(gpui_menu, [OpenFile, SaveFile, Quit]);
+actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit]);
 actions!(app, [ExitFullscreen]);
 
 pub fn init(cx: &mut App) {
@@ -13,6 +13,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(quit);
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
     cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
+    cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
     cx.on_action(exit_fullscreen);
 
      // Menu bar setup
@@ -29,6 +30,7 @@ pub fn init(cx: &mut App) {
             items: vec![
                 MenuItem::action("Open…", OpenFile),
                 MenuItem::action("Save", SaveFile),
+                MenuItem::action("Save As…", SaveFileAs),
             ],
             disabled: false,
         },

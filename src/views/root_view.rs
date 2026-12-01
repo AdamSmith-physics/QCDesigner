@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use gpui_kit::component::{
@@ -89,6 +89,14 @@ impl RootView {
     }
 
     pub(crate) fn save_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_project(false, window, cx);
+    }
+
+    pub(crate) fn save_project_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_project(true, window, cx);
+    }
+
+    fn write_project(&mut self, choose_destination: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_action_pending {
             return;
         }
@@ -97,9 +105,18 @@ impl RootView {
         let root = cx.entity().downgrade();
         let project = Project::capture(self.circuit.read(cx).document());
         let mut path = self.project_path.clone();
-        let picker = path.is_none().then(|| {
-            let directory = std::env::current_dir().unwrap_or_default();
-            cx.prompt_for_new_path(&directory, Some("circuit.qcd"))
+        let picker = (choose_destination || path.is_none()).then(|| {
+            let current = path.as_deref();
+            let directory = current
+                .and_then(Path::parent)
+                .filter(|directory| !directory.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let filename = current
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .unwrap_or("circuit.qcd");
+            cx.prompt_for_new_path(&directory, Some(filename))
         });
         let executor = cx.background_executor().clone();
 
