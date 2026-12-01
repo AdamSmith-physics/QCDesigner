@@ -5,7 +5,7 @@ use crate::views::RootView;
 
 // --- Actions ---
 
-actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo]);
+actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo, DeleteSelectedGate]);
 actions!(app, [ExitFullscreen]);
 
 pub fn init(cx: &mut App) {
@@ -16,6 +16,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
     cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
     cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
+    cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
     cx.on_action(exit_fullscreen);
 
     set_menus(false, false, cx);
@@ -25,6 +26,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("Escape", ExitFullscreen, None),
         KeyBinding::new("secondary-z", Undo, None),
         KeyBinding::new("secondary-shift-z", Redo, None),
+        // Text inputs keep Delete and Backspace for editing.
+        KeyBinding::new("delete", DeleteSelectedGate, Some("!Input")),
+        KeyBinding::new("backspace", DeleteSelectedGate, Some("!Input")),
     ]);
 }
 

@@ -21,7 +21,7 @@ pub fn cnot_button(
     render_settings: RenderSettings,
     gate: &Gate,
     is_selected: bool,
-    on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let operands = gate.operands();
     let geometry = cnot_symbol(&render_settings, operands[0], operands[1]);
@@ -56,7 +56,7 @@ pub fn cnot_button(
                 .shadow(vec![constants::BOX_BORDER])
         })
         .child(symbol)
-        .on_mouse_up(MouseButton::Left, on_click)
+        .on_click(on_click)
         .into_any_element()
 }
 

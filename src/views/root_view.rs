@@ -99,6 +99,13 @@ impl RootView {
         self.step_history(true, window, cx);
     }
 
+    pub(crate) fn delete_selected_gate(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.remove_selected_gate();
+            cx.notify();
+        });
+    }
+
     pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step_history(false, window, cx);
     }

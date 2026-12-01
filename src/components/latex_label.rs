@@ -96,23 +96,6 @@ impl LatexLabel {
             cx.notify();
         }
     }
-
-    /// Change the font size and recompile the equation at the new size.
-    ///
-    /// # Why `f32::EPSILON`?
-    /// Floating-point arithmetic can produce values that differ by a tiny rounding
-    /// error even when the "logical" value hasn't changed (e.g. `24.0 - 2.0 + 2.0`
-    /// might not round-trip exactly to `24.0`).  Comparing with `f32::EPSILON`
-    /// instead of `!=` prevents spurious recompilations and `cx.notify()` calls
-    /// caused by floating-point noise.
-    pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        if (self.font_size - size).abs() > f32::EPSILON {
-            self.font_size = size;
-            self.cached = Self::compile(&self.latex, self.font_size);
-            // Schedule a repaint now that the cached SVG has changed.
-            cx.notify();
-        }
-    }
 }
 
 impl Render for LatexLabel {

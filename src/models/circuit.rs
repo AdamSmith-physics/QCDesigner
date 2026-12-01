@@ -187,6 +187,12 @@ impl Circuit {
         }
     }
 
+    pub fn remove_selected_gate(&mut self) {
+        if let Some(id) = self.editor.selected() {
+            self.remove_gate(id);
+        }
+    }
+
     pub fn pending_cell(&self) -> Option<Coordinate> {
         self.editor.pending()
     }
@@ -339,6 +345,8 @@ impl Circuit {
         self.resize_notice = (!applied).then(|| {
             if rows < 1 {
                 "A circuit needs at least one qubit.".into()
+            } else if rows > CircuitDocument::MAX_ROWS as i64 {
+                format!("A circuit can have at most {} qubits.", CircuitDocument::MAX_ROWS).into()
             } else if !CircuitDocument::supports_grid(rows as usize, self.document.columns()) {
                 "That would exceed the maximum grid size.".into()
             } else {
@@ -348,9 +356,7 @@ impl Circuit {
     }
 
     pub fn increase_rows(&mut self) {
-        if self.document.rows() < 10 {
-            self.set_rows(self.document.rows() as i64 + 1);
-        }
+        self.set_rows(self.document.rows() as i64 + 1);
     }
 
     pub fn decrease_rows(&mut self) {
@@ -478,6 +484,24 @@ mod tests {
         circuit.render_settings_mut().set_gate_size(-1.0);
         assert_eq!(moved, steps + 1);
         assert_eq!(circuit.history.undo_len(), moved);
+    }
+
+    #[test]
+    fn row_limit_is_shared_by_typed_and_stepped_input() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let max = CircuitDocument::MAX_ROWS;
+        circuit.set_rows(max as i64);
+        assert_eq!(circuit.document.rows(), max);
+        let steps = circuit.history.undo_len();
+        circuit.set_rows(max as i64 + 1);
+        assert_eq!(circuit.document.rows(), max);
+        assert!(circuit.resize_notice().is_some());
+        circuit.increase_rows();
+        assert_eq!(circuit.document.rows(), max);
+        circuit.set_rows(i64::MAX);
+        assert_eq!(circuit.document.rows(), max);
+        assert_eq!(circuit.history.undo_len(), steps);
     }
 
     #[test]

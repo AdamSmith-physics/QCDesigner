@@ -17,7 +17,7 @@ pub fn gate_button(
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
     is_selected: bool,
-    on_click:    impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+    on_click:    impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
 
     div()
@@ -55,6 +55,6 @@ pub fn gate_button(
         } else {
             gate.label.clone().into_any_element()
         })
-        .on_mouse_up(MouseButton::Left, on_click)
+        .on_click(on_click)
         .into_any_element()
 }

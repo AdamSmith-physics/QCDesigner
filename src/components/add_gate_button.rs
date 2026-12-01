@@ -18,11 +18,13 @@ use crate::utils::constants::pending_cell;
 // blue fill and border to mark the pending cell, without the "+" or any hover
 // change.
 pub fn add_gate_button(
+    id: impl Into<ElementId>,
     render_settings: RenderSettings,
     is_pending: bool,
-    on_click:    impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+    on_click:    impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let button = div()
+        .id(id)
         .group("gate-button")
         .relative()
         .w(px(render_settings.gate_size))
@@ -30,7 +32,7 @@ pub fn add_gate_button(
         .rounded(px(render_settings.corner_radius))
         .border(px(render_settings.line_thickness))
         .cursor_pointer()
-        .on_mouse_up(MouseButton::Left, on_click);
+        .on_click(on_click);
 
     // The marked cell keeps its faint-blue marker with no "+" and no hover change.
     if is_pending {

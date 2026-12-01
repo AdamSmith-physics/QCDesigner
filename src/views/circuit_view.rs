@@ -118,6 +118,7 @@ impl Render for CircuitView {
                     }
                     None => {
                         col_elems.push(add_gate_button(
+                            ("empty-cell", row * num_cols + col),
                             render_settings,
                             pending == Some(coord),
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
@@ -180,11 +181,11 @@ impl Render for CircuitView {
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     
         // --- Root element ---
-        div().flex_1().min_w(px(0.0)).flex().flex_col()
+        div().id("circuit-canvas").flex_1().min_w(px(0.0)).flex().flex_col()
             // Clicking anywhere in the circuit view that isn't already
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.deselect(cx);
             }))
             .child( 
