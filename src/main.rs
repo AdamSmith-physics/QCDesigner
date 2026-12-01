@@ -5,10 +5,10 @@ mod models;
 mod app;
 mod utils;
 mod components;
-// Only the CNOT symbol helpers drive the canvas so far; the full layout pass
-// is exercised by tests and will be consumed by SVG export (task 5).
+// The flex canvas shares primitive geometry with the SVG layout pass.
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
+mod svg_export;
 
 // --- Imports ---
 use gpui_kit::*;

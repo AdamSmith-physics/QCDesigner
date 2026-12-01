@@ -1,0 +1,453 @@
+//! Serialize the editor's logical circuit geometry as a standalone SVG.
+
+use std::{collections::HashMap, fmt::Write as _, io::Write as _, path::Path, sync::Arc};
+
+use anyhow::{Context as _, Result};
+use gpui_kit::{App, TextStyle, Window, px};
+
+use crate::{
+    layout::{GateShape, LabelSize, Rect, layout},
+    models::{Circuit, CircuitDocument},
+    utils::{GateId, GateType, constants::gate_button::LABEL_FONT_SIZE},
+};
+
+/// Finish writing before replacing an existing figure.
+pub fn save_svg(path: &Path, svg: &str) -> Result<()> {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(svg.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
+}
+
+enum Label {
+    Text {
+        family: String,
+        lines: Vec<TextLine>,
+        line_height: f32,
+    },
+    Math {
+        size: LabelSize,
+        svg: Arc<[u8]>,
+    },
+}
+
+struct TextLine {
+    text: String,
+    width: f32,
+    baseline: f32,
+}
+
+impl Label {
+    fn size(&self) -> LabelSize {
+        match self {
+            Self::Text {
+                lines, line_height, ..
+            } => LabelSize {
+                width: lines
+                    .iter()
+                    .map(|line| line.width)
+                    .fold(0.0, f32::max)
+                    .ceil(),
+                height: lines.len() as f32 * line_height,
+            },
+            Self::Math { size, .. } => *size,
+        }
+    }
+
+    fn write(&self, svg: &mut String, index: usize, cx: f32, cy: f32) -> Result<()> {
+        let size = self.size();
+        match self {
+            Self::Text {
+                family,
+                lines,
+                line_height,
+            } => {
+                let family = escape_xml(family);
+                let x = cx - size.width / 2.0;
+                let top = cy - size.height / 2.0;
+                for (index, line) in lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| line.width > 0.0)
+                {
+                    let y = top + index as f32 * line_height + line.baseline;
+                    let width = line.width;
+                    let text = escape_xml(&line.text);
+                    writeln!(svg, r#"<text x="{x}" y="{y}" font-family="{family}" font-size="{LABEL_FONT_SIZE}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs">{text}</text>"#).unwrap();
+                }
+            }
+            Self::Math { svg: bytes, .. } => {
+                let x = cx - size.width / 2.0;
+                let y = cy - size.height / 2.0;
+                write_math(svg, bytes, index, x, y, size)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_math(
+    svg: &mut String,
+    bytes: &[u8],
+    index: usize,
+    x: f32,
+    y: f32,
+    size: LabelSize,
+) -> Result<()> {
+    let source = std::str::from_utf8(bytes)?;
+    let document = roxmltree::Document::parse(source)?;
+    let root = document.root_element();
+    let root_range = root.range();
+    let prefix = format!("label{index}-");
+    let mut edits = Vec::new();
+    for node in root.descendants().filter(|node| node.is_element()) {
+        for attr in node.attributes() {
+            let range = attr.range_value();
+            let value = &source[range.clone()];
+            match attr.name() {
+                "width" if node == root => edits.push((range, size.width.to_string())),
+                "height" if node == root => edits.push((range, size.height.to_string())),
+                "id" => edits.push((range.start..range.start, prefix.clone())),
+                "href" if value.starts_with('#') => {
+                    edits.push((range.start + 1..range.start + 1, prefix.clone()));
+                }
+                _ => {
+                    for (offset, _) in value.match_indices("url(#") {
+                        let start = range.start + offset + "url(#".len();
+                        edits.push((start..start, prefix.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    // Inline the original vector paths. Preserve Typst's viewBox and shift
+    // definition IDs and their references into this label's namespace.
+    let mut cursor = root_range.start + "<svg".len();
+    svg.push_str(&source[root_range.start..cursor]);
+    write!(svg, r#" x="{x}" y="{y}""#)?;
+    edits.sort_by_key(|(range, _)| range.start);
+    for (range, replacement) in edits {
+        svg.push_str(&source[cursor..range.start]);
+        svg.push_str(&replacement);
+        cursor = range.end;
+    }
+    svg.push_str(&source[cursor..root_range.end]);
+    svg.push('\n');
+    Ok(())
+}
+
+fn escape_xml(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            '\t' | '\n' | '\r' => escaped.push(ch),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => escaped.push('\u{fffd}'),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// Snapshot the current figure, including the text metrics used by GPUI.
+pub fn circuit_svg(
+    circuit: &Circuit,
+    style: &TextStyle,
+    window: &Window,
+    cx: &App,
+) -> Result<String> {
+    let document = circuit.document();
+    let font_size = px(LABEL_FONT_SIZE);
+    let line_height = window.pixel_snap(
+        style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size()),
+    );
+    // Browsers expose the platform default under the CSS system-ui family.
+    let family = if style.font_family == ".SystemUIFont" {
+        "system-ui".into()
+    } else {
+        format!("'{}', sans-serif", style.font_family)
+    };
+    let mut labels = HashMap::new();
+    for gate in document
+        .gates()
+        .filter(|gate| *gate.operation() != GateType::CNOT)
+    {
+        let label = if gate.render_latex {
+            let (svg, width, height) = circuit
+                .latex_label(gate.id())
+                .read(cx)
+                .compiled_svg()
+                .with_context(|| {
+                    format!(
+                        "LaTeX label on wire {}, column {}",
+                        gate.span().start(),
+                        gate.column()
+                    )
+                })?;
+            Label::Math {
+                size: LabelSize { width, height },
+                svg,
+            }
+        } else {
+            let lines = window.text_system().shape_text(
+                gate.label.clone().into(),
+                font_size,
+                &[style.to_run(gate.label.len())],
+                None,
+                None,
+            )?;
+            Label::Text {
+                family: family.clone(),
+                lines: lines
+                    .iter()
+                    .map(|line| {
+                        let metrics = &line.unwrapped_layout;
+                        TextLine {
+                            text: line.text.to_string(),
+                            width: f32::from(metrics.width),
+                            baseline: f32::from(
+                                (line_height - metrics.ascent - metrics.descent) / 2.0
+                                    + metrics.ascent,
+                            ),
+                        }
+                    })
+                    .collect(),
+                line_height: f32::from(line_height),
+            }
+        };
+        labels.insert(gate.id(), label);
+    }
+    write_svg(document, &labels)
+}
+
+fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Result<String> {
+    let sizes = labels
+        .iter()
+        .map(|(&id, label)| (id, label.size()))
+        .collect();
+    let layout = layout(document, &sizes);
+    let settings = document.render_settings;
+    let gap = settings.column_gap;
+    let stroke = settings.line_thickness;
+
+    let first = document.gates().map(|gate| gate.column()).min();
+    let last = document.gates().map(|gate| gate.column()).max();
+    let (left, right) = match (first, last) {
+        (Some(first), Some(last)) => {
+            let first = layout.columns[first];
+            let last = layout.columns[last];
+            (first.x - gap, last.x + last.width + gap)
+        }
+        _ => layout.wire_x,
+    };
+    let width = right - left;
+    let mut top = 0.0_f32;
+    let mut bottom = layout.height;
+    for gate in &layout.gates {
+        if let GateShape::Box(bounds) = gate.shape
+            && let Some(label) = labels.get(&gate.id)
+        {
+            let center = bounds.y + bounds.height / 2.0;
+            let half_height = label.size().height / 2.0;
+            top = top.min(center - half_height);
+            bottom = bottom.max(center + half_height);
+        }
+    }
+    let height = bottom - top;
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{left} {top} {width} {height}">"#
+    );
+    svg.push('\n');
+    for y in layout.wire_ys {
+        writeln!(
+            svg,
+            r#"<path d="M{left} {y}H{right}" stroke="black" stroke-width="{stroke}"/>"#
+        )
+        .unwrap();
+    }
+    for (index, gate) in layout.gates.into_iter().enumerate() {
+        match gate.shape {
+            GateShape::Box(Rect {
+                x,
+                y,
+                width,
+                height,
+            }) => {
+                // SVG centers the border on the path. Inset the path so the
+                // outside edge stays at the same position as the GPUI box.
+                let inset = stroke / 2.0;
+                let radius = (settings.corner_radius.min(width.min(height) / 2.0) - inset).max(0.0);
+                writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="white" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
+                if let Some(label) = labels.get(&gate.id) {
+                    label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                }
+            }
+            GateShape::Cnot(g) => {
+                let x = g.connector.x;
+                let control_y = g.control.center.y;
+                let y = g.target.center.y;
+                let r = g.target.radius;
+                writeln!(svg, r#"<path d="M{x} {control_y}V{y} M{} {y}H{} M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, x - r, x + r, y - r, y + r).unwrap();
+                writeln!(
+                    svg,
+                    r#"<circle cx="{x}" cy="{control_y}" r="{}"/>"#,
+                    g.control.radius
+                )
+                .unwrap();
+                writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{r}" fill="none" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+            }
+        }
+    }
+    svg.push_str("</svg>\n");
+    Ok(svg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{models::test_support::lock_ids, utils::latex_renderer::latex_to_svg};
+    use roxmltree::Document;
+
+    #[test]
+    fn empty_document_exports_every_wire() {
+        let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("0 0 488 136"));
+        let wires: Vec<_> = root
+            .children()
+            .filter(|node| node.has_tag_name("path"))
+            .collect();
+        assert_eq!(wires.len(), 3);
+        assert_eq!(wires[0].attribute("d"), Some("M0 20H488"));
+        assert_eq!(wires[2].attribute("d"), Some("M0 116H488"));
+    }
+
+    #[test]
+    fn crop_keeps_interior_gaps_and_respects_wide_labels_and_reversed_operands() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let h = doc
+            .place(GateType::SingleQubit, 2, vec![0], "<&> 'x'")
+            .unwrap();
+        doc.place(GateType::CNOT, 4, vec![2, 0], "").unwrap();
+        let labels = HashMap::from([(
+            h,
+            Label::Text {
+                family: "system-ui".into(),
+                lines: vec![TextLine {
+                    text: "<&> 'x'".into(),
+                    width: 60.0,
+                    baseline: 14.0,
+                }],
+                line_height: 20.0,
+            },
+        )]);
+
+        let svg = write_svg(&doc, &labels).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("96 0 188 136"));
+        let find = |tag| root.children().find(|node| node.has_tag_name(tag)).unwrap();
+        assert_eq!(find("rect").attribute("width"), Some("74"));
+        assert_eq!(find("text").text(), Some("<&> 'x'"));
+        assert_eq!(find("text").attribute("y"), Some("24"));
+        let circles: Vec<_> = root
+            .children()
+            .filter(|node| node.has_tag_name("circle"))
+            .collect();
+        assert_eq!(circles[0].attribute("cx"), Some("256"));
+        assert_eq!(circles[0].attribute("cy"), Some("116"));
+        assert_eq!(circles[1].attribute("cy"), Some("20"));
+        assert_eq!(circles[1].attribute("r"), Some("12"));
+    }
+
+    #[test]
+    fn viewport_keeps_tall_labels_at_the_outer_wires() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(1, 1).unwrap();
+        let id = doc.place(GateType::SingleQubit, 0, vec![0], "U").unwrap();
+        let labels = HashMap::from([(
+            id,
+            Label::Text {
+                family: "system-ui".into(),
+                lines: (0..3)
+                    .map(|_| TextLine {
+                        text: "U".into(),
+                        width: 10.0,
+                        baseline: 14.0,
+                    })
+                    .collect(),
+                line_height: 20.0,
+            },
+        )]);
+        let svg = write_svg(&doc, &labels).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        assert_eq!(xml.root_element().attribute("viewBox"), Some("0 -10 56 60"));
+    }
+
+    #[test]
+    fn repeated_math_labels_have_independent_vector_definitions() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let first = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let second = doc.place(GateType::SingleQubit, 1, vec![1], "H").unwrap();
+        let math = latex_to_svg("H", LABEL_FONT_SIZE).unwrap();
+        let bytes = Arc::from(math.svg_bytes);
+        let labels = [first, second]
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    Label::Math {
+                        size: LabelSize {
+                            width: math.width_pt,
+                            height: math.height_pt,
+                        },
+                        svg: Arc::clone(&bytes),
+                    },
+                )
+            })
+            .collect();
+
+        let svg = write_svg(&doc, &labels).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let embedded: Vec<_> = xml
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("svg"))
+            .collect();
+        assert_eq!(embedded.len(), 2);
+        for (i, label) in embedded.into_iter().enumerate() {
+            assert_eq!(
+                label.attribute("width"),
+                Some(math.width_pt.to_string().as_str())
+            );
+            let glyph = label
+                .descendants()
+                .find(|node| node.has_tag_name("use"))
+                .unwrap();
+            let href = glyph
+                .attribute(("http://www.w3.org/1999/xlink", "href"))
+                .unwrap();
+            let id = href.strip_prefix('#').unwrap();
+            assert!(id.starts_with(&format!("label{i}-")));
+            assert!(
+                label
+                    .descendants()
+                    .any(|node| node.attribute("id") == Some(id))
+            );
+        }
+    }
+}

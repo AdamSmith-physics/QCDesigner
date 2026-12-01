@@ -17,6 +17,7 @@ pub struct CircuitView {
     /// Taffy-resolved content width from the previous frame; fed back into
     /// ScrollCenter so content doesn't collapse when the viewport is narrower.
     content_width: Option<Pixels>,
+    label_style: TextStyle,
 }
 
 impl CircuitView {
@@ -30,7 +31,12 @@ impl CircuitView {
             circuit: circuit,
             scroll_handle: ScrollHandle::new(),
             content_width: None,
+            label_style: TextStyle::default(),
         }
+    }
+
+    pub fn export_svg(&self, window: &Window, cx: &App) -> anyhow::Result<String> {
+        crate::svg_export::circuit_svg(self.circuit.read(cx), &self.label_style, window, cx)
     }
 
     /// Clear both the gate selection and the pending cell.
@@ -43,7 +49,8 @@ impl CircuitView {
 }
 
 impl Render for CircuitView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.label_style = window.text_style();
 
 // --- Content measurement callback ---
          //

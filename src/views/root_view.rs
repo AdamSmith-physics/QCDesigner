@@ -1,6 +1,7 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    Icon, Sizable, TitleBar, Theme,
+    Icon, Sizable, TitleBar, Theme, WindowExt,
+    notification::Notification,
     h_flex, v_flex, 
     button::*, 
     tab::*,
@@ -75,7 +76,40 @@ impl RootView {
 
      // --- Titlebar ---
 
-    fn render_titlebar() -> impl IntoElement {
+    fn export_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let svg = match self.circuit_view.read(cx).export_svg(window, cx) {
+            Ok(svg) => svg,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export SVG: {error:#}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        let directory = std::env::current_dir().unwrap_or_default();
+        let selection = cx.prompt_for_new_path(&directory, Some("circuit.svg"));
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |cx| {
+            let error = match selection.await {
+                Ok(Ok(Some(path))) => executor.spawn(async move { crate::svg_export::save_svg(&path, &svg) })
+                    .await.err().map(|error| error.to_string()),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(_) => Some("The save dialog closed unexpectedly.".into()),
+            };
+            if let Some(error) = error {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(
+                        Notification::new().message(format!("Could not save SVG: {error}")),
+                        cx,
+                    );
+                });
+            }
+        }).detach();
+    }
+
+    fn render_titlebar(cx: &mut Context<Self>) -> impl IntoElement {
         TitleBar::new()
             .child(
                 Label::new(constants::titlebar::TITLE_PLACEHOLDER)
@@ -106,10 +140,10 @@ impl RootView {
                             .icon(Icon::default().path("assets/share.svg"))
                             .label(constants::titlebar::EXPORT_LABEL)
                             .with_variant(ButtonVariant::Ghost)
-                            .on_click(|_, _, cx| {
-                                  // Prevent titlebar double-click maximization behind button
-                                 cx.stop_propagation();
-                              })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.export_svg(window, cx);
+                            }))
                       )
               )
      }
@@ -119,7 +153,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = Self::render_titlebar();
+        let titlebar = Self::render_titlebar(cx);
 
         let circuit_view = self.circuit_view.clone();
         let gate_selector_view = self.gate_selector_view.clone();
