@@ -12,12 +12,13 @@ Add a native Rust SVG writer and connect the title-bar Export button to GPUI's s
 
 - The saved SVG opens independently with wires, box gates, labels, and CNOTs. Gate positions, spacing, stroke thickness and label sizing match the canvas in logical pixels. Preserve the radius and operand order of CNOT symbols.
 - Crop unused outer columns with the configured wire padding. Preserve interior gaps and all wires. Export an empty circuit as wires. Omit hover and selection effects and insertion controls.
+- Add an 8 logical pixel transparent margin on each edge of the final SVG viewport. Preserve the gate positions and wire endpoints inside the margin.
 - Keep LaTeX vector assets self-contained and XML-escape user plain text. Repeated math labels render independently. Surface export errors and handle cancellation without writing a file.
 - Preserve GPUI flex layout and existing editing behavior.
 
 ## Verification
 
-Run cargo test --locked, cargo check --locked, and git diff --check. Test empty output, crop and gaps, special characters, wide labels, and reversed CNOT geometry. Open a representative SVG independently and compare the actual canvas and file where feasible. Record any unverified UI steps.
+Run cargo test --locked, cargo check --locked, and git diff --check. Test empty output, viewport margins, crop and gaps, special characters, wide labels, and reversed CNOT geometry. Open a representative SVG independently and compare the actual canvas and file where feasible. Record any unverified UI steps.
 
 ## Risks and implementation notes
 

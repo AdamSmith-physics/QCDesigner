@@ -275,8 +275,12 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             }
         }
     }
-    let width = view_right - view_x;
-    let height = view_bottom - view_y;
+    // Expand only the viewport so the diagram keeps its original geometry.
+    const EXPORT_MARGIN: f32 = 8.0;
+    let view_x = view_x - EXPORT_MARGIN;
+    let view_y = view_y - EXPORT_MARGIN;
+    let width = view_right + EXPORT_MARGIN - view_x;
+    let height = view_bottom + EXPORT_MARGIN - view_y;
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{view_x} {view_y} {width} {height}">"#
     );
@@ -336,7 +340,9 @@ mod tests {
         let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();
         let root = xml.root_element();
-        assert_eq!(root.attribute("viewBox"), Some("0 0 488 136"));
+        assert_eq!(root.attribute("viewBox"), Some("-8 -8 504 152"));
+        assert_eq!(root.attribute("width"), Some("504"));
+        assert_eq!(root.attribute("height"), Some("152"));
         let wires: Vec<_> = root
             .children()
             .filter(|node| node.has_tag_name("path"))
@@ -370,7 +376,7 @@ mod tests {
         let svg = write_svg(&doc, &labels).unwrap();
         let xml = Document::parse(&svg).unwrap();
         let root = xml.root_element();
-        assert_eq!(root.attribute("viewBox"), Some("96 0 188 136"));
+        assert_eq!(root.attribute("viewBox"), Some("88 -8 204 152"));
         let find = |tag| root.children().find(|node| node.has_tag_name(tag)).unwrap();
         assert_eq!(find("rect").attribute("width"), Some("74"));
         assert_eq!(find("text").text(), Some("<&> 'x'"));
@@ -406,7 +412,7 @@ mod tests {
         )]);
         let svg = write_svg(&doc, &labels).unwrap();
         let xml = Document::parse(&svg).unwrap();
-        assert_eq!(xml.root_element().attribute("viewBox"), Some("0 -10 56 60"));
+        assert_eq!(xml.root_element().attribute("viewBox"), Some("-8 -18 72 76"));
     }
 
     #[test]
@@ -414,7 +420,7 @@ mod tests {
         use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, LINE_THICKNESS_MAX};
 
         let _guard = lock_ids();
-        for (operands, expected) in [(vec![1, 0], "0 -0.5 26 28.5"), (vec![0, 1], "0 0 26 28.5")] {
+        for (operands, expected) in [(vec![1, 0], "-8 -8.5 42 44.5"), (vec![0, 1], "-8 -8 42 44.5")] {
             let mut doc = CircuitDocument::new(2, 1).unwrap();
             doc.render_settings.set_gate_size(GATE_SIZE_MIN);
             doc.render_settings.set_line_thickness(LINE_THICKNESS_MAX);
