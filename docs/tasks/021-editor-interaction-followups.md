@@ -29,3 +29,5 @@ Run `cargo test --locked`, `cargo check --locked` and `git diff --check`. Add wi
 ## Risks and implementation notes
 
 Keep model rules in the model, not the views. Check that stopping propagation in the palette still works with the new click handling. Check that blur-commit does not double-record with Enter.
+
+Loading a project does not apply the 10-row cap; this is deliberate and out of scope.

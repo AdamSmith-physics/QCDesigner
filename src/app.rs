@@ -26,9 +26,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("Escape", ExitFullscreen, None),
         KeyBinding::new("secondary-z", Undo, None),
         KeyBinding::new("secondary-shift-z", Redo, None),
-        // Text inputs keep Delete and Backspace for editing.
-        KeyBinding::new("delete", DeleteSelectedGate, Some("!Input")),
-        KeyBinding::new("backspace", DeleteSelectedGate, Some("!Input")),
+        // A focused text input has deeper "Input" bindings for these keys, which take
+        // precedence, so editing text never deletes a gate.
+        KeyBinding::new("delete", DeleteSelectedGate, None),
+        KeyBinding::new("backspace", DeleteSelectedGate, None),
     ]);
 }
 
