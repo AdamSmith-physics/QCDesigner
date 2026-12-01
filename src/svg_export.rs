@@ -251,22 +251,34 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
         }
         _ => layout.wire_x,
     };
-    let width = right - left;
-    let mut top = 0.0_f32;
-    let mut bottom = layout.height;
+    let mut view_x = left;
+    let mut view_y = 0.0_f32;
+    let mut view_right = right;
+    let mut view_bottom = layout.height;
     for gate in &layout.gates {
-        if let GateShape::Box(bounds) = gate.shape
-            && let Some(label) = labels.get(&gate.id)
-        {
-            let center = bounds.y + bounds.height / 2.0;
-            let half_height = label.size().height / 2.0;
-            top = top.min(center - half_height);
-            bottom = bottom.max(center + half_height);
+        match gate.shape {
+            GateShape::Box(bounds) => {
+                if let Some(label) = labels.get(&gate.id) {
+                    let center = bounds.y + bounds.height / 2.0;
+                    let half_height = label.size().height / 2.0;
+                    view_y = view_y.min(center - half_height);
+                    view_bottom = view_bottom.max(center + half_height);
+                }
+            }
+            GateShape::Cnot(geometry) => {
+                let radius = geometry.target.radius + geometry.stroke / 2.0;
+                let center = geometry.target.center;
+                view_x = view_x.min(center.x - radius);
+                view_y = view_y.min(center.y - radius);
+                view_right = view_right.max(center.x + radius);
+                view_bottom = view_bottom.max(center.y + radius);
+            }
         }
     }
-    let height = bottom - top;
+    let width = view_right - view_x;
+    let height = view_bottom - view_y;
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{left} {top} {width} {height}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{view_x} {view_y} {width} {height}">"#
     );
     svg.push('\n');
     for y in layout.wire_ys {
@@ -395,6 +407,23 @@ mod tests {
         let svg = write_svg(&doc, &labels).unwrap();
         let xml = Document::parse(&svg).unwrap();
         assert_eq!(xml.root_element().attribute("viewBox"), Some("0 -10 56 60"));
+    }
+
+    #[test]
+    fn viewport_keeps_thick_cnot_rings_on_either_outer_wire() {
+        use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, LINE_THICKNESS_MAX};
+
+        let _guard = lock_ids();
+        for (operands, expected) in [(vec![1, 0], "0 -0.5 26 28.5"), (vec![0, 1], "0 0 26 28.5")] {
+            let mut doc = CircuitDocument::new(2, 1).unwrap();
+            doc.render_settings.set_gate_size(GATE_SIZE_MIN);
+            doc.render_settings.set_line_thickness(LINE_THICKNESS_MAX);
+            doc.place(GateType::CNOT, 0, operands, "").unwrap();
+
+            let svg = write_svg(&doc, &HashMap::new()).unwrap();
+            let xml = Document::parse(&svg).unwrap();
+            assert_eq!(xml.root_element().attribute("viewBox"), Some(expected));
+        }
     }
 
     #[test]
