@@ -50,10 +50,6 @@ impl Rect {
     pub fn translate(self, dx: f32, dy: f32) -> Self {
         Self { x: self.x + dx, y: self.y + dy, ..self }
     }
-
-    fn around(center: Point, half: f32) -> Self {
-        Self { x: center.x - half, y: center.y - half, width: 2.0 * half, height: 2.0 * half }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,7 +93,6 @@ impl CnotGeometry {
             stroke: self.stroke,
         }
     }
-
 }
 
 /// Distance between the centres of adjacent wires.

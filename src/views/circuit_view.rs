@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use crate::layout;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, GateType, dimensions};
+use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
 use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, cnot_button, gate_button };
 
 // --- end of imports ---
@@ -143,13 +143,17 @@ impl Render for CircuitView {
         let wire_canvas = canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _state, window, _cx| {
+                // Snapped with the same rule as the CNOT symbol, so CNOTs sit
+                // exactly on their wires.
+                let scale = window.scale_factor();
                 for row in 0..num_rows {
-                    let y = bounds.origin.y
-                        + px(row as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0);
+                    let center = f32::from(bounds.origin.y)
+                        + row as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0;
+                    let (top, bottom) = pixel_snap::line_span(center, render_settings.line_thickness, scale);
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(bounds.origin.x, y - px(render_settings.line_thickness / 2.0)),
-                            size:   size(bounds.size.width, px(render_settings.line_thickness)),
+                            origin: point(bounds.origin.x, px(top / scale)),
+                            size:   size(bounds.size.width, px((bottom - top) / scale)),
                         },
                         black(),
                     ));

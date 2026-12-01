@@ -4,6 +4,7 @@ use gpui_kit::*;
 use crate::layout::{CnotGeometry, cnot_symbol};
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
+use crate::utils::pixel_snap::{centred_extent, line_span, stroke_dp};
 
 // --- cnot_button ---
 //
@@ -47,91 +48,129 @@ pub fn cnot_button(
         .into_any_element()
 }
 
-/// Device-pixel alignment for a symbol drawn with a stroke `stroke_dp` device
-/// pixels wide. GPUI snaps every quad edge to device pixels, so a centre line
-/// and a centred dot only stay concentric if their edges land on whole device
-/// pixels: the centre sits on a pixel boundary for an even stroke and mid-pixel
-/// for an odd one, and every centred extent has the stroke's parity.
-struct Snap {
-    scale: f32,
-    stroke_dp: f32,
+/// A rectangle in device pixels: `[x.0, x.1) × [y.0, y.1)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DeviceRect {
+    x: (f32, f32),
+    y: (f32, f32),
 }
 
-impl Snap {
-    fn center(&self, logical: f32) -> f32 {
-        let dp = logical * self.scale;
-        let snapped = if self.stroke_dp % 2.0 == 0.0 { dp.round() } else { dp.floor() + 0.5 };
-        snapped / self.scale
-    }
+/// Every quad of a CNOT symbol, snapped to device pixels with the same rule
+/// as the wires (`pixel_snap`), so GPUI's own snapping leaves them unchanged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CnotQuads {
+    connector: DeviceRect,
+    dot: DeviceRect,
+    ring: DeviceRect,
+    stroke_dp: f32,
+    arm_horizontal: DeviceRect,
+    arm_vertical: DeviceRect,
+}
 
-    /// A centred extent (diameter or stroke) with the stroke's parity, at least one pixel.
-    fn extent(&self, logical: f32) -> f32 {
-        let mut dp = (logical * self.scale).round().max(1.0);
-        if (dp - self.stroke_dp) % 2.0 != 0.0 {
-            dp += 1.0;
-        }
-        dp / self.scale
+/// Window-free quads for `geometry` drawn with its origin at `origin`
+/// (logical window coordinates) on a display with `scale` device px per px.
+fn cnot_quads(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotQuads {
+    let stroke = geometry.stroke;
+    let x = line_span(origin.0 + geometry.connector.x, stroke, scale);
+    let control_y = line_span(origin.1 + geometry.control.center.y, stroke, scale);
+    let target_y = line_span(origin.1 + geometry.target.center.y, stroke, scale);
+    let (upper, lower) = if control_y.0 <= target_y.0 { (control_y, target_y) } else { (target_y, control_y) };
+    let target_d = 2.0 * geometry.target.radius;
+    let control_d = 2.0 * geometry.control.radius;
+    let stroke_dp = stroke_dp(stroke, scale);
+    CnotQuads {
+        // Covers both centre lines; the ends are hidden by the dot and the plus.
+        connector: DeviceRect { x, y: (upper.0, lower.1) },
+        dot: DeviceRect {
+            x: centred_extent(x, control_d, scale),
+            y: centred_extent(control_y, control_d, scale),
+        },
+        ring: DeviceRect {
+            x: centred_extent(x, target_d + stroke, scale),
+            y: centred_extent(target_y, target_d + stroke, scale),
+        },
+        stroke_dp,
+        arm_horizontal: DeviceRect { x: centred_extent(x, target_d, scale), y: target_y },
+        arm_vertical: DeviceRect { x, y: centred_extent(target_y, target_d, scale) },
     }
 }
 
 /// Paint a CNOT symbol whose geometry is relative to `origin`.
 pub fn paint_cnot(window: &mut Window, origin: Point<Pixels>, geometry: &CnotGeometry, color: Hsla) {
     let scale = window.scale_factor();
-    let stroke_dp = (geometry.stroke * scale).round().max(1.0);
-    let snap = Snap { scale, stroke_dp };
-    let stroke = stroke_dp / scale;
-    // Snap the origin too, so element offsets don't shift the centres.
-    let ox = (f32::from(origin.x) * scale).round() / scale;
-    let oy = (f32::from(origin.y) * scale).round() / scale;
-    let x = snap.center(geometry.connector.x);
-    let centered = |cx: f32, cy: f32, w: f32, h: f32| Bounds {
-        origin: point(px(ox + cx - w / 2.0), px(oy + cy - h / 2.0)),
-        size: size(px(w), px(h)),
+    let quads = cnot_quads((f32::from(origin.x), f32::from(origin.y)), geometry, scale);
+    let bounds = |rect: DeviceRect| Bounds {
+        origin: point(px(rect.x.0 / scale), px(rect.y.0 / scale)),
+        size: size(px((rect.x.1 - rect.x.0) / scale), px((rect.y.1 - rect.y.0) / scale)),
     };
 
-    // Connector, between the control and target centres.
-    let control_y = snap.center(geometry.control.center.y);
-    let target_y = snap.center(geometry.target.center.y);
-    let (top, bottom) = (control_y.min(target_y), control_y.max(target_y));
-    window.paint_quad(fill(centered(x, (top + bottom) / 2.0, stroke, bottom - top), color));
-
-    // Control dot.
-    let dot = snap.extent(2.0 * geometry.control.radius);
-    window.paint_quad(fill(centered(x, control_y, dot, dot), color).corner_radii(px(dot / 2.0)));
-
-    // Target: stroked circle (radius to the stroke centre) with a plus inside.
-    let outer = snap.extent(2.0 * geometry.target.radius + stroke);
+    window.paint_quad(fill(bounds(quads.connector), color));
+    let dot = bounds(quads.dot);
+    window.paint_quad(fill(dot, color).corner_radii(dot.size.width / 2.0));
+    let ring = bounds(quads.ring);
     window.paint_quad(quad(
-        centered(x, target_y, outer, outer),
-        px(outer / 2.0),
+        ring,
+        ring.size.width / 2.0,
         transparent_black(),
-        px(stroke),
+        px(quads.stroke_dp / scale),
         color,
         BorderStyle::default(),
     ));
-    let arm = snap.extent(2.0 * geometry.target.radius);
-    window.paint_quad(fill(centered(x, target_y, arm, stroke), color));
-    window.paint_quad(fill(centered(x, target_y, stroke, arm), color));
+    window.paint_quad(fill(bounds(quads.arm_horizontal), color));
+    window.paint_quad(fill(bounds(quads.arm_vertical), color));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Snap;
+    // Not `super::*`: that would import GPUI's `test` attribute macro.
+    use super::cnot_quads;
+    use crate::layout::{cnot_symbol, row_pitch};
+    use crate::models::RenderSettings;
+    use crate::utils::pixel_snap::{line_span, stroke_dp};
 
-    /// Edges of an extent centred on a snapped centre land on whole device pixels.
-    fn edges_on_pixels(snap: &Snap, center: f32, extent: f32) -> bool {
-        let lo = (snap.center(center) - snap.extent(extent) / 2.0) * snap.scale;
-        let hi = (snap.center(center) + snap.extent(extent) / 2.0) * snap.scale;
-        (lo - lo.round()).abs() < 1e-4 && (hi - hi.round()).abs() < 1e-4
-    }
-
+    /// The CNOT's parts sit exactly on the wires as `CircuitView` draws them,
+    /// with strokes as wide as GPUI draws the gate-box borders.
     #[test]
-    fn centred_parts_share_whole_pixel_edges() {
-        for (scale, stroke) in [(1.0, 2.0), (2.0, 1.5), (2.0, 2.0), (1.0, 1.5), (2.0, 0.5), (1.5, 2.5)] {
-            let snap = Snap { scale, stroke_dp: (stroke * scale).round().max(1.0) };
-            for center in [20.0, 19.25, 20.6, 68.0] {
-                for extent in [stroke, 6.0, 9.6, 24.0, 25.5] {
-                    assert!(edges_on_pixels(&snap, center, extent), "{scale} {stroke} {center} {extent}");
+    fn cnot_parts_coincide_with_snapped_wires() {
+        for scale in [1.0, 2.0] {
+            for line_thickness in [1.0, 1.5, 2.0, 2.5] {
+                for gate_size in [40.0, 45.0] {
+                    for canvas_y in [0.0, 17.0, 16.5] {
+                        let settings = RenderSettings { gate_size, line_thickness, ..Default::default() };
+                        let wire = |row: usize| {
+                            let center = canvas_y + row as f32 * row_pitch(&settings) + gate_size / 2.0;
+                            line_span(center, line_thickness, scale)
+                        };
+                        for (control, target) in [(0, 1), (1, 0), (0, 2), (2, 1)] {
+                            let top = control.min(target);
+                            let geometry = cnot_symbol(&settings, control, target);
+                            let element_y = canvas_y + top as f32 * row_pitch(&settings);
+                            let q = cnot_quads((8.0, element_y), &geometry, scale);
+                            let case = format!("scale {scale} lt {line_thickness} gs {gate_size} y {canvas_y} {control}->{target}");
+
+                            let stroke = stroke_dp(line_thickness, scale);
+                            assert_eq!(q.stroke_dp, stroke, "{case}");
+                            assert_eq!(q.connector.x.1 - q.connector.x.0, stroke, "{case}");
+                            // The plus's horizontal arm is the target wire.
+                            assert_eq!(q.arm_horizontal.y, wire(target), "{case}");
+                            // Dot and ring are centred on their wires and on the connector.
+                            let centre = |span: (f32, f32)| span.0 + span.1;
+                            assert_eq!(centre(q.dot.y), centre(wire(control)), "{case}");
+                            assert_eq!(centre(q.ring.y), centre(wire(target)), "{case}");
+                            for rect in [q.dot, q.ring, q.arm_horizontal, q.arm_vertical] {
+                                assert_eq!(centre(rect.x), centre(q.connector.x), "{case}");
+                            }
+                            // Connector reaches both wires.
+                            let (upper, lower) = (wire(top), wire(control.max(target)));
+                            assert_eq!(q.connector.y, (upper.0, lower.1), "{case}");
+                            // Everything is on whole device pixels.
+                            for rect in [q.connector, q.dot, q.ring, q.arm_horizontal, q.arm_vertical] {
+                                for v in [rect.x.0, rect.x.1, rect.y.0, rect.y.1] {
+                                    assert_eq!(v, v.round(), "{case}");
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
