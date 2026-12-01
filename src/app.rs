@@ -5,7 +5,7 @@ use crate::views::RootView;
 
 // --- Actions ---
 
-actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit]);
+actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo]);
 actions!(app, [ExitFullscreen]);
 
 pub fn init(cx: &mut App) {
@@ -14,9 +14,22 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
     cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
+    cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
+    cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
     cx.on_action(exit_fullscreen);
 
-     // Menu bar setup
+    set_menus(false, false, cx);
+
+     // Key bindings
+    cx.bind_keys([
+        KeyBinding::new("Escape", ExitFullscreen, None),
+        KeyBinding::new("secondary-z", Undo, None),
+        KeyBinding::new("secondary-shift-z", Redo, None),
+    ]);
+}
+
+/// Rebuild the menu bar so Undo and Redo reflect what history can do.
+pub fn set_menus(can_undo: bool, can_redo: bool, cx: &mut App) {
     cx.set_menus(vec![
         Menu {
             name: "gpui-menu".into(),
@@ -34,11 +47,14 @@ pub fn init(cx: &mut App) {
             ],
             disabled: false,
         },
-    ]);
-
-     // Key bindings
-    cx.bind_keys([
-        KeyBinding::new("Escape", ExitFullscreen, None),
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Undo", Undo).disabled(!can_undo),
+                MenuItem::action("Redo", Redo).disabled(!can_redo),
+            ],
+            disabled: false,
+        },
     ]);
 }
 

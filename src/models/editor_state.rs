@@ -71,6 +71,21 @@ impl EditorState {
         Some(gate)
     }
 
+    /// Keep the selection if its gate still exists, otherwise clear it; clear the
+    /// pending cell unless it is still a valid empty cell.
+    pub fn reconcile(&mut self, document: &CircuitDocument) {
+        if self.selected.is_some_and(|id| document.gate(id).is_none()) {
+            self.selected = None;
+        }
+        if self.pending.is_some_and(|cell| {
+            cell.row >= document.rows()
+                || cell.column >= document.columns()
+                || document.gate_at(cell).is_some()
+        }) {
+            self.pending = None;
+        }
+    }
+
     /// Resize the grid; a pending cell that falls outside is cleared.
     pub fn set_rows(&mut self, document: &mut CircuitDocument, rows: usize) -> bool {
         let resized = document.set_rows(rows);

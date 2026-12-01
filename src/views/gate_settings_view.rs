@@ -85,6 +85,7 @@ impl GateSettingsView {
                  if state == &self.label_input {
                      self.circuit.update(cx, |circuit, cx| {
                          circuit.set_selected_label(text, cx);
+                         circuit.commit_edit();
                          cx.notify();
                      })
                  }
