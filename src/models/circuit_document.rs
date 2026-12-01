@@ -143,6 +143,10 @@ impl CircuitDocument {
             .find(|gate| gate.column == cell.column && gate.span().contains(&cell.row))
     }
 
+    pub fn gates(&self) -> impl Iterator<Item = &Gate> {
+        self.gates.iter()
+    }
+
     pub fn gate(&self, id: GateId) -> Option<&Gate> {
         self.gates.iter().find(|gate| gate.id() == id)
     }

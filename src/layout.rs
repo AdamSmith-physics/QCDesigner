@@ -1,4 +1,4 @@
-//! Window-free circuit geometry, shared by the canvas and (later) SVG export.
+//! Window-free circuit geometry, shared by the canvas and SVG export.
 //!
 //! All values are logical pixels in the coordinate space of the circuit
 //! content: x = 0 is the left end of the wires and y = 0 is the top of the
@@ -185,13 +185,8 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
     let pitch = row_pitch(settings);
     let label_of = |id: GateId| label_sizes.get(&id).copied().unwrap_or_default();
 
-    let gates: Vec<&Gate> = (0..document.columns())
-        .flat_map(|column| {
-            (0..rows).filter_map(move |row| {
-                document.gate_at(Coordinate { row, column }).filter(|gate| *gate.span().start() == row)
-            })
-        })
-        .collect();
+    let mut gates: Vec<_> = document.gates().collect();
+    gates.sort_by_key(|gate| (gate.column(), *gate.span().start()));
 
     let mut columns = Vec::with_capacity(document.columns());
     let mut x = gap;

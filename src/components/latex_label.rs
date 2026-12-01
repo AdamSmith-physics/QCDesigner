@@ -70,6 +70,13 @@ impl LatexLabel {
         Ok((path, data, svg.width_pt, svg.height_pt))
     }
 
+    pub fn compiled_svg(&self) -> anyhow::Result<(Arc<[u8]>, f32, f32)> {
+        match &self.cached {
+            Ok((_, bytes, width, height)) => Ok((bytes.clone(), *width, *height)),
+            Err(error) => Err(anyhow::anyhow!("{error}")),
+        }
+    }
+
     /// Replace the displayed equation with new LaTeX source.
     ///
     /// Skips recompilation if the new string equals the current one.
