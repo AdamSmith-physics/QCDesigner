@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType};
+use crate::utils::{Coordinate, GateId, GateType, SwapStyle};
 
 /// Editable figure data, independent of windows, selection and rendering caches.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +148,7 @@ impl CircuitDocument {
             label: label.into(),
             operation,
             render_latex: false,
+            swap_style: SwapStyle::default(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -157,6 +158,13 @@ impl CircuitDocument {
     pub(crate) fn set_gate_latex(&mut self, id: GateId, render_latex: bool) {
         if let Some(gate) = self.gate_mut(id) {
             gate.render_latex = render_latex;
+        }
+    }
+
+    /// Set a SWAP's display style. Ignored for other gates.
+    pub(crate) fn set_swap_style(&mut self, id: GateId, style: SwapStyle) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Swap) {
+            gate.swap_style = style;
         }
     }
 
@@ -192,10 +200,20 @@ impl CircuitDocument {
     /// and is free. A span must contain no other gate, so these are the only
     /// candidates. `None` also when the control cell itself is occupied.
     pub fn cnot_target(&self, cell: Coordinate) -> Option<usize> {
+        self.adjacent_partner(&GateType::CNOT, cell, 1)
+    }
+
+    /// Second wire for a SWAP whose marked wire is `cell`: the nearest legal
+    /// wire, preferring the one below. `None` when neither neighbour is free.
+    pub fn swap_partner(&self, cell: Coordinate) -> Option<usize> {
+        self.adjacent_partner(&GateType::Swap, cell, 0)
+    }
+
+    fn adjacent_partner(&self, operation: &GateType, cell: Coordinate, control_count: usize) -> Option<usize> {
         let below = cell.row.checked_add(1);
         let above = cell.row.checked_sub(1);
-        [below, above].into_iter().flatten().find(|&target| {
-            self.validate(&GateType::CNOT, cell.column, &[cell.row, target], 1, None)
+        [below, above].into_iter().flatten().find(|&partner| {
+            self.validate(operation, cell.column, &[cell.row, partner], control_count, None)
                 .is_ok()
         })
     }
@@ -382,6 +400,43 @@ mod tests {
         let _guard = lock_ids();
         let doc = CircuitDocument::new(1, 3).unwrap();
         assert_eq!(doc.cnot_target(cell(0, 0)), None);
+    }
+
+    #[test]
+    fn swap_partner_prefers_below_then_above_and_needs_a_free_wire() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        assert_eq!(doc.swap_partner(cell(0, 1)), Some(1));
+        assert_eq!(doc.swap_partner(cell(1, 1)), Some(2));
+        assert_eq!(doc.swap_partner(cell(2, 1)), Some(1));
+        doc.place(GateType::SingleQubit, 1, vec![2], "H").unwrap();
+        assert_eq!(doc.swap_partner(cell(1, 1)), Some(0));
+        doc.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
+        assert_eq!(doc.swap_partner(cell(1, 1)), None);
+        assert_eq!(doc.swap_partner(cell(0, 1)), None);
+        let single = CircuitDocument::new(1, 1).unwrap();
+        assert_eq!(single.swap_partner(cell(0, 0)), None);
+    }
+
+    #[test]
+    fn swap_takes_two_distinct_wires_and_reserves_its_span() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        for operands in [vec![0], vec![0, 1, 2]] {
+            assert_eq!(doc.place(GateType::Swap, 0, operands, ""), Err(PlacementError::WrongOperandCount));
+        }
+        assert_eq!(doc.place(GateType::Swap, 0, vec![1, 1], ""), Err(PlacementError::RepeatedOperand));
+        assert_eq!(doc.place(GateType::Swap, 0, vec![1, 4], ""), Err(PlacementError::OutsideGrid));
+        let id = doc.place(GateType::Swap, 0, vec![2, 0], "").unwrap();
+        assert_eq!(doc.gate(id).unwrap().swap_wires(), [2, 0]);
+        for row in 0..=2 {
+            assert_eq!(doc.gate_at(cell(row, 0)).unwrap().id(), id);
+        }
+        assert_eq!(doc.place(GateType::SingleQubit, 0, vec![1], "U"), Err(PlacementError::Occupied));
+        assert_eq!(doc.set_operands(id, vec![2, 0, 1], 0), Err(PlacementError::WrongOperandCount));
+        assert_eq!(doc.set_operands(id, vec![2, 0], 1), Err(PlacementError::WrongOperandCount));
+        assert!(doc.set_operands(id, vec![3, 0], 0).is_ok());
+        assert!(!doc.set_rows(3));
     }
 
     #[test]

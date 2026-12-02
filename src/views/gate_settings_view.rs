@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{GateId, GateType};
+use crate::utils::{GateId, GateType, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -229,6 +229,87 @@ impl GateSettingsView {
              ))
      }
 
+     /// A numbered picker for each end of a SWAP. Choosing the other end's wire exchanges them.
+     fn render_swap_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+         let circuit = self.circuit.read(cx);
+         let gate = circuit.selected_gate().unwrap();
+         let gate_id = gate.id();
+         let wires = gate.swap_wires();
+         let rows = circuit.document().rows();
+         let style = gate.swap_style();
+         let style_picker = v_flex()
+             .w_full()
+             .gap_1()
+             .child("Style")
+             .child(
+                 ButtonGroup::new("swap-style")
+                     .small()
+                     .compact()
+                     .outline()
+                     .children([("Cross", SwapStyle::Cross), ("Crossing wires", SwapStyle::Crossing)].map(|(name, option)| {
+                         Button::new(name)
+                             .label(name)
+                             .selected(style == option)
+                             .on_click(cx.listener(move |this, _, _, cx| {
+                                 this.circuit.update(cx, |circuit, cx| {
+                                     if circuit.is_selected(gate_id) {
+                                         circuit.set_selected_swap_style(option);
+                                         cx.notify();
+                                     }
+                                 });
+                                 cx.stop_propagation();
+                             }))
+                     })),
+             );
+         let groups = ["First wire", "Second wire"].into_iter().enumerate().map(|(end, name)| {
+             let buttons = (0..rows).map(|wire| {
+                 let reason = circuit.swap_pick_disabled_reason(end, wire);
+                 Button::new((name, wire))
+                     .label(wire.to_string())
+                     .selected(wires[end] == wire)
+                     .disabled(reason.is_some())
+                     .when_some(reason, |button, reason| button.tooltip(reason))
+                     .on_click(cx.listener(move |this, _, _, cx| {
+                         this.circuit.update(cx, |circuit, cx| {
+                             if circuit.is_selected(gate_id) {
+                                 circuit.pick_selected_swap_wire(end, wire);
+                                 cx.notify();
+                             }
+                         });
+                         cx.stop_propagation();
+                     }))
+             }).collect::<Vec<_>>();
+             v_flex()
+                 .w_full()
+                 .gap_1()
+                 .child(name)
+                 .child(
+                     div()
+                         .id(("swap-wires-scroll", end))
+                         .w_full()
+                         .min_w_0()
+                         .flex()
+                         .child(
+                             ButtonGroup::new(("swap-wires", end))
+                                 .small()
+                                 .compact()
+                                 .outline()
+                                 .flex_none()
+                                 .children(buttons),
+                         )
+                         .overflow_x_scrollbar(),
+                 )
+         }).collect::<Vec<_>>();
+         v_flex()
+             .w_full()
+             .gap_2()
+             .child(style_picker)
+             .children(groups)
+             .children(notice.map(|text| {
+                 div().w_full().text_sm().text_color(red()).child(text)
+             }))
+     }
+
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.
      fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
          v_flex()
@@ -290,6 +371,7 @@ impl Render for GateSettingsView {
 
         let properties = match operation {
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
+            GateType::Swap => self.render_swap_operands(notice, cx).into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 

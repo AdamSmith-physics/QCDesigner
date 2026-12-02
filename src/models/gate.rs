@@ -1,4 +1,4 @@
-use crate::utils::{GateId, GateType};
+use crate::utils::{GateId, GateType, SwapStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct Gate {
     pub(super) control_count: usize,
     pub label: String,
     pub render_latex: bool,
+    /// Display style; only meaningful for a SWAP.
+    pub(super) swap_style: SwapStyle,
 }
 
 impl Gate {
@@ -34,6 +36,10 @@ impl Gate {
         self.column
     }
 
+    pub fn swap_style(&self) -> SwapStyle {
+        self.swap_style
+    }
+
     pub fn operands(&self) -> &[usize] {
         &self.operands
     }
@@ -41,6 +47,24 @@ impl Gate {
     pub fn cnot_wires(&self) -> (&[usize], &[usize]) {
         debug_assert_eq!(self.operation, GateType::CNOT);
         self.operands.split_at(self.control_count)
+    }
+
+    /// The two wires of a SWAP, in storage order. Order carries no meaning.
+    pub fn swap_wires(&self) -> [usize; 2] {
+        debug_assert_eq!(self.operation, GateType::Swap);
+        [self.operands[0], self.operands[1]]
+    }
+
+    /// Operands after choosing `wire` for end `end` (0 or 1) of a SWAP. Choosing
+    /// the other end's wire exchanges the two.
+    pub(super) fn swap_wires_after_pick(&self, end: usize, wire: usize) -> Vec<usize> {
+        let mut wires = self.swap_wires();
+        if wires[1 - end] == wire {
+            wires.swap(0, 1);
+        } else {
+            wires[end] = wire;
+        }
+        wires.to_vec()
     }
 
     pub(super) fn cnot_wires_after_pick(

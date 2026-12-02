@@ -47,3 +47,12 @@ pub const CNOT_PRESET: GatePreset = GatePreset {
     subscript: None,
     tooltip: "CNOT",
 };
+
+pub const SWAP_PRESET: GatePreset = GatePreset {
+    id: "palette-swap",
+    operation: GateType::Swap,
+    label: "",
+    render_latex: false,
+    subscript: None,
+    tooltip: "SWAP",
+};

@@ -27,6 +27,12 @@ pub fn stroke_dp(logical: f32, scale: f32) -> f32 {
     }
 }
 
+/// Device-pixel position of an element edge at `logical` px, rounded as GPUI
+/// rounds a quad's edges.
+pub fn edge(logical: f32, scale: f32) -> f32 {
+    round_half_toward_zero(quantize(logical * scale))
+}
+
 /// Device-pixel span `[start, end)` of a line `thickness` logical px wide,
 /// centred on `center` (logical px, window coordinates).
 pub fn line_span(center: f32, thickness: f32, scale: f32) -> (f32, f32) {
@@ -64,6 +70,10 @@ mod tests {
         assert_eq!(line_span(20.0, 1.5, 2.0), (38.0, 41.0));
         // Float noise around a tie does not change the result.
         assert_eq!(line_span(22.5 + 1e-5, 2.0, 1.0), line_span(22.5 - 1e-5, 2.0, 1.0));
+        assert_eq!(edge(15.25, 2.0), 30.0);
+        assert_eq!(edge(15.75, 2.0), 31.0);
+        assert_eq!(edge(10.5, 1.0), 10.0);
+        assert_eq!(edge(-10.5, 1.0), -10.0);
     }
 
     #[test]

@@ -10,5 +10,5 @@ pub mod pixel_snap;
 
 pub use coordinate::Coordinate;
 pub use gate_id::GateId;
-pub use gate_type::GateType;
+pub use gate_type::{GateType, SwapStyle};
 pub use gate_preset::GatePreset;

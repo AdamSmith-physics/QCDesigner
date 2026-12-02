@@ -26,14 +26,34 @@ pub fn cnot_button(
     let (controls, targets) = gate.cnot_wires();
     let geometry = cnot_symbol(&render_settings, controls, targets);
     let size = geometry.bounds;
+    symbol_button(gate, size, render_settings, is_selected, false, on_click, move |window, origin| {
+        paint_cnot(window, origin, &geometry, constants::BUTTON_FG)
+    })
+}
+
+/// The grid element shared by multi-row symbols (CNOT, SWAP): sizing, hover
+/// and selected styling, and the click target. `paint` draws the symbol at the
+/// element's origin. With `border_on_top` the selected border is an overlay
+/// drawn after the symbol, so symbol parts (such as white breaks) cannot
+/// cover it; otherwise it is the element's own border.
+pub(super) fn symbol_button(
+    gate: &Gate,
+    size: crate::layout::Rect,
+    render_settings: RenderSettings,
+    is_selected: bool,
+    border_on_top: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    paint: impl Fn(&mut Window, Point<Pixels>) + 'static,
+) -> AnyElement {
 
     // Absolute insets are measured from inside the border, so a selected
     // CNOT's canvas reaches out over its border to keep the symbol in place.
-    let inset = px(if is_selected { -render_settings.line_thickness } else { 0.0 });
+    let own_border = is_selected && !border_on_top;
+    let inset = px(if own_border { -render_settings.line_thickness } else { 0.0 });
     let symbol = canvas(
         |_bounds, _window, _cx| {},
         move |bounds, _state, window, _cx| {
-            paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
+            paint(window, bounds.origin)
         },
     )
     .absolute().top(inset).left(inset).right(inset).bottom(inset);
@@ -49,14 +69,27 @@ pub fn cnot_button(
         .when(!is_selected, |this| {
             this.hover(|style| style.bg(constants::BUTTON_BG).shadow(vec![constants::BOX_SHADOW]))
         })
-        .when(is_selected, |this| {
+        .when(own_border, |this| {
             // As `gate_button` draws a selected box.
             this.bg(constants::BUTTON_BG)
                 .border(px(render_settings.line_thickness))
                 .border_color(constants::BUTTON_SELECTED)
                 .shadow(vec![constants::BOX_BORDER])
         })
+        .when(is_selected && border_on_top, |this| {
+            this.bg(constants::BUTTON_BG).shadow(vec![constants::BOX_BORDER])
+        })
         .child(symbol)
+        .when(is_selected && border_on_top, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0().left_0().right_0().bottom_0()
+                    .rounded(px(render_settings.corner_radius))
+                    .border(px(render_settings.line_thickness))
+                    .border_color(constants::BUTTON_SELECTED),
+            )
+        })
         .on_click(on_click)
         .into_any_element()
 }

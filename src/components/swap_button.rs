@@ -1,0 +1,361 @@
+use gpui_kit::*;
+
+use super::cnot_button::symbol_button;
+use crate::layout::{SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
+use crate::utils::SwapStyle;
+use crate::models::{Gate, RenderSettings};
+use crate::utils::constants::gate_button as constants;
+use crate::utils::pixel_snap::{edge, line_span, stroke_dp};
+
+// --- swap_button ---
+//
+// One grid element for a SWAP, styled exactly like a CNOT element (see
+// `cnot_button`): `gate_size` wide, spanning its rows, the whole element being
+// the hit region. Geometry comes from `layout::swap_symbol`.
+pub fn swap_button(
+    render_settings: RenderSettings,
+    gate: &Gate,
+    is_selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
+    let size = geometry.bounds;
+    // A selected SWAP has a border over its outer `line_thickness`; the crossing
+    // strands and their white parts stay inside it and meet it cleanly.
+    let border = if is_selected { render_settings.line_thickness } else { 0.0 };
+    symbol_button(gate, size, render_settings, is_selected, true, on_click, move |window, origin| {
+        paint_swap(window, origin, &geometry, constants::BUTTON_FG, border)
+    })
+}
+
+/// A rectangle in device pixels: `[x.0, x.1) × [y.0, y.1)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DeviceRect {
+    x: (f32, f32),
+    y: (f32, f32),
+}
+
+/// A cross in logical window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LogicalCross {
+    center: (f32, f32),
+    half_extent: f32,
+}
+
+/// A Crossing-style strand in logical window coordinates: its spline, plus a
+/// straight lead continuing it horizontally past each end of the element.
+///
+/// The leads lie exactly on the snapped wire (same centre line, same width), so
+/// they look like the wire itself, and they carry the stroke's butt caps out of
+/// the painted region. Without them, the caps would sit at the element's edge:
+/// GPUI flattens the curve into chords, so the cap is square to the first
+/// chord, not to the horizontal tangent, and is tilted. On a thick line that
+/// leaves a notch where the strand meets the wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Strand {
+    lead_in: LayoutPoint,
+    spline: Spline,
+    lead_out: LayoutPoint,
+}
+
+/// The parts of a SWAP symbol, ready to paint. The connector is snapped to
+/// device pixels like the wires; the diagonal arms are anti-aliased paths
+/// centred exactly on the snapped wire centre line.
+#[derive(Debug, Clone, PartialEq)]
+struct SwapParts {
+    connector: DeviceRect,
+    crosses: [LogicalCross; 2],
+    /// Crossing style: where painting is allowed, the element less any
+    /// selection border, on whole device pixels where GPUI puts the element's
+    /// own edges.
+    clip: DeviceRect,
+    /// Crossing style: the operand wires' stretches inside the element, to blank
+    /// before the strands are drawn.
+    erase: [DeviceRect; 2],
+    /// Crossing style: under-strand first, ends on the snapped wire centre lines.
+    strands: [Strand; 2],
+    stroke_dp: f32,
+}
+
+/// Window-free parts for `geometry` drawn with its origin at `origin`
+/// (logical window coordinates) on a display with `scale` device px per px,
+/// with a selection border `border` px wide (0 when not selected).
+fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, border: f32, scale: f32) -> SwapParts {
+    let stroke = geometry.stroke;
+    let x = line_span(origin.0 + geometry.connector.x, stroke, scale);
+    let wire_span = |y| line_span(origin.1 + y, stroke, scale);
+    let mid = |span: (f32, f32)| (span.0 + span.1) / (2.0 * scale);
+    let wire_y = geometry.crosses.map(|cross| wire_span(cross.center.y));
+    let bounds = geometry.bounds;
+    let edges = (edge(origin.0 + bounds.x, scale), edge(origin.0 + bounds.x + bounds.width, scale));
+    // GPUI draws the border inward from the element's edges, `stroke_dp` wide.
+    let inset = stroke_dp(border, scale);
+    let clip_x0 = edges.0 + inset;
+    let clip = DeviceRect {
+        x: (clip_x0, (edges.1 - inset).max(clip_x0)),
+        y: (edge(origin.1 + bounds.y, scale), edge(origin.1 + bounds.y + bounds.height, scale)),
+    };
+    // End points sit on the snapped wire centre lines and the snapped element
+    // edges, where the blanking and clip stop and the wire takes over; the
+    // interior keeps its shape. (Every control point shares a wire's y.)
+    let x_scale = (edges.1 - edges.0) / (scale * bounds.width);
+    let place = |p: LayoutPoint| LayoutPoint {
+        x: edges.0 / scale + (p.x - bounds.x) * x_scale,
+        y: mid(wire_span(p.y)),
+    };
+    // Long enough for the widest stroke's caps to fall outside the element.
+    let lead = geometry.break_width.max(stroke);
+    let strand = |s: Spline| {
+        let spline = Spline {
+            start: place(s.start),
+            control_a: place(s.control_a),
+            control_b: place(s.control_b),
+            end: place(s.end),
+        };
+        Strand {
+            lead_in: LayoutPoint { x: spline.start.x - lead, ..spline.start },
+            spline,
+            lead_out: LayoutPoint { x: spline.end.x + lead, ..spline.end },
+        }
+    };
+    SwapParts {
+        // A little taller than the wire, so antialiasing leaves no halo.
+        erase: wire_y.map(|y| {
+            let margin = SWAP_ERASE_MARGIN * scale;
+            DeviceRect { x: edges, y: (y.0 - margin, y.1 + margin) }
+        }),
+        clip,
+        strands: geometry.strands.map(strand),
+        connector: DeviceRect {
+            x,
+            y: (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1),
+        },
+        crosses: geometry.crosses.map(|cross| LogicalCross {
+            center: (mid(x), mid(wire_span(cross.center.y))),
+            half_extent: cross.half_extent,
+        }),
+        stroke_dp: stroke_dp(stroke, scale),
+    }
+}
+
+/// Logical bounds of a device-pixel rectangle.
+fn logical_bounds(rect: DeviceRect, scale: f32) -> Bounds<Pixels> {
+    Bounds {
+        origin: point(px(rect.x.0 / scale), px(rect.y.0 / scale)),
+        size: size(px((rect.x.1 - rect.x.0) / scale), px((rect.y.1 - rect.y.0) / scale)),
+    }
+}
+
+/// A strand (with its leads) stroked `width` logical px wide.
+fn strand_path(strand: &Strand, width: f32) -> Option<Path<Pixels>> {
+    let p = |p: LayoutPoint| point(px(p.x), px(p.y));
+    let spline = strand.spline;
+    let mut builder = PathBuilder::stroke(px(width));
+    builder.move_to(p(strand.lead_in));
+    builder.line_to(p(spline.start));
+    builder.cubic_bezier_to(p(spline.end), p(spline.control_a), p(spline.control_b));
+    builder.line_to(p(strand.lead_out));
+    builder.build().ok()
+}
+
+/// Paint a SWAP symbol whose geometry is relative to `origin`. In Crossing style
+/// everything is clipped to the element, less a selection border `border` px
+/// wide at its left and right, so no stroke end, white patch or break can show
+/// over or beside the border.
+pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeometry, color: Hsla, border: f32) {
+    let scale = window.scale_factor();
+    let parts = swap_parts((f32::from(origin.x), f32::from(origin.y)), geometry, border, scale);
+    if geometry.style == SwapStyle::Crossing {
+        let mask = ContentMask { bounds: logical_bounds(parts.clip, scale) };
+        window.with_content_mask(Some(mask), |window| {
+            paint_crossing(window, &parts, geometry.break_width, scale, color)
+        });
+        return;
+    }
+    window.paint_quad(fill(logical_bounds(parts.connector, scale), color));
+    for cross in parts.crosses {
+        let (cx, cy) = cross.center;
+        let h = cross.half_extent;
+        let mut builder = PathBuilder::stroke(px(parts.stroke_dp / scale));
+        builder.move_to(point(px(cx - h), px(cy - h)));
+        builder.line_to(point(px(cx + h), px(cy + h)));
+        builder.move_to(point(px(cx - h), px(cy + h)));
+        builder.line_to(point(px(cx + h), px(cy - h)));
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+/// Crossing style: blank the wires inside the element, then draw the under
+/// strand, and the over strand on a white break that also cuts it and any
+/// wire between the operands.
+fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scale: f32, color: Hsla) {
+    for rect in parts.erase {
+        window.paint_quad(fill(logical_bounds(rect, scale), white()));
+    }
+    let line = parts.stroke_dp / scale;
+    for strand in &parts.strands {
+        for (width, color) in [(break_width.max(line), white()), (line, color)] {
+            if let Some(path) = strand_path(strand, width) {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that would import GPUI's `test` attribute macro.
+    use super::{strand_path, swap_parts};
+    use crate::layout::{row_pitch, swap_symbol};
+    use crate::models::RenderSettings;
+    use crate::utils::SwapStyle;
+    use crate::utils::pixel_snap::{edge, line_span, stroke_dp};
+
+    #[test]
+    fn crossing_clip_keeps_clear_of_the_selection_border() {
+        for scale in [1.0, 2.0] {
+            for line_thickness in [0.5, 1.0, 1.5, 2.0, 5.0] {
+                for origin in [(8.0, 0.0), (8.25, 3.5), (8.5, 3.75)] {
+                    let settings = RenderSettings { line_thickness, ..Default::default() };
+                    let geometry = swap_symbol(&settings, [0, 2], SwapStyle::Crossing);
+                    let b = geometry.bounds;
+                    let case = format!("scale {scale} lt {line_thickness} {origin:?}");
+                    let edges = (edge(origin.0, scale), edge(origin.0 + b.width, scale));
+                    let rows = (edge(origin.1, scale), edge(origin.1 + b.height, scale));
+
+                    // Unselected: the whole element, on GPUI's edges, as far as the blanking.
+                    let p = swap_parts(origin, &geometry, 0.0, scale);
+                    assert_eq!((p.clip.x, p.clip.y), (edges, rows), "{case}");
+                    assert!(p.erase.iter().all(|e| e.x == p.clip.x), "{case}");
+                    // Selected: inside the border on each side, full height.
+                    let p = swap_parts(origin, &geometry, line_thickness, scale);
+                    let inset = stroke_dp(line_thickness, scale);
+                    assert_eq!(p.clip.x, (edges.0 + inset, edges.1 - inset), "{case}");
+                    assert_eq!(p.clip.y, rows, "{case}");
+                }
+            }
+        }
+        // Never negative, even for an absurd border.
+        let geometry = swap_symbol(&RenderSettings::default(), [0, 1], SwapStyle::Crossing);
+        let p = swap_parts((0.0, 0.0), &geometry, 30.0, 1.0);
+        assert_eq!(p.clip.x.0, p.clip.x.1);
+    }
+
+    /// Point-in-triangle test, inclusive of the edges.
+    fn inside(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
+        let cross = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+        let d = [cross(t[0], t[1]), cross(t[1], t[2]), cross(t[2], t[0])];
+        let eps = 1e-4;
+        d.iter().all(|&d| d >= -eps) || d.iter().all(|&d| d <= eps)
+    }
+
+    /// Where an unselected Crossing SWAP meets its wires, the strand's stroke,
+    /// as GPUI tessellates it, covers the whole width of the wire just inside
+    /// each edge of the element, so the wire runs into the strand with no
+    /// notch, step or sliver of the white blanking showing.
+    #[test]
+    fn crossing_strands_join_the_wires_seamlessly() {
+        let mut thicknesses = vec![0.5];
+        while *thicknesses.last().unwrap() < 5.0 {
+            thicknesses.push(thicknesses.last().unwrap() + 0.5);
+        }
+        for scale in [1.0, 2.0] {
+            for gate_size in [10.0, 20.0, 40.0, 45.0, 100.0] {
+                for &line_thickness in &thicknesses {
+                    for origin in [(8.0, 0.0), (8.25, 16.5), (8.5, 17.0), (8.75, 3.25)] {
+                        let settings = RenderSettings { gate_size, line_thickness, ..Default::default() };
+                        for wires in [[0, 1], [0, 3]] {
+                            let geometry = swap_symbol(&settings, wires, SwapStyle::Crossing);
+                            let p = swap_parts(origin, &geometry, 0.0, scale);
+                            let wire = |row: usize| {
+                                let center = origin.1 + row as f32 * row_pitch(&settings) + gate_size / 2.0;
+                                line_span(center, line_thickness, scale)
+                            };
+                            let (top, bottom) = (wire(0), wire(wires[1]));
+                            // The under strand runs bottom to top, the over strand top to bottom.
+                            for (strand, (left, right)) in p.strands.iter().zip([(bottom, top), (top, bottom)]) {
+                                let case = format!("scale {scale} gs {gate_size} lt {line_thickness} {origin:?} {wires:?}");
+                                let path = strand_path(strand, p.stroke_dp / scale).expect("strand tessellates");
+                                let triangles: Vec<[(f32, f32); 3]> = path
+                                    .vertices
+                                    .chunks(3)
+                                    .map(|t| {
+                                        let v = |i: usize| (f32::from(t[i].xy_position.x), f32::from(t[i].xy_position.y));
+                                        [v(0), v(1), v(2)]
+                                    })
+                                    .collect();
+                                // Just inside each edge of the element, across the wire.
+                                for (x, span) in [(p.clip.x.0 + 0.05, left), (p.clip.x.1 - 0.05, right)] {
+                                    for row in span.0 as i32..span.1 as i32 {
+                                        for fy in [0.05, 0.5, 0.95] {
+                                            let sample = (x / scale, (row as f32 + fy) / scale);
+                                            assert!(
+                                                triangles.iter().any(|&t| inside(sample, t)),
+                                                "{case}: wire at ({x}, {}) not covered",
+                                                row as f32 + fy,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swap_parts_coincide_with_snapped_wires() {
+        for scale in [1.0, 2.0] {
+            for line_thickness in [1.0, 1.5, 2.0, 2.5] {
+                for canvas_y in [0.0, 17.0, 16.5] {
+                    let settings = RenderSettings { line_thickness, ..Default::default() };
+                    let gate_size = settings.gate_size;
+                    let wire = |row: usize| {
+                        let center = canvas_y + row as f32 * row_pitch(&settings) + gate_size / 2.0;
+                        line_span(center, line_thickness, scale)
+                    };
+                    for wires in [[0, 1], [1, 0], [0, 2], [2, 1]] {
+                        let top = wires[0].min(wires[1]);
+                        let bottom = wires[0].max(wires[1]);
+                        let geometry = swap_symbol(&settings, wires, SwapStyle::Cross);
+                        let element_y = canvas_y + top as f32 * row_pitch(&settings);
+                        let p = swap_parts((8.0, element_y), &geometry, 0.0, scale);
+                        let case = format!("scale {scale} lt {line_thickness} y {canvas_y} {wires:?}");
+
+                        assert_eq!(p.stroke_dp, stroke_dp(line_thickness, scale), "{case}");
+                        assert_eq!(p.connector.x.1 - p.connector.x.0, p.stroke_dp, "{case}");
+                        assert_eq!(p.connector.y, (wire(top).0, wire(bottom).1), "{case}");
+                        // The blanking patches cover each wire with a margin on both sides.
+                        for (rect, row) in p.erase.iter().zip([top, bottom]) {
+                            assert_eq!(rect.y, (wire(row).0 - scale, wire(row).1 + scale), "{case}");
+                            assert_eq!(rect.x.1 - rect.x.0, 40.0 * scale, "{case}");
+                        }
+                        for v in [p.connector.x.0, p.connector.x.1, p.connector.y.0, p.connector.y.1] {
+                            assert_eq!(v, v.round(), "{case}");
+                        }
+                        let x_centre = (p.connector.x.0 + p.connector.x.1) / (2.0 * scale);
+                        for (cross, row) in p.crosses.iter().zip([top, bottom]) {
+                            let y = (wire(row).0 + wire(row).1) / (2.0 * scale);
+                            assert_eq!(cross.center, (x_centre, y), "{case}");
+                            assert_eq!(cross.half_extent, 0.3 * 0.85 * gate_size, "{case}");
+                        }
+                        // Strand ends and their leads lie on the snapped wire centre lines.
+                        for (strand, (left, right)) in p.strands.iter().zip([(bottom, top), (top, bottom)]) {
+                            let centre = |row: usize| (wire(row).0 + wire(row).1) / (2.0 * scale);
+                            assert_eq!(strand.lead_in.y, centre(left), "{case}");
+                            assert_eq!(strand.spline.start.y, centre(left), "{case}");
+                            assert_eq!(strand.spline.end.y, centre(right), "{case}");
+                            assert_eq!(strand.lead_out.y, centre(right), "{case}");
+                            assert!(strand.lead_in.x * scale < p.clip.x.0, "{case}");
+                            assert!(strand.lead_out.x * scale > p.clip.x.1, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
