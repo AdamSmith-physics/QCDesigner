@@ -21,9 +21,9 @@ pub struct Circuit {
     operand_notice: Option<SharedString>,
     selection_epoch: u64,
     history: History,
-    /// Gate whose label edit is still open; further label edits on it join
-    /// the same undo step until `commit_edit` or another action closes it.
-    open_label_edit: Option<GateId>,
+    /// Gate whose label or angle edit is still open; further label and angle
+    /// edits on it join the same undo step until `commit_edit` or another action closes it.
+    open_property_edit: Option<GateId>,
 }
 
 /// Mutable access to the render settings. Dropping it records one undo step if
@@ -74,12 +74,12 @@ impl Circuit {
         self.resize_notice = None;
         self.operand_notice = None;
         self.history.clear();
-        self.open_label_edit = None;
+        self.open_property_edit = None;
     }
 
     fn record(&mut self, before: CircuitDocument) {
         self.history.record(before);
-        self.open_label_edit = None;
+        self.open_property_edit = None;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -90,9 +90,10 @@ impl Circuit {
         self.history.can_redo()
     }
 
-    /// Close the open label edit so the next one becomes its own undo step.
+    /// Close the open property edit (label or rotation angle) so the next one
+    /// becomes its own undo step.
     pub fn commit_edit(&mut self) {
-        self.open_label_edit = None;
+        self.open_property_edit = None;
     }
 
     pub fn undo(&mut self, cx: &mut App) -> bool {
@@ -117,7 +118,7 @@ impl Circuit {
         let Some(document) = target else { return false };
         self.document = document;
         self.editor.reconcile(&self.document);
-        self.open_label_edit = None;
+        self.open_property_edit = None;
         self.resize_notice = None;
         self.operand_notice = None;
         true
@@ -225,7 +226,7 @@ impl Circuit {
 
     pub fn select_gate(&mut self, id: GateId) {
         if self.editor.select(&self.document, id) {
-            self.open_label_edit = None;
+            self.open_property_edit = None;
             self.selection_epoch += 1;
             self.operand_notice = None;
         }
@@ -233,7 +234,7 @@ impl Circuit {
 
     /// Clear both the gate selection and the pending cell.
     pub fn clear_selection(&mut self) {
-        self.open_label_edit = None;
+        self.open_property_edit = None;
         self.editor.clear();
         self.operand_notice = None;
     }
@@ -335,10 +336,10 @@ impl Circuit {
         if self.document.gate(id)?.label == text {
             return None;
         }
-        if self.open_label_edit != Some(id) {
+        if self.open_property_edit != Some(id) {
             let before = self.document.clone();
             self.record(before);
-            self.open_label_edit = Some(id);
+            self.open_property_edit = Some(id);
         }
         self.document.gate_mut(id)?.label = text.to_string();
         Some(id)
@@ -366,10 +367,10 @@ impl Circuit {
             return None;
         }
         let follows = gate.label == rotation.label();
-        if self.open_label_edit != Some(id) {
+        if self.open_property_edit != Some(id) {
             let before = self.document.clone();
             self.record(before);
-            self.open_label_edit = Some(id);
+            self.open_property_edit = Some(id);
         }
         let gate = self.document.gate_mut(id)?;
         let rotation = gate.rotation.as_mut()?;
@@ -734,5 +735,22 @@ mod tests {
         // Undoing the angle edit leaves the placement; one more removes the gate.
         assert!(circuit.restore(true));
         assert!(circuit.document.gate(id).is_none());
+    }
+
+    #[test]
+    fn uncommitted_label_edit_and_angle_edit_share_one_undo_step() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let id = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::ROTATION_PRESETS[0]);
+        let steps = circuit.history.undo_len();
+        circuit.apply_label("mine");
+        // No commit_edit in between: the angle edit joins the label's step.
+        circuit.apply_angle("π");
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        let gate = circuit.document.gate(id).unwrap();
+        assert_eq!((gate.label.as_str(), gate.rotation().unwrap().angle.as_str()), ("mine", "π"));
+        assert!(circuit.restore(true));
+        let gate = circuit.document.gate(id).unwrap();
+        assert_eq!((gate.label.as_str(), gate.rotation().unwrap().angle.as_str()), ("R_x(θ)", "θ"));
     }
 }

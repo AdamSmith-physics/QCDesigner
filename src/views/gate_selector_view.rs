@@ -80,35 +80,30 @@ impl GateSelectorView {
     fn text_glyph(preset: &'static GatePreset) -> impl FnOnce(Hsla) -> AnyElement {
         move |_| match preset.rotation {
             // R with the axis as a subscript, like the drawn R_x.
-            Some(_) => h_flex()
+            Some(axis) => h_flex()
                 .items_end()
                 .child("R")
                 .child(
                     div()
                         .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
                         .pb(px(2.0))
-                        .child(preset.label.trim_start_matches('R').to_lowercase()),
+                        .child(axis.letter().to_string()),
                 )
                 .into_any_element(),
             None => preset.label.into_any_element(),
         }
     }
 
-    fn group(
+    fn entries(
         &self,
-        heading: &'static str,
         presets: &'static [GatePreset],
         enabled: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let entries: Vec<_> = presets
+    ) -> Vec<AnyElement> {
+        presets
             .iter()
             .map(|preset| self.palette_entry(preset, Self::text_glyph(preset), None, enabled, cx))
-            .collect();
-        v_flex()
-            .gap_1()
-            .child(div().text_sm().child(heading))
-            .child(h_flex().flex_wrap().gap_2().children(entries))
+            .collect()
     }
 
     /// Small CNOT glyph for the palette box: control dot above, target below.
@@ -167,23 +162,28 @@ impl Render for GateSelectorView {
                     .child(constants::gate_selector::PANEL_TITLE)
             )
             .child(
+                // Scrolls when the panel is shorter than its content.
                 v_flex()
+                    .id("palette-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .p_2()
-                    .gap_2()
+                    .gap_1()
                     .child(hint)
-                    .child(self.group(gate_selector::FIXED_HEADING, &FIXED_PRESETS, has_pending, cx))
-                    .child(self.group(gate_selector::ROTATION_HEADING, &ROTATION_PRESETS, has_pending, cx))
+                    .child(h_flex().flex_wrap().gap_1().children(self.entries(&FIXED_PRESETS, has_pending, cx)))
                     .child(
-                        v_flex()
+                        h_flex()
+                            .flex_wrap()
                             .gap_1()
-                            .child(div().text_sm().child(gate_selector::TWO_QUBIT_HEADING))
-                            .child(h_flex().flex_wrap().gap_2().child(self.palette_entry(
+                            .children(self.entries(&ROTATION_PRESETS, has_pending, cx))
+                            .child(self.palette_entry(
                                 &CNOT_PRESET,
                                 Self::cnot_glyph,
                                 cnot_reason,
                                 has_pending && cnot_reason.is_none(),
                                 cx,
-                            ))),
+                            )),
                     )
                     .children(cnot_reason.map(|reason| div().text_sm().text_color(red()).child(reason)))
             )

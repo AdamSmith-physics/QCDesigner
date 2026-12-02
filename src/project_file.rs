@@ -115,6 +115,11 @@ impl Project {
                 "Rotation on non-single-qubit gate {}",
                 index + 1
             );
+            ensure!(
+                gate.rotation.as_ref().is_none_or(|rotation| !rotation.angle.trim().is_empty()),
+                "Empty rotation angle for gate {}",
+                index + 1
+            );
             let id = document
                 .place(gate.operation, gate.column, gate.operands, &gate.label)
                 .map_err(|error| {
@@ -237,6 +242,14 @@ mod tests {
                     {"operation": "single_qubit", "column": 0, "operands": [1], "label": "H", "render_latex": false},
                 ]),
                 "Occupied",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "single_qubit", "column": 0, "operands": [0], "label": "R", "render_latex": true,
+                     "rotation": {"axis": "x", "angle": "  "}},
+                ]),
+                "Empty rotation angle for gate 1",
             ),
             (
                 "gates",

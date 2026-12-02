@@ -334,6 +334,7 @@ mod tests {
     use super::*;
     use crate::{models::test_support::lock_ids, utils::latex_renderer::latex_to_svg};
     use roxmltree::Document;
+    use crate::utils::{Rotation, RotationAxis};
 
     #[test]
     fn reopening_a_bell_project_preserves_the_svg() {
@@ -369,6 +370,15 @@ mod tests {
         let rotations = [r"R_x(θ)", r"R_y(π/2)", r"R_z(\pi/4)"];
         for (column, label) in ["I", "S†", "T†"].into_iter().chain(rotations).enumerate() {
             let id = document.place(GateType::SingleQubit, column, vec![0], label).unwrap();
+            if rotations.contains(&label) {
+                document.set_gate_latex(id, true);
+                let axis = label.chars().nth(2).unwrap();
+                let axis = [RotationAxis::X, RotationAxis::Y, RotationAxis::Z]
+                    .into_iter()
+                    .find(|a| a.letter() == axis)
+                    .unwrap();
+                document.set_gate_rotation(id, Some(Rotation { axis, angle: "a".into() }));
+            }
             labels.insert(id, if rotations.contains(&label) {
                 let math = latex_to_svg(label, LABEL_FONT_SIZE).unwrap();
                 Label::Math {
@@ -386,7 +396,17 @@ mod tests {
         let svg = write_svg(&document, &labels).unwrap();
         let xml = Document::parse(&svg).unwrap();
         assert!(svg.contains("S†") && svg.contains("T†"));
-        assert!(xml.descendants().filter(|n| n.has_tag_name("rect")).count() >= 6);
+        let xs: Vec<f32> = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("rect"))
+            .map(|n| n.attribute("x").unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(xs.len(), 6);
+        // One box per column, left to right, in placement order.
+        assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "{xs:?}");
+        let first = document.gates().next().unwrap().column();
+        assert_eq!(first, 0);
+        assert!(document.gates().all(|g| g.rotation().is_some() == g.render_latex));
     }
 
     #[test]

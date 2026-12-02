@@ -23,9 +23,6 @@ pub mod gate_selector {
     pub const DISABLED_FG: super::Hsla = super::Hsla { h: 0., s: 0., l: 0.78, a: 1.0 };
     /// Font size of the axis subscript on a rotation's palette box.
     pub const SUBSCRIPT_FONT_SIZE: f32 = 11.0;
-    pub const FIXED_HEADING: &str = "Single-qubit gates";
-    pub const ROTATION_HEADING: &str = "Rotations";
-    pub const TWO_QUBIT_HEADING: &str = "Two-qubit gates";
     /// Palette CNOT glyph, in the 40 px box's coordinates.
     pub const CNOT_GLYPH_CONTROL_Y: f32 = 11.0;
     pub const CNOT_GLYPH_CONTROL_RADIUS: f32 = 3.0;
