@@ -1,7 +1,7 @@
 use gpui_kit::*;
 
 use super::cnot_button::symbol_button;
-use crate::layout::{SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
+use crate::layout::{Rect, SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
 use crate::utils::SwapStyle;
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
@@ -20,8 +20,11 @@ pub fn swap_button(
 ) -> AnyElement {
     let geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
     let size = geometry.bounds;
+    // A selected SWAP has a border over its outer `line_thickness`; the crossing
+    // strands and their white parts stay inside it and meet it cleanly.
+    let edge = if is_selected { render_settings.line_thickness } else { 0.0 };
     symbol_button(gate, size, render_settings, is_selected, true, on_click, move |window, origin| {
-        paint_swap(window, origin, &geometry, constants::BUTTON_FG)
+        paint_swap(window, origin, &geometry, constants::BUTTON_FG, edge)
     })
 }
 
@@ -92,8 +95,17 @@ fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, scale: f32) -> SwapPa
     }
 }
 
-/// Paint a SWAP symbol whose geometry is relative to `origin`.
-pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeometry, color: Hsla) {
+/// The part of the element (relative to its origin) that Crossing style may
+/// paint: all of it, less `edge` at the left and right.
+fn clip_rect(bounds: Rect, edge: f32) -> Rect {
+    Rect { x: bounds.x + edge, width: (bounds.width - 2.0 * edge).max(0.0), ..bounds }
+}
+
+/// Paint a SWAP symbol whose geometry is relative to `origin`. In Crossing style
+/// everything is clipped to the element, less `edge` px at its left and right
+/// (where a selection border sits), so no stroke end, white patch or break can
+/// show over or beside the border.
+pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeometry, color: Hsla, edge: f32) {
     let scale = window.scale_factor();
     let parts = swap_parts((f32::from(origin.x), f32::from(origin.y)), geometry, scale);
     let connector = Bounds {
@@ -104,7 +116,16 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
         ),
     };
     if geometry.style == SwapStyle::Crossing {
-        paint_crossing(window, &parts, geometry.break_width, scale, color);
+        let clip = clip_rect(geometry.bounds, edge);
+        let mask = ContentMask {
+            bounds: Bounds {
+                origin: point(origin.x + px(clip.x), origin.y + px(clip.y)),
+                size: size(px(clip.width), px(clip.height)),
+            },
+        };
+        window.with_content_mask(Some(mask), |window| {
+            paint_crossing(window, &parts, geometry.break_width, scale, color)
+        });
         return;
     }
     window.paint_quad(fill(connector, color));
@@ -152,10 +173,23 @@ fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scal
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that would import GPUI's `test` attribute macro.
-    use super::swap_parts;
+    use super::{clip_rect, swap_parts};
     use crate::layout::{row_pitch, swap_symbol};
     use crate::models::RenderSettings;
     use crate::utils::pixel_snap::{line_span, stroke_dp};
+
+    #[test]
+    fn crossing_clip_keeps_clear_of_the_selection_border() {
+        use crate::layout::Rect;
+        let element = Rect { x: 0.0, y: 0.0, width: 40.0, height: 136.0 };
+        // Unselected: the whole element.
+        assert_eq!(clip_rect(element, 0.0), element);
+        // Selected: inside the border on each side, full height.
+        let clip = clip_rect(element, 2.0);
+        assert_eq!(clip, Rect { x: 2.0, y: 0.0, width: 36.0, height: 136.0 });
+        // Never negative, even for an absurd border.
+        assert_eq!(clip_rect(element, 30.0).width, 0.0);
+    }
 
     #[test]
     fn swap_parts_coincide_with_snapped_wires() {

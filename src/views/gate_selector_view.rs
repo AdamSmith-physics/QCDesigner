@@ -166,7 +166,7 @@ impl GateSelectorView {
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _state, window, _cx| {
-                paint_swap(window, bounds.origin, &geometry, color)
+                paint_swap(window, bounds.origin, &geometry, color, 0.0)
             },
         )
         .absolute()
