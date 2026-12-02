@@ -8,7 +8,7 @@ use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{CnotRole, Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, GatePreset, constants::{gate_button, gate_selector}};
+use crate::utils::{Coordinate, GateId, GateType, GatePreset, SwapStyle, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -428,6 +428,16 @@ impl Circuit {
         self.set_selected_operands(operands, 0);
     }
 
+    /// Change the selected SWAP's display style; one undo step if it changed.
+    pub fn set_selected_swap_style(&mut self, style: SwapStyle) {
+        let Some(id) = self.selected_swap().map(Gate::id) else { return };
+        let before = self.document.clone();
+        self.document.set_swap_style(id, style);
+        if self.document != before {
+            self.record(before);
+        }
+    }
+
     pub fn swap_selected_operands(&mut self) {
         if let Some(gate) = self.selected_gate().filter(|gate| {
             *gate.operation() == GateType::CNOT && gate.operands().len() == 2
@@ -816,6 +826,30 @@ mod tests {
         assert!(circuit.operand_notice().is_none());
         assert!(circuit.restore(true));
         assert_eq!(circuit.selected_gate().map(|g| g.swap_wires()), Some([1, 3]));
+    }
+
+    #[test]
+    fn swap_style_defaults_to_cross_and_changes_in_one_undo_step() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.click_empty_cell(Coordinate { row: 0, column: 0 });
+        let id = circuit.place_pending_gate(GateType::Swap, "").unwrap();
+        assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Cross);
+        assert_round_trip(&mut circuit, |c| c.set_selected_swap_style(SwapStyle::Crossing));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Crossing);
+        // Re-choosing the current style records nothing.
+        let before = circuit.document.clone();
+        circuit.set_selected_swap_style(SwapStyle::Crossing);
+        assert_eq!(circuit.document, before);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Cross);
+        assert_eq!(circuit.selected_gate().unwrap().id(), id);
+        // The style does not apply to other gates.
+        let h = placed(&mut circuit, 2, 3, "H");
+        circuit.select_gate(h);
+        circuit.set_selected_swap_style(SwapStyle::Crossing);
+        assert_eq!(circuit.document.gate(h).unwrap().swap_style(), SwapStyle::Cross);
     }
 
     #[test]

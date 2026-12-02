@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{GateType, dimensions::render_settings as limits},
+    utils::{GateType, SwapStyle, dimensions::render_settings as limits},
 };
 
 const LEGACY_VERSION: u32 = 1;
@@ -35,6 +35,9 @@ struct ProjectGate {
     control_count: Option<usize>,
     label: String,
     render_latex: bool,
+    /// SWAP display style. Absent means Cross.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swap_style: Option<SwapStyle>,
 }
 
 impl Project {
@@ -54,6 +57,7 @@ impl Project {
                         .then(|| gate.cnot_wires().0.len()),
                     label: gate.label.clone(),
                     render_latex: gate.render_latex,
+                    swap_style: (*gate.operation() == GateType::Swap).then(|| gate.swap_style()),
                 })
                 .collect(),
         }
@@ -119,6 +123,12 @@ impl Project {
                 index + 1
             );
             let is_swap = gate.operation == GateType::Swap;
+            ensure!(
+                is_swap || gate.swap_style.is_none(),
+                "Unexpected swap_style for gate {}",
+                index + 1
+            );
+            let swap_style = gate.swap_style.unwrap_or_default();
             let placement = match (self.version, &gate.operation, gate.control_count) {
                 (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
@@ -141,6 +151,7 @@ impl Project {
                 anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
             })?;
             document.set_gate_latex(id, gate.render_latex && !is_swap);
+            document.set_swap_style(id, swap_style);
         }
         Ok(document)
     }
@@ -252,6 +263,42 @@ mod tests {
             let error = Project::read(&path).err().unwrap().to_string();
             assert!(error.contains("needs project version 3"), "{error}");
         }
+    }
+
+    #[test]
+    fn swap_style_persists_and_defaults_to_cross() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("style.qcd");
+        let mut original = CircuitDocument::default();
+        let crossing = original.place(GateType::Swap, 0, vec![0, 1], "").unwrap();
+        original.place(GateType::Swap, 1, vec![0, 1], "").unwrap();
+        original.set_swap_style(crossing, SwapStyle::Crossing);
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 3);
+        assert_eq!(stored["gates"][0]["swap_style"], "crossing");
+        assert_eq!(stored["gates"][1]["swap_style"], "cross");
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), expected);
+        assert_eq!(reopened.gates().next().unwrap().swap_style(), SwapStyle::Crossing);
+
+        // A version 3 file without the field opens as Cross; other gates reject it.
+        let mut plain = stored.clone();
+        for gate in plain["gates"].as_array_mut().unwrap() {
+            gate.as_object_mut().unwrap().remove("swap_style");
+        }
+        std::fs::write(&path, serde_json::to_vec(&plain).unwrap()).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        assert!(reopened.gates().all(|g| g.swap_style() == SwapStyle::Cross));
+        let mut stray = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        stray["gates"] = serde_json::json!([
+            {"operation": "single_qubit", "column": 0, "operands": [0], "label": "H", "render_latex": false, "swap_style": "crossing"},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&stray).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("Unexpected swap_style for gate 1"), "{error}");
     }
 
     #[test]

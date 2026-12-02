@@ -8,7 +8,7 @@ use gpui_kit::{App, TextStyle, Window, px};
 use crate::{
     layout::{GateShape, LabelSize, Rect, layout},
     models::{Circuit, CircuitDocument},
-    utils::{GateId, GateType, constants::gate_button::LABEL_FONT_SIZE},
+    utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
 };
 
 /// Finish writing before replacing an existing figure.
@@ -274,7 +274,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     view_bottom = view_bottom.max(target.center.y + radius);
                 }
             }
-            GateShape::Swap(geometry) => {
+            GateShape::Swap(geometry) if geometry.style == SwapStyle::Cross => {
                 for cross in &geometry.crosses {
                     // Conservative stroke extent for the diagonal arms.
                     let reach = cross.half_extent + geometry.stroke / 2.0;
@@ -284,6 +284,8 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     view_bottom = view_bottom.max(cross.center.y + reach);
                 }
             }
+            // Strands stay inside the element, between the wires' own extents.
+            GateShape::Swap(_) => {}
         }
     }
     // Expand only the viewport so the diagram keeps its original geometry.
@@ -336,12 +338,26 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, target.center.y, target.radius).unwrap();
                 }
             }
+            GateShape::Swap(g) if g.style == SwapStyle::Crossing => {
+                // Blank the operand wires inside the element, then draw each
+                // strand on a white break; the over strand comes last.
+                for cross in &g.crosses {
+                    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{stroke}" fill="white"/>"#, g.bounds.x, cross.center.y - stroke / 2.0, g.bounds.width).unwrap();
+                }
+                for s in &g.strands {
+                    let d = format!("M{} {}C{} {} {} {} {} {}", s.start.x, s.start.y, s.control_a.x, s.control_a.y, s.control_b.x, s.control_b.y, s.end.x, s.end.y);
+                    writeln!(svg, r#"<path d="{d}" fill="none" stroke="white" stroke-width="{}"/>"#, g.break_width).unwrap();
+                    writeln!(svg, r#"<path d="{d}" fill="none" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+                }
+            }
             GateShape::Swap(g) => {
                 let x = g.connector.x;
                 write!(svg, r#"<path d="M{x} {}V{}"#, g.connector.y_start, g.connector.y_end).unwrap();
                 for cross in &g.crosses {
                     let (y, h) = (cross.center.y, cross.half_extent);
-                    write!(svg, " M{} {}L{} {} M{} {}L{} {}", x - h, y - h, x + h, y + h, x - h, y + h, x + h, y - h).unwrap();
+                    // Rounded so float noise does not reach the file.
+                    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+                    write!(svg, " M{} {}L{} {} M{} {}L{} {}", r(x - h), r(y - h), r(x + h), r(y + h), r(x - h), r(y + h), r(x + h), r(y - h)).unwrap();
                 }
                 writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
             }
@@ -520,7 +536,7 @@ mod tests {
         assert_eq!(paths.len(), 4);
         assert_eq!(
             paths[3].attribute("d"),
-            Some("M28 20V116 M16 8L40 32 M16 32L40 8 M16 104L40 128 M16 128L40 104")
+            Some("M28 20V116 M17.8 9.8L38.2 30.2 M17.8 30.2L38.2 9.8 M17.8 105.8L38.2 126.2 M17.8 126.2L38.2 105.8")
         );
         assert_eq!(paths[3].attribute("fill"), None);
         assert!(root.children().all(|n| !n.has_tag_name("circle")));
@@ -532,7 +548,34 @@ mod tests {
         doc.place(GateType::Swap, 0, vec![1, 0], "").unwrap();
         let svg = write_svg(&doc, &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();
-        assert_eq!(xml.root_element().attribute("viewBox"), Some("-8 -8.5 42 45"));
+        assert_eq!(xml.root_element().attribute("viewBox"), Some("-8 -8.05 42 44.1"));
+    }
+
+    #[test]
+    fn crossing_swap_exports_breaks_and_splines() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::Swap, 0, vec![0, 2], "").unwrap();
+        let cross_svg = write_svg(&doc, &HashMap::new()).unwrap();
+        doc.set_swap_style(id, SwapStyle::Crossing);
+        let svg = write_svg(&doc, &HashMap::new()).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        // The viewport is unchanged by the style: the strands stay in the element.
+        let view_box = |svg: &str| Document::parse(svg).unwrap().root_element().attribute("viewBox").map(String::from);
+        assert_eq!(view_box(&svg), view_box(&cross_svg));
+        // Operand wires are blanked inside the 40 px element at x = 8.
+        let rects: Vec<_> = root.children().filter(|n| n.has_tag_name("rect")).collect();
+        assert_eq!(rects.len(), 2);
+        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("19"), Some("40")));
+        assert_eq!(rects[1].attribute("y"), Some("115"));
+        // 3 wires, then white/black pairs: the strand leaving the bottom wire is under.
+        let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).skip(3).collect();
+        let look: Vec<_> = paths.iter().map(|p| (p.attribute("stroke").unwrap(), p.attribute("stroke-width").unwrap())).collect();
+        assert_eq!(look, [("white", "6"), ("black", "2"), ("white", "6"), ("black", "2")]);
+        assert_eq!(paths[0].attribute("d"), Some("M8 116C28 116 28 20 48 20"));
+        assert_eq!(paths[2].attribute("d"), Some("M8 20C28 20 28 116 48 116"));
+        assert!(root.children().all(|n| !n.has_tag_name("circle")));
     }
 
     #[test]

@@ -36,3 +36,14 @@ impl GateType {
         }
     }
 }
+
+/// How a SWAP is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwapStyle {
+    /// A cross on each wire joined by a connector.
+    #[default]
+    Cross,
+    /// The two wires trade places along crossing splines.
+    Crossing,
+}

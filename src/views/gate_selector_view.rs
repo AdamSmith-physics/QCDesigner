@@ -5,7 +5,8 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use crate::components::{paint_cnot, paint_swap};
-use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, SwapGeometry};
+use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
+use crate::utils::SwapStyle;
 use crate::models::Circuit;
 use crate::utils::GatePreset;
 use crate::utils::gate_preset::{CNOT_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
@@ -151,6 +152,9 @@ impl GateSelectorView {
         };
         let geometry = SwapGeometry {
             bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
+            style: SwapStyle::Cross,
+            strands: [Spline { start: LayoutPoint::default(), control_a: LayoutPoint::default(), control_b: LayoutPoint::default(), end: LayoutPoint::default() }; 2],
+            break_width: 0.0,
             crosses: [cross(gate_selector::SWAP_GLYPH_TOP_Y), cross(gate_selector::SWAP_GLYPH_BOTTOM_Y)],
             connector: Segment {
                 x,

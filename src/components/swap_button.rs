@@ -1,7 +1,8 @@
 use gpui_kit::*;
 
 use super::cnot_button::symbol_button;
-use crate::layout::{SwapGeometry, swap_symbol};
+use crate::layout::{Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
+use crate::utils::SwapStyle;
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
 use crate::utils::pixel_snap::{line_span, stroke_dp};
@@ -17,7 +18,7 @@ pub fn swap_button(
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let geometry = swap_symbol(&render_settings, gate.swap_wires());
+    let geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
     let size = geometry.bounds;
     symbol_button(gate, size, render_settings, is_selected, on_click, move |window, origin| {
         paint_swap(window, origin, &geometry, constants::BUTTON_FG)
@@ -45,6 +46,12 @@ struct LogicalCross {
 struct SwapParts {
     connector: DeviceRect,
     crosses: [LogicalCross; 2],
+    /// Crossing style: the operand wires' stretches inside the element, to blank
+    /// before the strands are drawn.
+    erase: [DeviceRect; 2],
+    /// Crossing style: logical window coordinates, under-strand first, with
+    /// end points on the snapped wire centre lines.
+    strands: [Spline; 2],
     stroke_dp: f32,
 }
 
@@ -53,7 +60,22 @@ fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, scale: f32) -> SwapPa
     let x = line_span(origin.0 + geometry.connector.x, stroke, scale);
     let wire_span = |y| line_span(origin.1 + y, stroke, scale);
     let mid = |span: (f32, f32)| (span.0 + span.1) / (2.0 * scale);
+    let wire_y = geometry.crosses.map(|cross| wire_span(cross.center.y));
+    let edges = (
+        ((origin.0 + geometry.bounds.x) * scale).round(),
+        ((origin.0 + geometry.bounds.x + geometry.bounds.width) * scale).round(),
+    );
+    // End points sit on the snapped wire centre lines; the interior keeps its shape.
+    let place = |p: LayoutPoint| LayoutPoint { x: origin.0 + p.x, y: mid(wire_span(p.y)) };
+    let strand = |s: Spline| Spline {
+        start: place(s.start),
+        control_a: place(s.control_a),
+        control_b: place(s.control_b),
+        end: place(s.end),
+    };
     SwapParts {
+        erase: wire_y.map(|y| DeviceRect { x: edges, y }),
+        strands: geometry.strands.map(strand),
         connector: DeviceRect {
             x,
             y: (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1),
@@ -77,6 +99,10 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
             px((parts.connector.y.1 - parts.connector.y.0) / scale),
         ),
     };
+    if geometry.style == SwapStyle::Crossing {
+        paint_crossing(window, &parts, geometry.break_width, scale, color);
+        return;
+    }
     window.paint_quad(fill(connector, color));
     for cross in parts.crosses {
         let (cx, cy) = cross.center;
@@ -89,6 +115,33 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
         if let Ok(path) = builder.build() {
             window.paint_path(path, color);
         }
+    }
+}
+
+/// Crossing style: blank the wires inside the element, then draw the under
+/// strand, and the over strand on a white break that also cuts it and any
+/// wire between the operands.
+fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scale: f32, color: Hsla) {
+    let device = |rect: DeviceRect| Bounds {
+        origin: point(px(rect.x.0 / scale), px(rect.y.0 / scale)),
+        size: size(px((rect.x.1 - rect.x.0) / scale), px((rect.y.1 - rect.y.0) / scale)),
+    };
+    for rect in parts.erase {
+        window.paint_quad(fill(device(rect), white()));
+    }
+    let stroke = |spline: &Spline, width: f32, color: Hsla, window: &mut Window| {
+        let mut builder = PathBuilder::stroke(px(width));
+        let p = |p: LayoutPoint| point(px(p.x), px(p.y));
+        builder.move_to(p(spline.start));
+        builder.cubic_bezier_to(p(spline.end), p(spline.control_a), p(spline.control_b));
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, color);
+        }
+    };
+    let line = parts.stroke_dp / scale;
+    for spline in &parts.strands {
+        stroke(spline, break_width.max(line), white(), window);
+        stroke(spline, line, color, window);
     }
 }
 
@@ -114,7 +167,7 @@ mod tests {
                     for wires in [[0, 1], [1, 0], [0, 2], [2, 1]] {
                         let top = wires[0].min(wires[1]);
                         let bottom = wires[0].max(wires[1]);
-                        let geometry = swap_symbol(&settings, wires);
+                        let geometry = swap_symbol(&settings, wires, crate::utils::SwapStyle::Cross);
                         let element_y = canvas_y + top as f32 * row_pitch(&settings);
                         let p = swap_parts((8.0, element_y), &geometry, scale);
                         let case = format!("scale {scale} lt {line_thickness} y {canvas_y} {wires:?}");
@@ -129,7 +182,7 @@ mod tests {
                         for (cross, row) in p.crosses.iter().zip([top, bottom]) {
                             let y = (wire(row).0 + wire(row).1) / (2.0 * scale);
                             assert_eq!(cross.center, (x_centre, y), "{case}");
-                            assert_eq!(cross.half_extent, 0.3 * gate_size, "{case}");
+                            assert_eq!(cross.half_extent, 0.3 * 0.85 * gate_size, "{case}");
                         }
                     }
                 }

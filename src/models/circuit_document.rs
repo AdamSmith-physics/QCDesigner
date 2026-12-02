@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType};
+use crate::utils::{Coordinate, GateId, GateType, SwapStyle};
 
 /// Editable figure data, independent of windows, selection and rendering caches.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +148,7 @@ impl CircuitDocument {
             label: label.into(),
             operation,
             render_latex: false,
+            swap_style: SwapStyle::default(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -157,6 +158,13 @@ impl CircuitDocument {
     pub(crate) fn set_gate_latex(&mut self, id: GateId, render_latex: bool) {
         if let Some(gate) = self.gate_mut(id) {
             gate.render_latex = render_latex;
+        }
+    }
+
+    /// Set a SWAP's display style. Ignored for other gates.
+    pub(crate) fn set_swap_style(&mut self, id: GateId, style: SwapStyle) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Swap) {
+            gate.swap_style = style;
         }
     }
 

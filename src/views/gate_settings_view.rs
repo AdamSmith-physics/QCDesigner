@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{GateId, GateType};
+use crate::utils::{GateId, GateType, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -236,6 +236,31 @@ impl GateSettingsView {
          let gate_id = gate.id();
          let wires = gate.swap_wires();
          let rows = circuit.document().rows();
+         let style = gate.swap_style();
+         let style_picker = v_flex()
+             .w_full()
+             .gap_1()
+             .child("Style")
+             .child(
+                 ButtonGroup::new("swap-style")
+                     .small()
+                     .compact()
+                     .outline()
+                     .children([("Cross", SwapStyle::Cross), ("Crossing wires", SwapStyle::Crossing)].map(|(name, option)| {
+                         Button::new(name)
+                             .label(name)
+                             .selected(style == option)
+                             .on_click(cx.listener(move |this, _, _, cx| {
+                                 this.circuit.update(cx, |circuit, cx| {
+                                     if circuit.is_selected(gate_id) {
+                                         circuit.set_selected_swap_style(option);
+                                         cx.notify();
+                                     }
+                                 });
+                                 cx.stop_propagation();
+                             }))
+                     })),
+             );
          let groups = ["First wire", "Second wire"].into_iter().enumerate().map(|(end, name)| {
              let buttons = (0..rows).map(|wire| {
                  let reason = circuit.swap_pick_disabled_reason(end, wire);
@@ -278,6 +303,7 @@ impl GateSettingsView {
          v_flex()
              .w_full()
              .gap_2()
+             .child(style_picker)
              .children(groups)
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)

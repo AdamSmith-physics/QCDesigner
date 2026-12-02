@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::models::{CircuitDocument, Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType};
+use crate::utils::{Coordinate, GateId, GateType, SwapStyle};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
 pub const LABEL_PADDING: f32 = 6.0;
@@ -21,6 +21,12 @@ pub const LABEL_PADDING: f32 = 6.0;
 pub const CNOT_CONTROL_RADIUS_FRAC: f32 = 0.12;
 /// CNOT target circle radius (to the centre of its stroke) as a fraction of `gate_size`.
 pub const CNOT_TARGET_RADIUS_FRAC: f32 = 0.3;
+
+/// Width of the white break around an over-strand, as a multiple of the stroke
+/// width: the stroke plus a stroke-wide gap on either side.
+pub const SWAP_BREAK_FACTOR: f32 = 3.0;
+/// SWAP cross half-width as a fraction of `gate_size`: 85% of the CNOT target's.
+pub const SWAP_CROSS_RADIUS_FRAC: f32 = CNOT_TARGET_RADIUS_FRAC * 0.85;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
@@ -139,14 +145,46 @@ pub struct Cross {
     pub half_extent: f32,
 }
 
-/// SWAP symbol geometry: a cross on each of two wires joined by a connector,
-/// all stroked with `stroke`. The cross footprint equals the CNOT target circle's.
+/// A cubic Bézier strand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spline {
+    pub start: Point,
+    pub control_a: Point,
+    pub control_b: Point,
+    pub end: Point,
+}
+
+impl Spline {
+    pub fn at(&self, t: f32) -> Point {
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let pts = [self.start, self.control_a, self.control_b, self.end];
+        Point {
+            x: pts.iter().zip(w).map(|(p, w)| p.x * w).sum(),
+            y: pts.iter().zip(w).map(|(p, w)| p.y * w).sum(),
+        }
+    }
+
+    fn translate(self, dx: f32, dy: f32) -> Self {
+        let mv = |p: Point| Point { x: p.x + dx, y: p.y + dy };
+        Self { start: mv(self.start), control_a: mv(self.control_a), control_b: mv(self.control_b), end: mv(self.end) }
+    }
+}
+
+/// SWAP symbol geometry, stroked with `stroke`. In `Cross` style it is a cross
+/// on each of two wires joined by a connector. In `Crossing` style the wires
+/// trade places along `strands`: `strands[0]` passes under `strands[1]`, which
+/// is drawn over it with a white break `break_width` wide.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwapGeometry {
     /// The SWAP's element: `gate_size` wide, spanning its rows.
     pub bounds: Rect,
+    pub style: SwapStyle,
+    /// Cross centres, which are also the two operand wire positions.
     pub crosses: [Cross; 2],
     pub connector: Segment,
+    pub strands: [Spline; 2],
+    pub break_width: f32,
     pub stroke: f32,
 }
 
@@ -161,24 +199,39 @@ impl SwapGeometry {
                 y_start: self.connector.y_start + dy,
                 y_end: self.connector.y_end + dy,
             },
-            stroke: self.stroke,
+            strands: self.strands.map(|s| s.translate(dx, dy)),
+            ..self
         }
     }
 }
 
 /// SWAP geometry relative to its own element, from the topmost of its two
 /// distinct wires to the bottommost.
-pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2]) -> SwapGeometry {
+pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2], style: SwapStyle) -> SwapGeometry {
     let top = wires[0].min(wires[1]);
     let bottom = wires[0].max(wires[1]);
     let gs = settings.gate_size;
     let center_y = |wire: usize| (wire - top) as f32 * row_pitch(settings) + gs / 2.0;
     let x = gs / 2.0;
-    let cross = |wire| Cross { center: Point { x, y: center_y(wire) }, half_extent: CNOT_TARGET_RADIUS_FRAC * gs };
+    let cross = |wire| Cross { center: Point { x, y: center_y(wire) }, half_extent: SWAP_CROSS_RADIUS_FRAC * gs };
+    // S-shaped strand with horizontal tangents at both ends of the element.
+    let strand = |from: usize, to: usize| {
+        let (y0, y1) = (center_y(from), center_y(to));
+        Spline {
+            start: Point { x: 0.0, y: y0 },
+            control_a: Point { x, y: y0 },
+            control_b: Point { x, y: y1 },
+            end: Point { x: gs, y: y1 },
+        }
+    };
     SwapGeometry {
         bounds: Rect { x: 0.0, y: 0.0, width: gs, height: span_height(settings, bottom - top + 1) },
+        style,
         crosses: [cross(top), cross(bottom)],
         connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
+        // The strand leaving the top wire runs over the one leaving the bottom.
+        strands: [strand(bottom, top), strand(top, bottom)],
+        break_width: settings.line_thickness * SWAP_BREAK_FACTOR,
         stroke: settings.line_thickness,
     }
 }
@@ -271,7 +324,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             hit_regions.push((rect, gate.id()));
             GateShape::Box(rect)
         } else if *gate.operation() == GateType::Swap {
-            let geometry = swap_symbol(settings, gate.swap_wires())
+            let geometry = swap_symbol(settings, gate.swap_wires(), gate.swap_style())
                 .translate(column.x + (column.width - gs) / 2.0, top);
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Swap(geometry)
@@ -341,7 +394,7 @@ mod tests {
         assert!(approx(g.crosses[0].center.y, layout.wire_ys[0]));
         assert!(approx(g.crosses[1].center.y, layout.wire_ys[2]));
         assert!(approx(g.crosses[0].center.x, 76.0) && approx(g.connector.x, 76.0));
-        assert!(approx(g.crosses[0].half_extent, CNOT_TARGET_RADIUS_FRAC * 40.0));
+        assert!(approx(g.crosses[0].half_extent, 0.85 * CNOT_TARGET_RADIUS_FRAC * 40.0));
         assert!(approx(g.connector.y_start, 20.0) && approx(g.connector.y_end, 116.0));
         assert_eq!(layout.hit_regions, vec![(g.bounds, id)]);
         // Middle of the span, away from either cross, still selects it.
@@ -349,6 +402,32 @@ mod tests {
         assert_eq!(layout.gate_at_point(Point { x: 100.0, y: 68.0 }), None);
         assert_eq!(layout.columns[1].width, 40.0);
         assert!(!layout.empty_cells.iter().any(|(cell, _)| cell.column == 1));
+    }
+
+    #[test]
+    fn crossing_swap_strands_trade_wires_and_cross_at_the_middle() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::Swap, 1, vec![2, 0], "").unwrap();
+        doc.set_swap_style(id, SwapStyle::Crossing);
+        let layout = layout(&doc, &HashMap::new());
+        let GateShape::Swap(g) = &layout.gates[0].shape else { panic!("expected a SWAP") };
+        assert_eq!(g.style, SwapStyle::Crossing);
+        let (left, right) = (g.bounds.x, g.bounds.x + g.bounds.width);
+        let [under, over] = g.strands;
+        // Each strand leaves one operand wire at the left edge and reaches the other at the right.
+        assert!(approx(over.start.x, left) && approx(over.end.x, right));
+        assert!(approx(over.start.y, layout.wire_ys[0]) && approx(over.end.y, layout.wire_ys[2]));
+        assert!(approx(under.start.y, layout.wire_ys[2]) && approx(under.end.y, layout.wire_ys[0]));
+        // Horizontal tangents at both ends.
+        assert!(approx(over.control_a.y, over.start.y) && approx(over.control_b.y, over.end.y));
+        // They meet at the middle of the span, half-way across the element.
+        let (a, b) = (over.at(0.5), under.at(0.5));
+        assert!(approx(a.x, b.x) && approx(a.y, b.y));
+        assert!(approx(a.x, left + 20.0) && approx(a.y, layout.wire_ys[1]));
+        assert!(approx(g.break_width, 3.0 * g.stroke));
+        // The hit region is still one rectangle over the span.
+        assert_eq!(layout.hit_regions, vec![(g.bounds, id)]);
     }
 
     #[test]
