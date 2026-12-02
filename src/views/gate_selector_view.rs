@@ -185,7 +185,6 @@ impl Render for GateSelectorView {
                                 cx,
                             )),
                     )
-                    .children(cnot_reason.map(|reason| div().text_sm().text_color(red()).child(reason)))
             )
     }
 }
