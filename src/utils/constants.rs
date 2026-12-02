@@ -21,11 +21,11 @@ pub mod gate_selector {
     /// Border, label and glyph colour of a disabled entry, drawn at full opacity
     /// so overlapping glyph strokes don't darken.
     pub const DISABLED_FG: super::Hsla = super::Hsla { h: 0., s: 0., l: 0.78, a: 1.0 };
-    pub const H_LABEL: &str = "H";
-    pub const H_TOOLTIP: &str = "Hadamard";
-    pub const CUSTOM_LABEL: &str = "U";
-    pub const CUSTOM_TOOLTIP: &str = "Custom single-qubit gate";
-    pub const CNOT_TOOLTIP: &str = "CNOT";
+    /// Font size of the axis subscript on a rotation's palette box.
+    pub const SUBSCRIPT_FONT_SIZE: f32 = 11.0;
+    pub const FIXED_HEADING: &str = "Single-qubit gates";
+    pub const ROTATION_HEADING: &str = "Rotations";
+    pub const TWO_QUBIT_HEADING: &str = "Two-qubit gates";
     /// Palette CNOT glyph, in the 40 px box's coordinates.
     pub const CNOT_GLYPH_CONTROL_Y: f32 = 11.0;
     pub const CNOT_GLYPH_CONTROL_RADIUS: f32 = 3.0;

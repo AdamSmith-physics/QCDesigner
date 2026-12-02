@@ -1,5 +1,5 @@
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType};
+use crate::utils::{Coordinate, GateId, GateType, Rotation};
 
 /// Editable figure data, independent of windows, selection and rendering caches.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +115,7 @@ impl CircuitDocument {
             label: label.into(),
             operation,
             render_latex: false,
+            rotation: None,
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -124,6 +125,12 @@ impl CircuitDocument {
     pub(crate) fn set_gate_latex(&mut self, id: GateId, render_latex: bool) {
         if let Some(gate) = self.gate_mut(id) {
             gate.render_latex = render_latex;
+        }
+    }
+
+    pub(crate) fn set_gate_rotation(&mut self, id: GateId, rotation: Option<Rotation>) {
+        if let Some(gate) = self.gate_mut(id) {
+            gate.rotation = rotation;
         }
     }
 
