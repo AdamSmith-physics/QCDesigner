@@ -24,14 +24,11 @@ pub struct GateSettingsView {
 
     // Inpuyt Entities
     label_input: Entity<InputState>,
-    angle_input: Entity<InputState>,
 
     // Private fields
     checked: Vec<bool>,
     /// The gate and label last pushed into `label_input`; unsaved typing differs from it.
     synced: Option<(GateId, String)>,
-    /// The gate and angle last pushed into `angle_input`.
-    synced_angle: Option<(GateId, String)>,
 
     // Subscriptions
     _subsciptions: Vec<Subscription>,
@@ -48,19 +45,10 @@ impl GateSettingsView {
                 .default_value(gate_label.unwrap_or_default())
         });
 
-        let synced_angle = Self::angle_of(circuit.read(cx));
-        let angle_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Angle")
-                .default_value(synced_angle.as_ref().map(|(_, angle)| angle.clone()).unwrap_or_default())
-        });
-
         let _subscriptions = vec![
             cx.subscribe_in(&label_input, window, Self::on_input_event),
-            cx.subscribe_in(&angle_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
                 this.update_strings(window, cx);
-                this.update_angle(window, cx);
                 cx.notify()
             }),
         ];
@@ -68,8 +56,6 @@ impl GateSettingsView {
         Self {
             circuit: circuit,
             label_input: label_input,
-            angle_input,
-            synced_angle,
             checked: vec![false; 10],
             synced,
             _subsciptions: _subscriptions,
@@ -91,50 +77,6 @@ impl GateSettingsView {
         self.label_input.update(cx, |input, cx| {
             input.set_value(label, window, cx);
         });
-     }
-
-     /// The selected gate and its stored angle, if it is a rotation.
-     fn angle_of(circuit: &Circuit) -> Option<(GateId, String)> {
-        let gate = circuit.selected_gate()?;
-        Some((gate.id(), gate.rotation()?.angle.clone()))
-     }
-
-     /// Reset the angle field when the selected gate or its stored angle changed.
-     fn update_angle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = Self::angle_of(self.circuit.read(cx));
-        if current == self.synced_angle {
-            return;
-        }
-        let angle = current.as_ref().map(|(_, angle)| angle.clone()).unwrap_or_default();
-        self.synced_angle = current;
-        self.angle_input.update(cx, |input, cx| {
-            input.set_value(angle, window, cx);
-        });
-     }
-
-     /// Commit the typed angle to the gate it was synced from, as one undo
-     /// step. An empty angle is rejected and the field returns to the stored one.
-     fn commit_angle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-         let text = self.angle_input.read(cx).value();
-         let selected = self.circuit.read(cx).selected_gate().map(|gate| gate.id());
-         if selected.is_some() && selected == self.synced_angle.as_ref().map(|(id, _)| *id) {
-             self.circuit.update(cx, |circuit, cx| {
-                 circuit.set_selected_angle(&text, cx);
-                 circuit.commit_edit();
-                 cx.notify();
-             });
-             // Restore the stored value after a rejected edit.
-             let stored = Self::angle_of(self.circuit.read(cx));
-             if let Some((_, angle)) = &stored {
-                 if self.angle_input.read(cx).value().as_ref() != angle.as_str()
-                     && stored == self.synced_angle
-                 {
-                     let angle = angle.clone();
-                     self.angle_input.update(cx, |input, cx| input.set_value(angle, window, cx));
-                 }
-             }
-         }
-         self.update_angle(window, cx);
      }
 
      /// Commit the typed label to the gate it was synced from, as one undo step.
@@ -164,16 +106,12 @@ impl GateSettingsView {
              InputEvent::PressEnter { secondary: _, .. } => {
                  if state == &self.label_input {
                      self.commit_label(window, cx);
-                 } else if state == &self.angle_input {
-                     self.commit_angle(window, cx);
                  }
              },
              InputEvent::Focus => {},
              InputEvent::Blur => {
                  if state == &self.label_input {
                      self.commit_label(window, cx);
-                 } else if state == &self.angle_input {
-                     self.commit_angle(window, cx);
                  }
              },
          }
@@ -247,20 +185,6 @@ impl GateSettingsView {
              )
      }
 
-     /// Angle text field for rotation gates.
-     fn render_angle_controls(&self) -> impl IntoElement {
-         v_flex()
-             .w_full()
-             .gap_2()
-             .child(h_flex().w_full().justify_start().child("Angle"))
-             .child(
-                 h_flex()
-                     .justify_center()
-                     .w_full()
-                     .child(Input::new(&self.angle_input))
-             )
-     }
-
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.
      fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
          v_flex()
@@ -320,15 +244,9 @@ impl Render for GateSettingsView {
         let selected_id = selected_gate.id();
         let notice = circuit.operand_notice().cloned();
 
-        let is_rotation = selected_gate.rotation().is_some();
         let properties = match operation {
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
-            _ => v_flex()
-                .w_full()
-                .gap_2()
-                .child(self.render_label_controls(render_latex, cx))
-                .when(is_rotation, |this| this.child(self.render_angle_controls()))
-                .into_any_element(),
+            _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 
         v_flex()

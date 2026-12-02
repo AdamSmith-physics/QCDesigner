@@ -1,4 +1,4 @@
-use crate::utils::{GateId, GateType, Rotation};
+use crate::utils::{GateId, GateType};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -10,7 +10,6 @@ pub struct Gate {
     pub(super) operands: Vec<usize>,
     pub label: String,
     pub render_latex: bool,
-    pub(super) rotation: Option<Rotation>,
 }
 
 impl Gate {
@@ -20,11 +19,6 @@ impl Gate {
 
     pub fn operation(&self) -> &GateType {
         &self.operation
-    }
-
-    /// Axis and angle of a rotation gate; the label is only what is drawn.
-    pub fn rotation(&self) -> Option<&Rotation> {
-        self.rotation.as_ref()
     }
 
     // Used by the layout module, which only tests exercise for now.

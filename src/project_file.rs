@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{GateType, Rotation, dimensions::render_settings as limits},
+    utils::{GateType, dimensions::render_settings as limits},
 };
 
 const VERSION: u32 = 1;
@@ -31,8 +31,6 @@ struct ProjectGate {
     operands: Vec<usize>,
     label: String,
     render_latex: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    rotation: Option<Rotation>,
 }
 
 impl Project {
@@ -50,7 +48,6 @@ impl Project {
                     operands: gate.operands().to_vec(),
                     label: gate.label.clone(),
                     render_latex: gate.render_latex,
-                    rotation: gate.rotation().cloned(),
                 })
                 .collect(),
         }
@@ -110,23 +107,12 @@ impl Project {
                 index + 1,
                 gate.operation.display_name()
             );
-            ensure!(
-                gate.rotation.is_none() || gate.operation == GateType::SingleQubit,
-                "Rotation on non-single-qubit gate {}",
-                index + 1
-            );
-            ensure!(
-                gate.rotation.as_ref().is_none_or(|rotation| !rotation.angle.trim().is_empty()),
-                "Empty rotation angle for gate {}",
-                index + 1
-            );
             let id = document
                 .place(gate.operation, gate.column, gate.operands, &gate.label)
                 .map_err(|error| {
                     anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
                 })?;
             document.set_gate_latex(id, gate.render_latex);
-            document.set_gate_rotation(id, gate.rotation);
         }
         Ok(document)
     }
@@ -246,14 +232,6 @@ mod tests {
             (
                 "gates",
                 serde_json::json!([
-                    {"operation": "single_qubit", "column": 0, "operands": [0], "label": "R", "render_latex": true,
-                     "rotation": {"axis": "x", "angle": "  "}},
-                ]),
-                "Empty rotation angle for gate 1",
-            ),
-            (
-                "gates",
-                serde_json::json!([
                     {"operation": "toffoli", "column": 0, "operands": [0, 1, 2], "label": "", "render_latex": false},
                 ]),
                 "Unsupported gate type for gate 1: Toffoli",
@@ -265,51 +243,5 @@ mod tests {
             let error = Project::read(&path).err().unwrap().to_string();
             assert!(error.contains(reason), "{field}: {error}");
         }
-    }
-
-    #[test]
-    fn rotation_round_trips_and_old_files_load_without_it() {
-        let _guard = lock_ids();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("rotation.qcd");
-        let mut original = CircuitDocument::new(2, 4).unwrap();
-        let id = original.place(GateType::SingleQubit, 0, vec![0], r"R_y(\pi/2)").unwrap();
-        original.set_gate_latex(id, true);
-        original.set_gate_rotation(
-            id,
-            Some(Rotation { axis: crate::utils::RotationAxis::Y, angle: r"\pi/2".into() }),
-        );
-        original.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
-
-        let expected = Project::capture(&original);
-        expected.write(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.matches("\"rotation\"").count(), 1);
-        let reopened = Project::read(&path).unwrap();
-        assert_eq!(Project::capture(&reopened), expected);
-        let rotation = reopened.gates().next().unwrap().rotation().unwrap();
-        assert_eq!(rotation.axis, crate::utils::RotationAxis::Y);
-        assert_eq!(rotation.angle, r"\pi/2");
-        assert!(reopened.gates().nth(1).unwrap().rotation().is_none());
-
-        // A pre-rotation file has no `rotation` key at all.
-        let old = serde_json::json!({
-            "version": 1, "rows": 2, "columns": 4,
-            "figure": serde_json::to_value(original.render_settings).unwrap(),
-            "gates": [{"operation": "single_qubit", "column": 0, "operands": [0], "label": "H", "render_latex": false}],
-        });
-        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-        let document = Project::read(&path).unwrap();
-        assert!(document.gates().next().unwrap().rotation().is_none());
-
-        // A rotation on a CNOT is rejected.
-        let bad = serde_json::json!({
-            "version": 1, "rows": 2, "columns": 4,
-            "figure": serde_json::to_value(original.render_settings).unwrap(),
-            "gates": [{"operation": "cnot", "column": 0, "operands": [0, 1], "label": "", "render_latex": false,
-                       "rotation": {"axis": "x", "angle": "a"}}],
-        });
-        std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(Project::read(&path).err().unwrap().to_string().contains("Rotation on non-single-qubit"));
     }
 }

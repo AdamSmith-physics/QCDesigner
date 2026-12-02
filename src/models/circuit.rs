@@ -8,7 +8,7 @@ use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, GatePreset, Rotation, constants::{gate_button, gate_selector}};
+use crate::utils::{Coordinate, GateId, GateType, GatePreset, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -21,8 +21,8 @@ pub struct Circuit {
     operand_notice: Option<SharedString>,
     selection_epoch: u64,
     history: History,
-    /// Gate whose label or angle edit is still open; further label and angle
-    /// edits on it join the same undo step until `commit_edit` or another action closes it.
+    /// Gate whose label edit is still open; further label edits on it join
+    /// the same undo step until `commit_edit` or another action closes it.
     open_property_edit: Option<GateId>,
 }
 
@@ -90,7 +90,7 @@ impl Circuit {
         self.history.can_redo()
     }
 
-    /// Close the open property edit (label or rotation angle) so the next one
+    /// Close the open property edit  so the next one
     /// becomes its own undo step.
     pub fn commit_edit(&mut self) {
         self.open_property_edit = None;
@@ -169,17 +169,12 @@ impl Circuit {
     }
 
     fn place_pending_preset(&mut self, preset: &GatePreset) -> Option<GateId> {
-        self.place_pending(
-            preset.operation.clone(),
-            &preset.initial_label(),
-            preset.render_latex,
-            preset.rotation.map(Rotation::new),
-        )
+        self.place_pending(preset.operation.clone(), preset.label, preset.render_latex)
     }
 
     #[cfg(test)]
     fn place_pending_gate(&mut self, operation: GateType, label: &str) -> Option<GateId> {
-        self.place_pending(operation, label, false, None)
+        self.place_pending(operation, label, false)
     }
 
     fn place_pending(
@@ -187,12 +182,10 @@ impl Circuit {
         operation: GateType,
         label: &str,
         render_latex: bool,
-        rotation: Option<Rotation>,
     ) -> Option<GateId> {
         let before = self.document.clone();
         let id = self.editor.place_at_pending(&mut self.document, operation, label)?;
         self.document.set_gate_latex(id, render_latex);
-        self.document.set_gate_rotation(id, rotation);
         self.record(before);
         self.selection_epoch += 1;
         self.resize_notice = None;
@@ -342,42 +335,6 @@ impl Circuit {
             self.open_property_edit = Some(id);
         }
         self.document.gate_mut(id)?.label = text.to_string();
-        Some(id)
-    }
-
-    /// Set the angle of the selected rotation gate. The drawn label follows
-    /// while it still equals the label generated from the previous axis and
-    /// angle; a hand-edited label is left alone. Empty angles, non-rotation
-    /// gates and unchanged angles record nothing. Edits to the same gate join
-    /// one undo step until `commit_edit`.
-    pub fn set_selected_angle(&mut self, angle: &str, cx: &mut App) {
-        if let Some(id) = self.apply_angle(angle) {
-            let text = SharedString::from(self.document.gate(id).unwrap().label.clone());
-            self.labels[&id].update(cx, |label, cx| label.set_latex(text, cx));
-        }
-    }
-
-    /// Store the angle of the selected rotation gate, returning its ID if it changed.
-    fn apply_angle(&mut self, angle: &str) -> Option<GateId> {
-        let id = self.editor.selected()?;
-        let angle = angle.trim();
-        let gate = self.document.gate(id)?;
-        let rotation = gate.rotation()?;
-        if angle.is_empty() || rotation.angle == angle {
-            return None;
-        }
-        let follows = gate.label == rotation.label();
-        if self.open_property_edit != Some(id) {
-            let before = self.document.clone();
-            self.record(before);
-            self.open_property_edit = Some(id);
-        }
-        let gate = self.document.gate_mut(id)?;
-        let rotation = gate.rotation.as_mut()?;
-        rotation.angle = angle.to_string();
-        if follows {
-            gate.label = rotation.label();
-        }
         Some(id)
     }
 
@@ -640,117 +597,33 @@ mod tests {
         use crate::utils::gate_preset::{FIXED_PRESETS, ROTATION_PRESETS};
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
+        let mut labels = Vec::new();
         for (index, preset) in FIXED_PRESETS.iter().chain(&ROTATION_PRESETS).enumerate() {
             let id = place_preset(&mut circuit, index / 10, index % 10, preset);
             assert!(circuit.is_selected(id));
             let gate = circuit.document.gate(id).unwrap();
             assert_eq!(gate.operation(), &GateType::SingleQubit);
-            assert_eq!(gate.render_latex, preset.rotation.is_some());
-            match preset.rotation {
-                Some(axis) => {
-                    let rotation = gate.rotation().unwrap();
-                    assert_eq!(rotation.axis, axis);
-                    assert_eq!(rotation.angle, "θ");
-                    assert_eq!(gate.label, format!("R_{}(θ)", axis.letter()));
-                }
-                None => {
-                    assert!(gate.rotation().is_none());
-                    assert_eq!(gate.label, preset.label);
-                }
-            }
+            assert_eq!(gate.render_latex, preset.subscript.is_some());
+            assert_eq!(gate.label, preset.label);
+            labels.push(gate.label.clone());
         }
-        let labels: Vec<_> = circuit.document.gates().take(9).map(|g| g.label.as_str()).collect();
-        assert_eq!(labels, ["I", "X", "Y", "Z", "H", "S", "S†", "T", "T†"]);
+        assert_eq!(
+            labels,
+            ["I", "X", "Y", "Z", "H", "S", "S†", "T", "T†", "U", r"R_x(\theta)", r"R_y(\theta)", r"R_z(\theta)"]
+        );
     }
 
     #[test]
-    fn fixed_label_edit_keeps_gate_type() {
+    fn preset_label_edit_keeps_gate_type() {
+        use crate::utils::gate_preset::{FIXED_PRESETS, ROTATION_PRESETS};
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
-        let id = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::FIXED_PRESETS[1]);
-        circuit.apply_label("custom");
-        let gate = circuit.document.gate(id).unwrap();
-        assert_eq!(gate.label, "custom");
-        assert_eq!(gate.operation(), &GateType::SingleQubit);
-    }
-
-    #[test]
-    fn angle_edit_regenerates_label_until_label_is_edited_by_hand() {
-        let _guard = lock_ids();
-        let mut circuit = Circuit::default();
-        let id = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::ROTATION_PRESETS[0]);
-        let gate = |c: &Circuit| c.document.gate(id).unwrap().clone();
-
-        assert_eq!(circuit.apply_angle("π/2"), Some(id));
-        assert_eq!(gate(&circuit).rotation().unwrap().angle, "π/2");
-        assert_eq!(gate(&circuit).label, "R_x(π/2)");
-        circuit.commit_edit();
-        assert_eq!(circuit.apply_angle(r"\pi/4"), Some(id));
-        assert_eq!(gate(&circuit).label, r"R_x(\pi/4)");
-        circuit.commit_edit();
-
-        circuit.apply_label("my rotation");
-        circuit.commit_edit();
-        assert_eq!(circuit.apply_angle("θ"), Some(id));
-        assert_eq!(gate(&circuit).rotation().unwrap().angle, "θ");
-        assert_eq!(gate(&circuit).label, "my rotation");
-    }
-
-    #[test]
-    fn rejected_angle_edits_record_nothing() {
-        let _guard = lock_ids();
-        let mut circuit = Circuit::default();
-        let fixed = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::FIXED_PRESETS[0]);
-        let steps = circuit.history.undo_len();
-        assert_eq!(circuit.apply_angle("π"), None);
-        assert_eq!(circuit.document.gate(fixed).unwrap().label, "I");
-
-        place_preset(&mut circuit, 1, 0, &crate::utils::gate_preset::ROTATION_PRESETS[1]);
-        let steps_after = circuit.history.undo_len();
-        assert_eq!(steps_after, steps + 1);
-        assert_eq!(circuit.apply_angle("  "), None);
-        assert_eq!(circuit.apply_angle("θ"), None);
-        assert_eq!(circuit.history.undo_len(), steps_after);
-        circuit.clear_selection();
-        assert_eq!(circuit.apply_angle("π"), None);
-    }
-
-    #[test]
-    fn angle_edit_undoes_and_redoes_in_one_step() {
-        let _guard = lock_ids();
-        let mut circuit = Circuit::default();
-        let id = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::ROTATION_PRESETS[2]);
-        assert_round_trip(&mut circuit, |c| {
-            c.apply_angle("π");
-            c.apply_angle("π/");
-            c.apply_angle("π/3");
-        });
-        circuit.restore(false);
-        let gate = circuit.document.gate(id).unwrap();
-        assert_eq!(gate.rotation().unwrap().angle, "π/3");
-        assert_eq!(gate.label, "R_z(π/3)");
-        assert!(circuit.is_selected(id));
-        circuit.restore(true);
-        assert_eq!(circuit.document.gate(id).unwrap().rotation().unwrap().angle, "θ");
-        // Undoing the angle edit leaves the placement; one more removes the gate.
-        assert!(circuit.restore(true));
-        assert!(circuit.document.gate(id).is_none());
-    }
-
-    #[test]
-    fn uncommitted_label_edit_and_angle_edit_share_one_undo_step() {
-        let _guard = lock_ids();
-        let mut circuit = Circuit::default();
-        let id = place_preset(&mut circuit, 0, 0, &crate::utils::gate_preset::ROTATION_PRESETS[0]);
-        let steps = circuit.history.undo_len();
-        circuit.apply_label("mine");
-        // No commit_edit in between: the angle edit joins the label's step.
-        circuit.apply_angle("π");
-        assert_eq!(circuit.history.undo_len(), steps + 1);
-        let gate = circuit.document.gate(id).unwrap();
-        assert_eq!((gate.label.as_str(), gate.rotation().unwrap().angle.as_str()), ("mine", "π"));
-        assert!(circuit.restore(true));
-        let gate = circuit.document.gate(id).unwrap();
-        assert_eq!((gate.label.as_str(), gate.rotation().unwrap().angle.as_str()), ("R_x(θ)", "θ"));
+        for (column, preset) in [&FIXED_PRESETS[1], &ROTATION_PRESETS[0]].into_iter().enumerate() {
+            let id = place_preset(&mut circuit, 0, column, preset);
+            circuit.apply_label(r"R_x(\pi/2)");
+            let gate = circuit.document.gate(id).unwrap();
+            assert_eq!(gate.label, r"R_x(\pi/2)");
+            assert_eq!(gate.operation(), &GateType::SingleQubit);
+        }
     }
 }

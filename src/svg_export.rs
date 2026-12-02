@@ -334,7 +334,6 @@ mod tests {
     use super::*;
     use crate::{models::test_support::lock_ids, utils::latex_renderer::latex_to_svg};
     use roxmltree::Document;
-    use crate::utils::{Rotation, RotationAxis};
 
     #[test]
     fn reopening_a_bell_project_preserves_the_svg() {
@@ -367,17 +366,11 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::default();
         let mut labels = HashMap::new();
-        let rotations = [r"R_x(θ)", r"R_y(π/2)", r"R_z(\pi/4)"];
+        let rotations = [r"R_x(\theta)", r"R_y(\pi/2)", r"R_z(\pi/4)"];
         for (column, label) in ["I", "S†", "T†"].into_iter().chain(rotations).enumerate() {
             let id = document.place(GateType::SingleQubit, column, vec![0], label).unwrap();
             if rotations.contains(&label) {
                 document.set_gate_latex(id, true);
-                let axis = label.chars().nth(2).unwrap();
-                let axis = [RotationAxis::X, RotationAxis::Y, RotationAxis::Z]
-                    .into_iter()
-                    .find(|a| a.letter() == axis)
-                    .unwrap();
-                document.set_gate_rotation(id, Some(Rotation { axis, angle: "a".into() }));
             }
             labels.insert(id, if rotations.contains(&label) {
                 let math = latex_to_svg(label, LABEL_FONT_SIZE).unwrap();
@@ -406,7 +399,7 @@ mod tests {
         assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "{xs:?}");
         let first = document.gates().next().unwrap().column();
         assert_eq!(first, 0);
-        assert!(document.gates().all(|g| g.rotation().is_some() == g.render_latex));
+        assert!(document.gates().filter(|g| g.render_latex).count() == 3);
     }
 
     #[test]

@@ -1,24 +1,24 @@
-use super::{GateType, RotationAxis};
+use super::GateType;
 
 /// A palette entry: what to place and how to present it.
 #[derive(Debug, PartialEq)]
 pub struct GatePreset {
     pub id: &'static str,
     pub operation: GateType,
-    /// Palette face and, for fixed gates, the placed label. Rotations are
-    /// placed with a label generated from their axis and angle.
+    /// Label the placed gate carries; the user edits it afterwards.
     pub label: &'static str,
     pub render_latex: bool,
-    pub rotation: Option<RotationAxis>,
+    /// Palette-only: axis letter drawn as a subscript after `R`.
+    pub subscript: Option<char>,
     pub tooltip: &'static str,
 }
 
 const fn fixed(id: &'static str, label: &'static str, tooltip: &'static str) -> GatePreset {
-    GatePreset { id, operation: GateType::SingleQubit, label, render_latex: false, rotation: None, tooltip }
+    GatePreset { id, operation: GateType::SingleQubit, label, render_latex: false, subscript: None, tooltip }
 }
 
-const fn rotation(id: &'static str, label: &'static str, axis: RotationAxis, tooltip: &'static str) -> GatePreset {
-    GatePreset { id, operation: GateType::SingleQubit, label, render_latex: true, rotation: Some(axis), tooltip }
+const fn rotation(id: &'static str, label: &'static str, axis: char, tooltip: &'static str) -> GatePreset {
+    GatePreset { id, operation: GateType::SingleQubit, label, render_latex: true, subscript: Some(axis), tooltip }
 }
 
 pub const FIXED_PRESETS: [GatePreset; 10] = [
@@ -35,9 +35,9 @@ pub const FIXED_PRESETS: [GatePreset; 10] = [
 ];
 
 pub const ROTATION_PRESETS: [GatePreset; 3] = [
-    rotation("palette-rx", "Rx", RotationAxis::X, "Rotation about X"),
-    rotation("palette-ry", "Ry", RotationAxis::Y, "Rotation about Y"),
-    rotation("palette-rz", "Rz", RotationAxis::Z, "Rotation about Z"),
+    rotation("palette-rx", r"R_x(\theta)", 'x', "Rotation about X"),
+    rotation("palette-ry", r"R_y(\theta)", 'y', "Rotation about Y"),
+    rotation("palette-rz", r"R_z(\theta)", 'z', "Rotation about Z"),
 ];
 
 pub const CNOT_PRESET: GatePreset = GatePreset {
@@ -45,16 +45,6 @@ pub const CNOT_PRESET: GatePreset = GatePreset {
     operation: GateType::CNOT,
     label: "",
     render_latex: false,
-    rotation: None,
+    subscript: None,
     tooltip: "CNOT",
 };
-
-impl GatePreset {
-    /// The label a newly placed gate carries.
-    pub fn initial_label(&self) -> String {
-        match self.rotation {
-            Some(axis) => super::Rotation::new(axis).label(),
-            None => self.label.to_string(),
-        }
-    }
-}
