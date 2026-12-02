@@ -60,32 +60,46 @@ impl Drop for RenderSettingsEdit<'_> {
 /// Cached constraints for one inspector render. The document validates edits
 /// again when they are applied.
 pub struct CnotRoleChoices {
-    roles: Vec<CnotRole>,
+    roles: Vec<Option<CnotRole>>,
     control_count: usize,
     target_count: usize,
     available: RangeInclusive<usize>,
 }
 
 impl CnotRoleChoices {
-    pub fn roles(&self) -> &[CnotRole] {
+    pub fn roles(&self) -> &[Option<CnotRole>] {
         &self.roles
     }
 
-    pub fn disabled_reason(&self, wire: usize, role: CnotRole) -> Option<SharedString> {
-        self.check(wire, role).err().map(Circuit::operand_error_text)
+    pub fn disabled_reason(&self, wire: usize, role: CnotRole, multiple: bool) -> Option<SharedString> {
+        self.check(wire, role, multiple).err().map(Circuit::operand_error_text)
     }
 
-    fn check(&self, wire: usize, role: CnotRole) -> Result<(), PlacementError> {
+    fn check(&self, wire: usize, role: CnotRole, multiple: bool) -> Result<(), PlacementError> {
         let current = *self.roles.get(wire).ok_or(PlacementError::OutsideGrid)?;
-        if current == role {
-            return Ok(());
+        let (count, other_count) = match role {
+            CnotRole::Control => (self.control_count, self.target_count),
+            CnotRole::Target => (self.target_count, self.control_count),
+        };
+
+        if !multiple && count != 1 {
+            return Err(PlacementError::WrongOperandCount);
         }
-        if (current == CnotRole::Control && self.control_count == 1)
-            || (current == CnotRole::Target && self.target_count == 1)
-        {
-            return Err(PlacementError::MissingCnotRole);
+        if current == Some(role) {
+            return if multiple && count == 1 {
+                Err(PlacementError::MissingCnotRole)
+            } else {
+                Ok(())
+            };
         }
-        if role != CnotRole::Unused && !self.available.contains(&wire) {
+        if current.is_some() {
+            return if !multiple && other_count == 1 {
+                Ok(()) // Swap the two sole operands.
+            } else {
+                Err(PlacementError::RepeatedOperand)
+            };
+        }
+        if !self.available.contains(&wire) {
             return Err(PlacementError::Occupied);
         }
         Ok(())
@@ -311,12 +325,12 @@ impl Circuit {
     pub fn cnot_role_choices(&self) -> Option<CnotRoleChoices> {
         let gate = self.selected_gate().filter(|gate| *gate.operation() == GateType::CNOT)?;
         let (controls, targets) = gate.cnot_wires();
-        let mut roles = vec![CnotRole::Unused; self.document.rows()];
+        let mut roles = vec![None; self.document.rows()];
         for &wire in controls {
-            roles[wire] = CnotRole::Control;
+            roles[wire] = Some(CnotRole::Control);
         }
         for &wire in targets {
-            roles[wire] = CnotRole::Target;
+            roles[wire] = Some(CnotRole::Target);
         }
 
         // The selected gate already occupies a valid span. Adding an operand
@@ -343,14 +357,17 @@ impl Circuit {
         })
     }
 
-    pub fn set_selected_cnot_role(&mut self, wire: usize, role: CnotRole) {
+    pub fn pick_selected_cnot_wire(&mut self, wire: usize, role: CnotRole, multiple: bool) {
         if wire >= self.document.rows() {
             self.operand_notice = Some(Self::operand_error_text(PlacementError::OutsideGrid));
             return;
         }
         if let Some(gate) = self.selected_gate().filter(|gate| *gate.operation() == GateType::CNOT) {
-            let (operands, control_count) = gate.cnot_wires_with_role(wire, role);
-            self.set_selected_operands(operands, control_count);
+            if let Some((operands, control_count)) = gate.cnot_wires_after_pick(wire, role, multiple) {
+                self.set_selected_operands(operands, control_count);
+            } else {
+                self.operand_notice = Some(Self::operand_error_text(PlacementError::WrongOperandCount));
+            }
         }
     }
 
@@ -452,31 +469,31 @@ mod tests {
     use crate::models::test_support::lock_ids;
 
     #[test]
-    fn cnot_role_choices_are_atomic_and_undoable() {
+    fn cnot_role_picks_are_atomic_and_undoable_in_both_modes() {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
         let id = circuit.document.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
         let blocker = circuit.document.place(GateType::SingleQubit, 1, vec![2], "U").unwrap();
         circuit.select_gate(id);
 
-        circuit.swap_selected_operands();
-        assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[1][..], &[0][..]));
-        circuit.swap_selected_operands();
-
         let choices = circuit.cnot_role_choices().unwrap();
-        assert!(choices.disabled_reason(0, CnotRole::Unused).is_some());
-        assert!(choices.disabled_reason(2, CnotRole::Target).is_some());
-        circuit.set_selected_cnot_role(2, CnotRole::Control);
+        assert!(choices.disabled_reason(0, CnotRole::Control, true).is_some());
+        assert!(choices.disabled_reason(2, CnotRole::Target, false).is_some());
+        circuit.pick_selected_cnot_wire(2, CnotRole::Control, true);
         assert!(circuit.operand_notice().is_some());
         assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0][..], &[1][..]));
 
         circuit.document.remove(blocker);
-        assert_round_trip(&mut circuit, |c| c.set_selected_cnot_role(2, CnotRole::Control));
-        circuit.set_selected_cnot_role(2, CnotRole::Control);
+        assert_round_trip(&mut circuit, |c| c.pick_selected_cnot_wire(2, CnotRole::Target, false));
+        assert_round_trip(&mut circuit, |c| c.pick_selected_cnot_wire(1, CnotRole::Control, false));
+        assert_round_trip(&mut circuit, |c| c.pick_selected_cnot_wire(2, CnotRole::Control, true));
+        circuit.pick_selected_cnot_wire(2, CnotRole::Control, true);
         assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0, 2][..], &[1][..]));
-        assert_round_trip(&mut circuit, |c| c.set_selected_cnot_role(2, CnotRole::Target));
-        circuit.set_selected_cnot_role(2, CnotRole::Target);
-        assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0][..], &[1, 2][..]));
+        let before_rejected_edit = circuit.document.clone();
+        circuit.pick_selected_cnot_wire(1, CnotRole::Control, true);
+        assert!(circuit.operand_notice().is_some());
+        assert_eq!(circuit.document, before_rejected_edit);
+        assert_round_trip(&mut circuit, |c| c.pick_selected_cnot_wire(0, CnotRole::Control, true));
         assert_eq!(circuit.selected_gate().unwrap().id(), id);
     }
 
@@ -495,15 +512,17 @@ mod tests {
             let gate = circuit.selected_gate().unwrap();
             let choices = circuit.cnot_role_choices().unwrap();
 
-            for (wire, &current) in choices.roles().iter().enumerate() {
-                assert_eq!(current, gate.cnot_role(wire));
-                for role in [CnotRole::Unused, CnotRole::Control, CnotRole::Target] {
-                    let (operands, count) = gate.cnot_wires_with_role(wire, role);
-                    assert_eq!(
-                        choices.check(wire, role),
-                        circuit.document.check_operands(id, &operands, count),
-                        "wire {wire}, role {role:?}",
-                    );
+            for wire in 0..choices.roles().len() {
+                for role in [CnotRole::Control, CnotRole::Target] {
+                    for multiple in [false, true] {
+                        let result = gate.cnot_wires_after_pick(wire, role, multiple)
+                            .ok_or(PlacementError::WrongOperandCount)
+                            .and_then(|(operands, count)| {
+                                circuit.document.check_operands(id, &operands, count)
+                            });
+                        assert_eq!(choices.check(wire, role, multiple), result,
+                                   "wire {wire}, role {role:?}, multiple {multiple}");
+                    }
                 }
             }
             circuit.document.remove(id);

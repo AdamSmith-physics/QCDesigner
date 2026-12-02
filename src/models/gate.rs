@@ -3,7 +3,6 @@ use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CnotRole {
-    Unused,
     Control,
     Target,
 }
@@ -44,32 +43,35 @@ impl Gate {
         self.operands.split_at(self.control_count)
     }
 
-    pub fn cnot_role(&self, wire: usize) -> CnotRole {
+    pub(super) fn cnot_wires_after_pick(
+        &self,
+        wire: usize,
+        role: CnotRole,
+        multiple: bool,
+    ) -> Option<(Vec<usize>, usize)> {
         let (controls, targets) = self.cnot_wires();
-        if controls.contains(&wire) {
-            CnotRole::Control
-        } else if targets.contains(&wire) {
-            CnotRole::Target
+        let (mut controls, mut targets) = (controls.to_vec(), targets.to_vec());
+        let (picked, other) = match role {
+            CnotRole::Control => (&mut controls, &mut targets),
+            CnotRole::Target => (&mut targets, &mut controls),
+        };
+        if multiple {
+            if let Some(position) = picked.iter().position(|&qubit| qubit == wire) {
+                picked.remove(position);
+            } else {
+                picked.push(wire);
+            }
+        } else if picked.len() != 1 {
+            return None;
+        } else if other.as_slice() == [wire] {
+            std::mem::swap(&mut picked[0], &mut other[0]);
         } else {
-            CnotRole::Unused
+            picked[0] = wire;
         }
-    }
 
-    pub(super) fn cnot_wires_with_role(&self, wire: usize, role: CnotRole) -> (Vec<usize>, usize) {
-        if self.cnot_role(wire) == role {
-            return (self.operands.clone(), self.control_count);
-        }
-        let (controls, targets) = self.cnot_wires();
-        let mut operands: Vec<_> = controls.iter().copied().filter(|&w| w != wire).collect();
-        if role == CnotRole::Control {
-            operands.push(wire);
-        }
-        let control_count = operands.len();
-        operands.extend(targets.iter().copied().filter(|&w| w != wire));
-        if role == CnotRole::Target {
-            operands.push(wire);
-        }
-        (operands, control_count)
+        let control_count = controls.len();
+        controls.extend(targets);
+        Some((controls, control_count))
     }
 
     pub fn span(&self) -> RangeInclusive<usize> {

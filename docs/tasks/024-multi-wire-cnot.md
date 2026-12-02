@@ -10,7 +10,8 @@ Extend CNOT roles, inspector, canvas, SVG, undo/redo and project persistence. Ke
 
 ## Acceptance criteria
 
-- New CNOTs start with the clicked wire as control and the nearest legal target, preferring the wire below. The inspector lets users assign each wire as control, target or unused. Keep the existing convenient swap for the two-wire case.
+- New CNOTs start with the clicked wire as control and the nearest legal target, preferring the wire below. The inspector groups numbered wire buttons under Control and Target. Each group has its own Allow multiple switch. In single mode a click moves the operand, and choosing the other sole operand swaps their wires. In multiple mode a click adds or removes a wire.
+- Switches are inspector-only. Loading or restoring several wires in a role enables its switch, and users must deselect extras before turning it off.
 - Require at least one distinct wire in each role. Reserve the full span in the column. Reject an illegal role change atomically and explain why. Each successful role edit is one undo step and keeps gate identity.
 - Canvas and SVG show every control dot and target symbol on one connector and preserve the full span as one hit region. Include all stroked rings in SVG bounds.
 - Preserve existing version 1 .qcd files and the ordered meaning of their two operands. Persist generalized roles explicitly in a versioned schema so older builds fail clearly on any new schema they cannot read. Support save/open/undo/redo of generalized gates.
@@ -30,6 +31,6 @@ Version 2 stores CNOT's ordered `operands` with a required `control_count` defin
 
 ## Manual verification
 
-With at least four wires, place CNOT and add a second control on an unused wire. Assign another unused wire as a target. Check that undo and redo update both the diagram and inspector. Try blocking an attempted span with another gate. Save, reopen, and export SVG to verify the roles and symbol positions.
+With at least four wires, place CNOT. Move its sole control, then choose the target wire to swap the two operands. Enable Allow multiple for Control and add a second control. Enable it for Target and add a second target. Check that a switch stays on until its extra wires are deselected. Narrow the inspector and scroll a numbered picker horizontally. Check that undo and redo update both the diagram and inspector. Try blocking an attempted span with another gate. Save, reopen, and export SVG to verify the roles and symbol positions.
 
 The headless tests exercise the editor action, document, layout, project file, and SVG paths. A deterministic test compares the inspector's precomputed role choices with the document validator. A live inspector click and scroll check remains manual.
