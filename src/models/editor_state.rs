@@ -55,6 +55,7 @@ impl EditorState {
         let cell = self.pending?;
         let operands = match operation {
             GateType::CNOT => vec![cell.row, document.cnot_target(cell)?],
+            GateType::Swap => vec![cell.row, document.swap_partner(cell)?],
             _ => vec![cell.row],
         };
         let id = document.place(operation, cell.column, operands, label).ok()?;
@@ -215,6 +216,24 @@ mod tests {
         assert_eq!(doc.rows(), 3);
         assert!(doc.gate(id).is_some());
         assert_eq!(state.pending(), Some(cell(1, 1)));
+    }
+
+    #[test]
+    fn placing_swap_uses_pending_wire_first_and_nearest_free_partner() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let mut state = EditorState::default();
+        state.click_empty_cell(cell(2, 1));
+        let id = state.place_at_pending(&mut doc, GateType::Swap, "").unwrap();
+        assert_eq!((state.selected(), state.pending()), (Some(id), None));
+        assert_eq!(doc.gate(id).unwrap().operands(), [2, 1]);
+        state.click_empty_cell(cell(0, 1));
+        // Blocked: the only neighbour, wire 1, is taken.
+        assert!(state.place_at_pending(&mut doc, GateType::Swap, "").is_none());
+        assert_eq!(state.pending(), Some(cell(0, 1)));
+        state.click_empty_cell(cell(0, 0));
+        let below = state.place_at_pending(&mut doc, GateType::Swap, "").unwrap();
+        assert_eq!(doc.gate(below).unwrap().operands(), [0, 1]);
     }
 
     #[test]

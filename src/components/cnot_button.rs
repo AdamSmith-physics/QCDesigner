@@ -26,6 +26,22 @@ pub fn cnot_button(
     let (controls, targets) = gate.cnot_wires();
     let geometry = cnot_symbol(&render_settings, controls, targets);
     let size = geometry.bounds;
+    symbol_button(gate, size, render_settings, is_selected, on_click, move |window, origin| {
+        paint_cnot(window, origin, &geometry, constants::BUTTON_FG)
+    })
+}
+
+/// The grid element shared by multi-row symbols (CNOT, SWAP): sizing, hover
+/// and selected styling, and the click target. `paint` draws the symbol at the
+/// element's origin.
+pub(super) fn symbol_button(
+    gate: &Gate,
+    size: crate::layout::Rect,
+    render_settings: RenderSettings,
+    is_selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    paint: impl Fn(&mut Window, Point<Pixels>) + 'static,
+) -> AnyElement {
 
     // Absolute insets are measured from inside the border, so a selected
     // CNOT's canvas reaches out over its border to keep the symbol in place.
@@ -33,7 +49,7 @@ pub fn cnot_button(
     let symbol = canvas(
         |_bounds, _window, _cx| {},
         move |bounds, _state, window, _cx| {
-            paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
+            paint(window, bounds.origin)
         },
     )
     .absolute().top(inset).left(inset).right(inset).bottom(inset);

@@ -309,6 +309,16 @@ impl Circuit {
             .then_some(gate_selector::CNOT_UNAVAILABLE)
     }
 
+    /// Why a SWAP can't be placed at the pending cell, or `None` when it can
+    /// (or when there is no pending cell).
+    pub fn swap_unavailable_reason(&self) -> Option<&'static str> {
+        let cell = self.editor.pending()?;
+        self.document
+            .swap_partner(cell)
+            .is_none()
+            .then_some(gate_selector::SWAP_UNAVAILABLE)
+    }
+
     pub fn operand_notice(&self) -> Option<&SharedString> {
         self.operand_notice.as_ref()
     }
@@ -388,6 +398,34 @@ impl Circuit {
                 self.operand_notice = Some(Self::operand_error_text(PlacementError::WrongOperandCount));
             }
         }
+    }
+
+    fn selected_swap(&self) -> Option<&Gate> {
+        self.selected_gate().filter(|gate| *gate.operation() == GateType::Swap)
+    }
+
+    /// Why choosing `wire` for end `end` of the selected SWAP would be rejected.
+    pub fn swap_pick_disabled_reason(&self, end: usize, wire: usize) -> Option<SharedString> {
+        let gate = self.selected_swap()?;
+        let operands = gate.swap_wires_after_pick(end, wire);
+        self.document
+            .check_operands(gate.id(), &operands, 0)
+            .err()
+            .map(Self::operand_error_text)
+    }
+
+    /// Give end `end` (0 or 1) of the selected SWAP `wire`, exchanging the ends
+    /// when `wire` is the other end's. One successful edit is one undo step.
+    pub fn pick_selected_swap_wire(&mut self, end: usize, wire: usize) {
+        if end > 1 || self.selected_swap().is_none() {
+            return;
+        }
+        if wire >= self.document.rows() {
+            self.operand_notice = Some(Self::operand_error_text(PlacementError::OutsideGrid));
+            return;
+        }
+        let operands = self.selected_swap().unwrap().swap_wires_after_pick(end, wire);
+        self.set_selected_operands(operands, 0);
     }
 
     pub fn swap_selected_operands(&mut self) {
@@ -727,6 +765,57 @@ mod tests {
         assert!(circuit.can_undo() && circuit.can_redo());
         circuit.history.clear();
         assert!(!circuit.can_undo() && !circuit.can_redo());
+    }
+
+    #[test]
+    fn swap_palette_reason_follows_the_pending_cell() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        assert_eq!(circuit.swap_unavailable_reason(), None);
+        circuit.click_empty_cell(Coordinate { row: 1, column: 0 });
+        assert_eq!(circuit.swap_unavailable_reason(), None);
+        circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        circuit.document.place(GateType::SingleQubit, 0, vec![2], "H").unwrap();
+        assert_eq!(circuit.swap_unavailable_reason(), Some(gate_selector::SWAP_UNAVAILABLE));
+    }
+
+    #[test]
+    fn swap_placement_and_wire_edits_are_atomic_and_undoable() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(5, 2).unwrap();
+        circuit.document.place(GateType::SingleQubit, 0, vec![4], "H").unwrap();
+        circuit.click_empty_cell(Coordinate { row: 1, column: 0 });
+        let mut id = None;
+        assert_round_trip(&mut circuit, |c| id = c.place_pending_gate(GateType::Swap, ""));
+        let id = id.unwrap();
+        assert!(circuit.restore(false));
+        circuit.select_gate(id);
+        assert_eq!(circuit.selected_gate().unwrap().swap_wires(), [1, 2]);
+
+        // Move one end.
+        assert_round_trip(&mut circuit, |c| c.pick_selected_swap_wire(1, 3));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().swap_wires(), [1, 3]);
+        // The other end's wire exchanges them.
+        assert_round_trip(&mut circuit, |c| c.pick_selected_swap_wire(0, 3));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().swap_wires(), [3, 1]);
+        assert_eq!(circuit.selected_gate().unwrap().id(), id);
+
+        // A span that would hit the H on wire 4 is rejected and changes nothing.
+        let before = circuit.document.clone();
+        assert!(circuit.swap_pick_disabled_reason(0, 4).is_some());
+        assert!(circuit.swap_pick_disabled_reason(0, 0).is_none());
+        circuit.pick_selected_swap_wire(0, 4);
+        assert!(circuit.operand_notice().is_some());
+        assert_eq!(circuit.document, before);
+        // Picking a wire the end already holds is a no-op without an undo step.
+        circuit.pick_selected_swap_wire(0, 3);
+        assert_eq!(circuit.document, before);
+        assert!(circuit.operand_notice().is_none());
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.selected_gate().map(|g| g.swap_wires()), Some([1, 3]));
     }
 
     #[test]

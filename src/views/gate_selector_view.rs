@@ -4,11 +4,11 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     h_flex, v_flex,
 };
-use crate::components::paint_cnot;
-use crate::layout::{Circle, CnotGeometry, Point as LayoutPoint, Rect, Segment};
+use crate::components::{paint_cnot, paint_swap};
+use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, SwapGeometry};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, FIXED_PRESETS, ROTATION_PRESETS};
+use crate::utils::gate_preset::{CNOT_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -140,6 +140,37 @@ impl GateSelectorView {
         .size(px(size))
         .into_any_element()
     }
+
+    /// Small SWAP glyph for the palette box: two crosses joined by a line.
+    fn swap_glyph(color: Hsla) -> AnyElement {
+        let size = gate_selector::BOX_SIZE;
+        let x = size / 2.0;
+        let cross = |y| Cross {
+            center: LayoutPoint { x, y },
+            half_extent: gate_selector::SWAP_GLYPH_HALF_EXTENT,
+        };
+        let geometry = SwapGeometry {
+            bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
+            crosses: [cross(gate_selector::SWAP_GLYPH_TOP_Y), cross(gate_selector::SWAP_GLYPH_BOTTOM_Y)],
+            connector: Segment {
+                x,
+                y_start: gate_selector::SWAP_GLYPH_TOP_Y,
+                y_end: gate_selector::SWAP_GLYPH_BOTTOM_Y,
+            },
+            stroke: gate_selector::BOX_BORDER_WIDTH,
+        };
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                paint_swap(window, bounds.origin, &geometry, color)
+            },
+        )
+        .absolute()
+        .top(px(-gate_selector::BOX_BORDER_WIDTH))
+        .left(px(-gate_selector::BOX_BORDER_WIDTH))
+        .size(px(size))
+        .into_any_element()
+    }
 }
 
 impl Render for GateSelectorView {
@@ -147,6 +178,7 @@ impl Render for GateSelectorView {
         let circuit = self.circuit.read(cx);
         let has_pending = circuit.pending_cell().is_some();
         let cnot_reason = circuit.cnot_unavailable_reason();
+        let swap_reason = circuit.swap_unavailable_reason();
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -182,6 +214,13 @@ impl Render for GateSelectorView {
                                 Self::cnot_glyph,
                                 cnot_reason,
                                 has_pending && cnot_reason.is_none(),
+                                cx,
+                            ))
+                            .child(self.palette_entry(
+                                &SWAP_PRESET,
+                                Self::swap_glyph,
+                                swap_reason,
+                                has_pending && swap_reason.is_none(),
                                 cx,
                             )),
                     )

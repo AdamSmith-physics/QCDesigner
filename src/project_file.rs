@@ -14,7 +14,8 @@ use crate::{
 };
 
 const LEGACY_VERSION: u32 = 1;
-const VERSION: u32 = 2;
+const SWAP_VERSION: u32 = 3;
+const VERSION: u32 = SWAP_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -107,17 +108,27 @@ impl Project {
 
         for (index, gate) in self.gates.into_iter().enumerate() {
             ensure!(
-                matches!(gate.operation, GateType::SingleQubit | GateType::CNOT),
+                matches!(gate.operation, GateType::SingleQubit | GateType::CNOT | GateType::Swap),
                 "Unsupported gate type for gate {}: {}",
                 index + 1,
                 gate.operation.display_name()
             );
+            ensure!(
+                gate.operation != GateType::Swap || self.version >= SWAP_VERSION,
+                "SWAP for gate {} needs project version {SWAP_VERSION}",
+                index + 1
+            );
+            let is_swap = gate.operation == GateType::Swap;
             let placement = match (self.version, &gate.operation, gate.control_count) {
-                (VERSION, GateType::CNOT, Some(count)) => {
+                (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
                 }
-                (VERSION, GateType::CNOT, None) => {
+                (version, GateType::CNOT, None) if version > LEGACY_VERSION => {
                     anyhow::bail!("Missing control_count for gate {}", index + 1);
+                }
+                // A SWAP carries no label or LaTeX flag.
+                (_, GateType::Swap, None) => {
+                    document.place(GateType::Swap, gate.column, gate.operands, "")
                 }
                 (_, _, Some(_)) => {
                     anyhow::bail!("Unexpected control_count for gate {}", index + 1);
@@ -129,7 +140,7 @@ impl Project {
             let id = placement.map_err(|error| {
                 anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
             })?;
-            document.set_gate_latex(id, gate.render_latex);
+            document.set_gate_latex(id, gate.render_latex && !is_swap);
         }
         Ok(document)
     }
@@ -144,7 +155,7 @@ impl Project {
             .and_then(serde_json::Value::as_u64)
             .context("Missing or invalid project version")?;
         ensure!(
-            version == u64::from(VERSION) || version == u64::from(LEGACY_VERSION),
+            (u64::from(LEGACY_VERSION)..=u64::from(VERSION)).contains(&version),
             "Unsupported project version {version}"
         );
         serde_json::from_value::<Self>(value)
@@ -212,9 +223,50 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 2);
+        assert_eq!(stored["version"], 3);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+    }
+
+    #[test]
+    fn swap_round_trips_and_older_versions_reject_it() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("swap.qcd");
+        let mut original = CircuitDocument::default();
+        original.place(GateType::Swap, 1, vec![2, 0], "").unwrap();
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 3);
+        assert_eq!(stored["gates"][0]["operation"], "swap");
+        assert!(stored["gates"][0].get("control_count").is_none());
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), expected);
+        assert_eq!(reopened.gates().next().unwrap().operation(), &GateType::Swap);
+
+        for version in [1, 2] {
+            let mut old = stored.clone();
+            old["version"] = serde_json::json!(version);
+            std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            let error = Project::read(&path).err().unwrap().to_string();
+            assert!(error.contains("needs project version 3"), "{error}");
+        }
+    }
+
+    #[test]
+    fn version_two_projects_still_open() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v2.qcd");
+        let mut v2 = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        v2["version"] = serde_json::json!(2);
+        v2["gates"] = serde_json::json!([
+            {"operation": "cnot", "column": 0, "operands": [2, 0, 1], "control_count": 2, "label": "", "render_latex": false},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&v2).unwrap()).unwrap();
+        let document = Project::read(&path).unwrap();
+        assert_eq!(document.gates().next().unwrap().cnot_wires(), (&[2, 0][..], &[1][..]));
     }
 
     #[test]
@@ -246,7 +298,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(3),
+                serde_json::json!(4),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),
@@ -284,6 +336,20 @@ mod tests {
                     {"operation": "cnot", "column": 0, "operands": [2, 0], "control_count": 2, "label": "", "render_latex": false},
                 ]),
                 "MissingCnotRole",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "swap", "column": 0, "operands": [0, 0], "label": "", "render_latex": false},
+                ]),
+                "RepeatedOperand",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "swap", "column": 0, "operands": [0, 1, 2], "label": "", "render_latex": false},
+                ]),
+                "WrongOperandCount",
             ),
             (
                 "gates",

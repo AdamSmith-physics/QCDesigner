@@ -43,6 +43,24 @@ impl Gate {
         self.operands.split_at(self.control_count)
     }
 
+    /// The two wires of a SWAP, in storage order. Order carries no meaning.
+    pub fn swap_wires(&self) -> [usize; 2] {
+        debug_assert_eq!(self.operation, GateType::Swap);
+        [self.operands[0], self.operands[1]]
+    }
+
+    /// Operands after choosing `wire` for end `end` (0 or 1) of a SWAP. Choosing
+    /// the other end's wire exchanges the two.
+    pub(super) fn swap_wires_after_pick(&self, end: usize, wire: usize) -> Vec<usize> {
+        let mut wires = self.swap_wires();
+        if wires[1 - end] == wire {
+            wires.swap(0, 1);
+        } else {
+            wires[end] = wire;
+        }
+        wires.to_vec()
+    }
+
     pub(super) fn cnot_wires_after_pick(
         &self,
         wire: usize,

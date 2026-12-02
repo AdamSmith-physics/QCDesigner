@@ -132,6 +132,57 @@ pub fn cnot_symbol(settings: &RenderSettings, controls: &[usize], targets: &[usi
     }
 }
 
+/// One arm-pair of a SWAP cross: centre plus the half-width of its square footprint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cross {
+    pub center: Point,
+    pub half_extent: f32,
+}
+
+/// SWAP symbol geometry: a cross on each of two wires joined by a connector,
+/// all stroked with `stroke`. The cross footprint equals the CNOT target circle's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwapGeometry {
+    /// The SWAP's element: `gate_size` wide, spanning its rows.
+    pub bounds: Rect,
+    pub crosses: [Cross; 2],
+    pub connector: Segment,
+    pub stroke: f32,
+}
+
+impl SwapGeometry {
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        let mv = |c: Cross| Cross { center: Point { x: c.center.x + dx, y: c.center.y + dy }, ..c };
+        Self {
+            bounds: self.bounds.translate(dx, dy),
+            crosses: self.crosses.map(mv),
+            connector: Segment {
+                x: self.connector.x + dx,
+                y_start: self.connector.y_start + dy,
+                y_end: self.connector.y_end + dy,
+            },
+            stroke: self.stroke,
+        }
+    }
+}
+
+/// SWAP geometry relative to its own element, from the topmost of its two
+/// distinct wires to the bottommost.
+pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2]) -> SwapGeometry {
+    let top = wires[0].min(wires[1]);
+    let bottom = wires[0].max(wires[1]);
+    let gs = settings.gate_size;
+    let center_y = |wire: usize| (wire - top) as f32 * row_pitch(settings) + gs / 2.0;
+    let x = gs / 2.0;
+    let cross = |wire| Cross { center: Point { x, y: center_y(wire) }, half_extent: CNOT_TARGET_RADIUS_FRAC * gs };
+    SwapGeometry {
+        bounds: Rect { x: 0.0, y: 0.0, width: gs, height: span_height(settings, bottom - top + 1) },
+        crosses: [cross(top), cross(bottom)],
+        connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
+        stroke: settings.line_thickness,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColumnLayout {
     pub x: f32,
@@ -142,6 +193,7 @@ pub struct ColumnLayout {
 pub enum GateShape {
     Box(Rect),
     Cnot(CnotGeometry),
+    Swap(SwapGeometry),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,7 +225,7 @@ impl CircuitLayout {
 }
 
 fn is_box(gate: &Gate) -> bool {
-    *gate.operation() != GateType::CNOT
+    !matches!(gate.operation(), GateType::CNOT | GateType::Swap)
 }
 
 /// Compute the geometry of `document`. Gates missing from `label_sizes` are
@@ -218,6 +270,11 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             };
             hit_regions.push((rect, gate.id()));
             GateShape::Box(rect)
+        } else if *gate.operation() == GateType::Swap {
+            let geometry = swap_symbol(settings, gate.swap_wires())
+                .translate(column.x + (column.width - gs) / 2.0, top);
+            hit_regions.push((geometry.bounds, gate.id()));
+            GateShape::Swap(geometry)
         } else {
             let (controls, targets) = gate.cnot_wires();
             let geometry = cnot_symbol(settings, controls, targets)
@@ -266,8 +323,32 @@ mod tests {
     fn cnot(layout: &CircuitLayout, id: GateId) -> &CnotGeometry {
         match &layout.gates.iter().find(|g| g.id == id).unwrap().shape {
             GateShape::Cnot(geometry) => geometry,
-            GateShape::Box(_) => panic!("expected a CNOT"),
+            _ => panic!("expected a CNOT"),
         }
+    }
+
+    #[test]
+    fn swap_geometry_hit_region_and_reserved_span() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::Swap, 1, vec![2, 0], "").unwrap();
+        let layout = layout(&doc, &HashMap::new());
+        let GateShape::Swap(g) = &layout.gates.iter().find(|g| g.id == id).unwrap().shape else {
+            panic!("expected a SWAP");
+        };
+        // Reversed operands give the same symbol: crosses on wires 0 and 2.
+        assert_eq!(g.bounds, Rect { x: 56.0, y: 0.0, width: 40.0, height: 136.0 });
+        assert!(approx(g.crosses[0].center.y, layout.wire_ys[0]));
+        assert!(approx(g.crosses[1].center.y, layout.wire_ys[2]));
+        assert!(approx(g.crosses[0].center.x, 76.0) && approx(g.connector.x, 76.0));
+        assert!(approx(g.crosses[0].half_extent, CNOT_TARGET_RADIUS_FRAC * 40.0));
+        assert!(approx(g.connector.y_start, 20.0) && approx(g.connector.y_end, 116.0));
+        assert_eq!(layout.hit_regions, vec![(g.bounds, id)]);
+        // Middle of the span, away from either cross, still selects it.
+        assert_eq!(layout.gate_at_point(Point { x: 60.0, y: 68.0 }), Some(id));
+        assert_eq!(layout.gate_at_point(Point { x: 100.0, y: 68.0 }), None);
+        assert_eq!(layout.columns[1].width, 40.0);
+        assert!(!layout.empty_cells.iter().any(|(cell, _)| cell.column == 1));
     }
 
     #[test]

@@ -29,6 +29,11 @@ pub mod gate_selector {
     pub const CNOT_GLYPH_TARGET_Y: f32 = 26.0;
     pub const CNOT_GLYPH_TARGET_RADIUS: f32 = 6.5;
     pub const CNOT_UNAVAILABLE: &str = "CNOT needs a free wire directly above or below";
+    pub const SWAP_UNAVAILABLE: &str = "SWAP needs a free wire directly above or below";
+    /// Palette SWAP glyph, in the 40 px box's coordinates: crosses at these y values.
+    pub const SWAP_GLYPH_TOP_Y: f32 = 11.0;
+    pub const SWAP_GLYPH_BOTTOM_Y: f32 = 29.0;
+    pub const SWAP_GLYPH_HALF_EXTENT: f32 = 4.5;
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
     pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }
