@@ -143,12 +143,18 @@ impl GateSettingsView {
                  let locked = counts[index] > 1;
                  let buttons = available.roles().iter().copied().enumerate().map(|(wire, selected)| {
                      let reason = available.disabled_reason(wire, role, multiple);
+                     let required = available.is_required(wire, role, multiple);
                      Button::new((name, wire))
                          .label(wire.to_string())
                          .selected(selected == Some(role))
                          .disabled(reason.is_some())
                          .when_some(reason, |button, reason| button.tooltip(reason))
+                         .when(required, |button| button.tooltip(format!("At least one {} wire is required.", name.to_lowercase())))
                          .on_click(cx.listener(move |this, _, _, cx| {
+                             if required {
+                                 cx.stop_propagation();
+                                 return;
+                             }
                              this.circuit.update(cx, |circuit, cx| {
                                  if circuit.is_selected(gate_id) && this.cnot_multiple[index] == multiple {
                                      circuit.pick_selected_cnot_wire(wire, role, multiple);

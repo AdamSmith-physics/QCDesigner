@@ -59,6 +59,8 @@ impl Gate {
             if let Some(position) = picked.iter().position(|&qubit| qubit == wire) {
                 picked.remove(position);
             } else {
+                // A wire held by the other role converts to this one.
+                other.retain(|&qubit| qubit != wire);
                 picked.push(wire);
             }
         } else if picked.len() != 1 {

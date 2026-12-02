@@ -71,8 +71,25 @@ impl CnotRoleChoices {
         &self.roles
     }
 
+    /// Why the wire's button is unavailable. A required wire is excluded because
+    /// it is shown selected rather than disabled.
     pub fn disabled_reason(&self, wire: usize, role: CnotRole, multiple: bool) -> Option<SharedString> {
+        if self.is_required(wire, role, multiple) {
+            return None;
+        }
         self.check(wire, role, multiple).err().map(Circuit::operand_error_text)
+    }
+
+    /// A role's only wire in multiple mode stays selected but cannot be removed.
+    pub fn is_required(&self, wire: usize, role: CnotRole, multiple: bool) -> bool {
+        multiple && self.roles.get(wire) == Some(&Some(role)) && self.count(role) == 1
+    }
+
+    fn count(&self, role: CnotRole) -> usize {
+        match role {
+            CnotRole::Control => self.control_count,
+            CnotRole::Target => self.target_count,
+        }
     }
 
     fn check(&self, wire: usize, role: CnotRole, multiple: bool) -> Result<(), PlacementError> {
@@ -93,7 +110,9 @@ impl CnotRoleChoices {
             };
         }
         if current.is_some() {
-            return if !multiple && other_count == 1 {
+            return if multiple {
+                if other_count == 1 { Err(PlacementError::MissingCnotRole) } else { Ok(()) }
+            } else if other_count == 1 {
                 Ok(()) // Swap the two sole operands.
             } else {
                 Err(PlacementError::RepeatedOperand)
@@ -477,7 +496,10 @@ mod tests {
         circuit.select_gate(id);
 
         let choices = circuit.cnot_role_choices().unwrap();
-        assert!(choices.disabled_reason(0, CnotRole::Control, true).is_some());
+        assert!(choices.is_required(0, CnotRole::Control, true));
+        assert!(choices.disabled_reason(0, CnotRole::Control, true).is_none());
+        assert!(!choices.is_required(0, CnotRole::Control, false));
+        assert!(choices.disabled_reason(1, CnotRole::Control, true).is_some());
         assert!(choices.disabled_reason(2, CnotRole::Target, false).is_some());
         circuit.pick_selected_cnot_wire(2, CnotRole::Control, true);
         assert!(circuit.operand_notice().is_some());
@@ -498,6 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn multiple_mode_converts_wires_between_roles_unless_it_empties_one() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let id = circuit.document.place_cnot(0, vec![0, 1, 2], 1, "").unwrap();
+        circuit.select_gate(id);
+
+        let choices = circuit.cnot_role_choices().unwrap();
+        assert!(choices.disabled_reason(0, CnotRole::Target, true).is_some());
+        assert!(choices.disabled_reason(1, CnotRole::Control, true).is_none());
+        assert!(choices.is_required(0, CnotRole::Control, true));
+        assert!(!choices.is_required(1, CnotRole::Target, true));
+
+        let before = circuit.document.clone();
+        circuit.pick_selected_cnot_wire(0, CnotRole::Target, true);
+        assert!(circuit.operand_notice().is_some());
+        assert_eq!(circuit.document, before);
+        circuit.pick_selected_cnot_wire(0, CnotRole::Control, true);
+        assert_eq!(circuit.document, before);
+
+        assert_round_trip(&mut circuit, |c| c.pick_selected_cnot_wire(1, CnotRole::Control, true));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0, 1][..], &[2][..]));
+        assert_eq!(circuit.selected_gate().unwrap().id(), id);
+        // Single mode still refuses to take a wire from a multi-wire role.
+        assert!(circuit.cnot_role_choices().unwrap().disabled_reason(2, CnotRole::Control, false).is_some());
+    }
+
+    #[test]
     fn inspector_role_choices_match_document_validation() {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
@@ -506,7 +556,7 @@ mod tests {
             circuit.document.place(GateType::SingleQubit, column, vec![row], "H").unwrap();
         }
 
-        for (wires, controls) in [(vec![4, 7], 1), (vec![8, 3, 6], 2), (vec![3, 8, 5], 1)] {
+        for (wires, controls) in [(vec![4, 7], 1), (vec![8, 3, 6], 2), (vec![3, 8, 5], 1), (vec![5, 6, 7], 2), (vec![5, 6, 7], 1)] {
             let id = circuit.document.place_cnot(0, wires, controls, "").unwrap();
             circuit.select_gate(id);
             let gate = circuit.selected_gate().unwrap();
