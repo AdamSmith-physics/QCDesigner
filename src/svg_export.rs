@@ -362,6 +362,51 @@ mod tests {
     }
 
     #[test]
+    fn preset_and_rotation_labels_export_in_their_cells() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::default();
+        let mut labels = HashMap::new();
+        let rotations = [r"R_x(\theta)", r"R_y(\pi/2)", r"R_z(\pi/4)"];
+        for (column, label) in ["I", "S†", "T†"].into_iter().chain(rotations).enumerate() {
+            let id = document.place(GateType::SingleQubit, column, vec![0], label).unwrap();
+            if rotations.contains(&label) {
+                document.set_gate_latex(id, true);
+            }
+            labels.insert(id, if rotations.contains(&label) {
+                let math = latex_to_svg(label, LABEL_FONT_SIZE).unwrap();
+                Label::Math {
+                    size: LabelSize { width: math.width_pt, height: math.height_pt },
+                    svg: math.svg_bytes.into(),
+                }
+            } else {
+                Label::Text {
+                    family: "system-ui".into(),
+                    lines: vec![TextLine { text: label.into(), width: 12.0, baseline: 14.0 }],
+                    line_height: 20.0,
+                }
+            });
+        }
+        let svg = write_svg(&document, &labels).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        assert!(svg.contains("S†") && svg.contains("T†"));
+        let xs: Vec<f32> = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("rect"))
+            .map(|n| n.attribute("x").unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(xs.len(), 6);
+        // One box per column, left to right, in placement order.
+        assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "{xs:?}");
+        // Three embedded math SVGs (inside the root) and three text labels.
+        let nested = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("svg") && n != &xml.root_element())
+            .count();
+        assert_eq!(nested, 3);
+        assert_eq!(xml.descendants().filter(|n| n.has_tag_name("text")).count(), 3);
+    }
+
+    #[test]
     fn empty_document_exports_every_wire() {
         let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();

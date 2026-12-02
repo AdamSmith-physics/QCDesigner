@@ -8,7 +8,7 @@ use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, constants::{gate_button, gate_selector}};
+use crate::utils::{Coordinate, GateId, GateType, GatePreset, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -155,21 +155,36 @@ impl Circuit {
         RenderSettingsEdit { circuit: self, before }
     }
 
-    /// Place `operation` with the preset `label` at the pending cell, select the new gate and clear the
+    /// Place `preset` at the pending cell, select the new gate and clear the
     /// pending cell. Does nothing when there is no pending cell or no legal placement.
     ///
     /// This is the only placement path, so every gate gets a label entity here,
     /// including a CNOT whose label is never shown.
-    pub fn place_at_pending(&mut self, operation: GateType, label: &str, cx: &mut App) {
-        if let Some(id) = self.place_pending_gate(operation, label) {
+    pub fn place_at_pending(&mut self, preset: &GatePreset, cx: &mut App) {
+        if let Some(id) = self.place_pending_preset(preset) {
             let gate = self.document.gate(id).unwrap();
             self.labels.insert(id, Self::label_entity(gate, cx));
         }
     }
 
+    fn place_pending_preset(&mut self, preset: &GatePreset) -> Option<GateId> {
+        self.place_pending(preset.operation.clone(), preset.label, preset.render_latex)
+    }
+
+    #[cfg(test)]
     fn place_pending_gate(&mut self, operation: GateType, label: &str) -> Option<GateId> {
+        self.place_pending(operation, label, false)
+    }
+
+    fn place_pending(
+        &mut self,
+        operation: GateType,
+        label: &str,
+        render_latex: bool,
+    ) -> Option<GateId> {
         let before = self.document.clone();
         let id = self.editor.place_at_pending(&mut self.document, operation, label)?;
+        self.document.set_gate_latex(id, render_latex);
         self.record(before);
         self.selection_epoch += 1;
         self.resize_notice = None;
@@ -569,5 +584,45 @@ mod tests {
         circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         circuit.document.place(GateType::SingleQubit, 0, vec![2], "H").unwrap();
         assert_eq!(circuit.cnot_unavailable_reason(), Some(gate_selector::CNOT_UNAVAILABLE));
+    }
+
+    fn place_preset(circuit: &mut Circuit, row: usize, column: usize, preset: &GatePreset) -> GateId {
+        circuit.click_empty_cell(Coordinate { row, column });
+        circuit.place_pending_preset(preset).unwrap()
+    }
+
+    #[test]
+    fn every_preset_places_a_selected_single_qubit_gate() {
+        use crate::utils::gate_preset::{FIXED_PRESETS, ROTATION_PRESETS};
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let mut labels = Vec::new();
+        for (index, preset) in FIXED_PRESETS.iter().chain(&ROTATION_PRESETS).enumerate() {
+            let id = place_preset(&mut circuit, index / 10, index % 10, preset);
+            assert!(circuit.is_selected(id));
+            let gate = circuit.document.gate(id).unwrap();
+            assert_eq!(gate.operation(), &GateType::SingleQubit);
+            assert_eq!(gate.render_latex, preset.subscript.is_some());
+            assert_eq!(gate.label, preset.label);
+            labels.push(gate.label.clone());
+        }
+        assert_eq!(
+            labels,
+            ["I", "X", "Y", "Z", "H", "S", "S†", "T", "T†", "U", r"R_x(\theta)", r"R_y(\theta)", r"R_z(\theta)"]
+        );
+    }
+
+    #[test]
+    fn preset_label_edit_keeps_gate_type() {
+        use crate::utils::gate_preset::{FIXED_PRESETS, ROTATION_PRESETS};
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        for (column, preset) in [&FIXED_PRESETS[1], &ROTATION_PRESETS[0]].into_iter().enumerate() {
+            let id = place_preset(&mut circuit, 0, column, preset);
+            circuit.apply_label(r"R_x(\pi/2)");
+            let gate = circuit.document.gate(id).unwrap();
+            assert_eq!(gate.label, r"R_x(\pi/2)");
+            assert_eq!(gate.operation(), &GateType::SingleQubit);
+        }
     }
 }
