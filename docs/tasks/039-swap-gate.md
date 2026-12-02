@@ -15,6 +15,7 @@ CNOT already supports several controls and targets (task 024), with a spanning e
 - Reserve the full span in the column and keep one hit region over it, as for CNOT.
 - SVG export draws the crosses and connector from the shared geometry, and includes stroke extents in the bounds.
 - Persist SWAP in project files. Old files must still open. Choose a project version bump or a new gate type name so older builds fail clearly on files they cannot read, following the approach task 024 used for its schema.
+- **User feedback round.** (a) Make the crosses slightly smaller (about 15% less than the CNOT target footprint they matched; update the geometry, glyph and tests). (b) Add a second display style, "Crossing wires", chosen per gate in the inspector with a two-option control (Cross, Crossing wires); Cross stays the default. In Crossing style the two wires swap place inside the gate's column: each wire leaves the column's left edge on its own row and reaches the other's row at the right edge along a smooth S-shaped spline (e.g. a cubic Bézier with horizontal tangents at both ends), and the two strands cross at the middle. One strand passes over the other, which is interrupted by a small white gap on either side of the crossing, drawn the way a hand-made figure shows it. For a non-adjacent SWAP, every wire between the two operand wires is also interrupted by a small white gap where each strand crosses it, so the SWAP strands read as passing over them. Use the circuit's line thickness; the canvas background behind figures is white, so white patches are acceptable on the canvas, and in SVG export draw the same breaks (white-stroked or gap segments) so the figure matches. Hover, selection and hit region (one rectangle over the whole span) behave as for the cross style. Persist the style per gate (optional field, default Cross, so project version 3 remains as is) and make style changes one undo step.
 - SWAP carries no label. Leave CZ, controlled phase, controlled-SWAP and multi-wire SWAP for other tasks.
 
 ## Acceptance criteria
@@ -26,6 +27,8 @@ CNOT already supports several controls and targets (task 024), with a spanning e
 - [ ] Undo and redo restore placement and wire edits with stable gate identity.
 - [ ] Save and reopen round-trip a SWAP, existing project files still open, and SVG export draws it in the right place with stroke bounds included.
 - [ ] Existing gate behaviour is unchanged.
+
+- [ ] (Feedback) The crosses are about 15% smaller. A SWAP can be switched in the inspector to Crossing wires: smooth splines that cross, one strand with a small white break, and a break in any intermediate wire. SVG shows the same. The style persists, defaults to Cross, and undoes in one step.
 
 ## Verification
 
