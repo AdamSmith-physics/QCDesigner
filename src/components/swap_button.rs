@@ -20,7 +20,7 @@ pub fn swap_button(
 ) -> AnyElement {
     let geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
     let size = geometry.bounds;
-    symbol_button(gate, size, render_settings, is_selected, on_click, move |window, origin| {
+    symbol_button(gate, size, render_settings, is_selected, true, on_click, move |window, origin| {
         paint_swap(window, origin, &geometry, constants::BUTTON_FG)
     })
 }
