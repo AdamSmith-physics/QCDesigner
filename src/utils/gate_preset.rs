@@ -1,7 +1,6 @@
 use super::GateType;
 
 /// A palette entry: what to place and how to present it.
-#[derive(Debug, PartialEq)]
 pub struct GatePreset {
     pub id: &'static str,
     pub operation: GateType,

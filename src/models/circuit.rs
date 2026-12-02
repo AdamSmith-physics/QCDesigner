@@ -23,7 +23,7 @@ pub struct Circuit {
     history: History,
     /// Gate whose label edit is still open; further label edits on it join
     /// the same undo step until `commit_edit` or another action closes it.
-    open_property_edit: Option<GateId>,
+    open_label_edit: Option<GateId>,
 }
 
 /// Mutable access to the render settings. Dropping it records one undo step if
@@ -74,12 +74,12 @@ impl Circuit {
         self.resize_notice = None;
         self.operand_notice = None;
         self.history.clear();
-        self.open_property_edit = None;
+        self.open_label_edit = None;
     }
 
     fn record(&mut self, before: CircuitDocument) {
         self.history.record(before);
-        self.open_property_edit = None;
+        self.open_label_edit = None;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -90,10 +90,9 @@ impl Circuit {
         self.history.can_redo()
     }
 
-    /// Close the open property edit  so the next one
-    /// becomes its own undo step.
+    /// Close the open label edit so the next one becomes its own undo step.
     pub fn commit_edit(&mut self) {
-        self.open_property_edit = None;
+        self.open_label_edit = None;
     }
 
     pub fn undo(&mut self, cx: &mut App) -> bool {
@@ -118,7 +117,7 @@ impl Circuit {
         let Some(document) = target else { return false };
         self.document = document;
         self.editor.reconcile(&self.document);
-        self.open_property_edit = None;
+        self.open_label_edit = None;
         self.resize_notice = None;
         self.operand_notice = None;
         true
@@ -219,7 +218,7 @@ impl Circuit {
 
     pub fn select_gate(&mut self, id: GateId) {
         if self.editor.select(&self.document, id) {
-            self.open_property_edit = None;
+            self.open_label_edit = None;
             self.selection_epoch += 1;
             self.operand_notice = None;
         }
@@ -227,7 +226,7 @@ impl Circuit {
 
     /// Clear both the gate selection and the pending cell.
     pub fn clear_selection(&mut self) {
-        self.open_property_edit = None;
+        self.open_label_edit = None;
         self.editor.clear();
         self.operand_notice = None;
     }
@@ -329,10 +328,10 @@ impl Circuit {
         if self.document.gate(id)?.label == text {
             return None;
         }
-        if self.open_property_edit != Some(id) {
+        if self.open_label_edit != Some(id) {
             let before = self.document.clone();
             self.record(before);
-            self.open_property_edit = Some(id);
+            self.open_label_edit = Some(id);
         }
         self.document.gate_mut(id)?.label = text.to_string();
         Some(id)

@@ -397,9 +397,13 @@ mod tests {
         assert_eq!(xs.len(), 6);
         // One box per column, left to right, in placement order.
         assert!(xs.windows(2).all(|pair| pair[0] < pair[1]), "{xs:?}");
-        let first = document.gates().next().unwrap().column();
-        assert_eq!(first, 0);
-        assert!(document.gates().filter(|g| g.render_latex).count() == 3);
+        // Three embedded math SVGs (inside the root) and three text labels.
+        let nested = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("svg") && n != &xml.root_element())
+            .count();
+        assert_eq!(nested, 3);
+        assert_eq!(xml.descendants().filter(|n| n.has_tag_name("text")).count(), 3);
     }
 
     #[test]
