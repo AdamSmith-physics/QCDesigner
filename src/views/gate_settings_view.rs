@@ -119,15 +119,15 @@ impl GateSettingsView {
          let circuit = self.circuit.read(cx);
          let gate = circuit.selected_gate().unwrap();
          let show_swap = gate.operands().len() == 2;
+         let available = circuit.cnot_role_choices().unwrap();
          let choices = [
              ("Unused", CnotRole::Unused),
              ("Control", CnotRole::Control),
              ("Target", CnotRole::Target),
          ];
-         let rows: Vec<_> = (0..circuit.document().rows()).map(|wire| {
-             let selected = gate.cnot_role(wire);
+         let rows = available.roles().iter().copied().enumerate().map(|(wire, selected)| {
              let buttons = choices.map(|(label, role)| {
-                 let reason = circuit.cnot_role_choice(wire, role).err();
+                 let reason = available.disabled_reason(wire, role);
                  Button::new((label, wire))
                      .label(label)
                      .selected(role == selected)
@@ -135,7 +135,7 @@ impl GateSettingsView {
                      .when_some(reason, |button, reason| button.tooltip(reason))
              });
              (wire, buttons)
-         }).collect();
+         });
          v_flex()
              .w_full()
              .gap_1()

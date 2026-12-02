@@ -32,4 +32,4 @@ Version 2 stores CNOT's ordered `operands` with a required `control_count` defin
 
 With at least four wires, place CNOT and add a second control on an unused wire. Assign another unused wire as a target. Check that undo and redo update both the diagram and inspector. Try blocking an attempted span with another gate. Save, reopen, and export SVG to verify the roles and symbol positions.
 
-The headless tests exercise the editor action, document, layout, project file, and SVG paths. A live inspector click and scroll check remains manual.
+The headless tests exercise the editor action, document, layout, project file, and SVG paths. A deterministic test compares the inspector's precomputed role choices with the document validator. A live inspector click and scroll check remains manual.

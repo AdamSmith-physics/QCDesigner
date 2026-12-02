@@ -1,6 +1,6 @@
 use gpui_kit::{App, AppContext, Entity, SharedString};
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, RangeInclusive};
 
 use super::circuit_document::CircuitDocument;
 use super::editor_state::EditorState;
@@ -54,6 +54,41 @@ impl Drop for RenderSettingsEdit<'_> {
         {
             self.circuit.record(before);
         }
+    }
+}
+
+/// Cached constraints for one inspector render. The document validates edits
+/// again when they are applied.
+pub struct CnotRoleChoices {
+    roles: Vec<CnotRole>,
+    control_count: usize,
+    target_count: usize,
+    available: RangeInclusive<usize>,
+}
+
+impl CnotRoleChoices {
+    pub fn roles(&self) -> &[CnotRole] {
+        &self.roles
+    }
+
+    pub fn disabled_reason(&self, wire: usize, role: CnotRole) -> Option<SharedString> {
+        self.check(wire, role).err().map(Circuit::operand_error_text)
+    }
+
+    fn check(&self, wire: usize, role: CnotRole) -> Result<(), PlacementError> {
+        let current = *self.roles.get(wire).ok_or(PlacementError::OutsideGrid)?;
+        if current == role {
+            return Ok(());
+        }
+        if (current == CnotRole::Control && self.control_count == 1)
+            || (current == CnotRole::Target && self.target_count == 1)
+        {
+            return Err(PlacementError::MissingCnotRole);
+        }
+        if role != CnotRole::Unused && !self.available.contains(&wire) {
+            return Err(PlacementError::Occupied);
+        }
+        Ok(())
     }
 }
 
@@ -273,18 +308,39 @@ impl Circuit {
         }
     }
 
-    pub fn cnot_role_choice(&self, wire: usize, role: CnotRole) -> Result<(), SharedString> {
-        if wire >= self.document.rows() {
-            return Err(Self::operand_error_text(PlacementError::OutsideGrid));
+    pub fn cnot_role_choices(&self) -> Option<CnotRoleChoices> {
+        let gate = self.selected_gate().filter(|gate| *gate.operation() == GateType::CNOT)?;
+        let (controls, targets) = gate.cnot_wires();
+        let mut roles = vec![CnotRole::Unused; self.document.rows()];
+        for &wire in controls {
+            roles[wire] = CnotRole::Control;
         }
-        let Some(gate) = self.selected_gate().filter(|gate| *gate.operation() == GateType::CNOT)
-        else {
-            return Err("No CNOT is selected.".into());
-        };
-        let (operands, control_count) = gate.cnot_wires_with_role(wire, role);
-        self.document
-            .check_operands(gate.id(), &operands, control_count)
-            .map_err(Self::operand_error_text)
+        for &wire in targets {
+            roles[wire] = CnotRole::Target;
+        }
+
+        // The selected gate already occupies a valid span. Adding an operand
+        // can only extend it as far as the next occupied span in either direction.
+        let span = gate.span();
+        let mut start = 0;
+        let mut end = roles.len() - 1;
+        for neighbor in self.document.gates().filter(|other| {
+            other.id() != gate.id() && other.column() == gate.column()
+        }) {
+            let other_span = neighbor.span();
+            if other_span.end() < span.start() {
+                start = start.max(other_span.end() + 1);
+            } else {
+                end = end.min(other_span.start() - 1);
+            }
+        }
+
+        Some(CnotRoleChoices {
+            roles,
+            control_count: controls.len(),
+            target_count: targets.len(),
+            available: start..=end,
+        })
     }
 
     pub fn set_selected_cnot_role(&mut self, wire: usize, role: CnotRole) {
@@ -407,8 +463,9 @@ mod tests {
         assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[1][..], &[0][..]));
         circuit.swap_selected_operands();
 
-        assert!(circuit.cnot_role_choice(0, CnotRole::Unused).is_err());
-        assert!(circuit.cnot_role_choice(2, CnotRole::Target).is_err());
+        let choices = circuit.cnot_role_choices().unwrap();
+        assert!(choices.disabled_reason(0, CnotRole::Unused).is_some());
+        assert!(choices.disabled_reason(2, CnotRole::Target).is_some());
         circuit.set_selected_cnot_role(2, CnotRole::Control);
         assert!(circuit.operand_notice().is_some());
         assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0][..], &[1][..]));
@@ -421,6 +478,36 @@ mod tests {
         circuit.set_selected_cnot_role(2, CnotRole::Target);
         assert_eq!(circuit.selected_gate().unwrap().cnot_wires(), (&[0][..], &[1, 2][..]));
         assert_eq!(circuit.selected_gate().unwrap().id(), id);
+    }
+
+    #[test]
+    fn inspector_role_choices_match_document_validation() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(12, 2).unwrap();
+        for (column, row) in [(0, 1), (0, 10), (1, 4), (1, 8)] {
+            circuit.document.place(GateType::SingleQubit, column, vec![row], "H").unwrap();
+        }
+
+        for (wires, controls) in [(vec![4, 7], 1), (vec![8, 3, 6], 2), (vec![3, 8, 5], 1)] {
+            let id = circuit.document.place_cnot(0, wires, controls, "").unwrap();
+            circuit.select_gate(id);
+            let gate = circuit.selected_gate().unwrap();
+            let choices = circuit.cnot_role_choices().unwrap();
+
+            for (wire, &current) in choices.roles().iter().enumerate() {
+                assert_eq!(current, gate.cnot_role(wire));
+                for role in [CnotRole::Unused, CnotRole::Control, CnotRole::Target] {
+                    let (operands, count) = gate.cnot_wires_with_role(wire, role);
+                    assert_eq!(
+                        choices.check(wire, role),
+                        circuit.document.check_operands(id, &operands, count),
+                        "wire {wire}, role {role:?}",
+                    );
+                }
+            }
+            circuit.document.remove(id);
+        }
     }
 
     fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {

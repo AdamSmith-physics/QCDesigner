@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::models::{Gate, RenderSettings};
 use crate::utils::{Coordinate, GateId, GateType};
 
@@ -80,11 +82,8 @@ impl CircuitDocument {
         if column >= self.columns || operands.iter().any(|&row| row >= self.rows) {
             return Err(PlacementError::OutsideGrid);
         }
-        if operands
-            .iter()
-            .enumerate()
-            .any(|(i, row)| operands[..i].contains(row))
-        {
+        let mut wires = HashSet::with_capacity(operands.len());
+        if operands.iter().any(|&wire| !wires.insert(wire)) {
             return Err(PlacementError::RepeatedOperand);
         }
         let top = *operands.iter().min().unwrap();
