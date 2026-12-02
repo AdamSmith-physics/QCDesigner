@@ -23,8 +23,9 @@ pub fn cnot_button(
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let operands = gate.operands();
-    let geometry = cnot_symbol(&render_settings, operands[0], operands[1]);
+    let (controls, targets) = gate.cnot_wires();
+    let geometry = cnot_symbol(&render_settings, controls, targets);
+    let size = geometry.bounds;
 
     // Absolute insets are measured from inside the border, so a selected
     // CNOT's canvas reaches out over its border to keep the symbol in place.
@@ -41,8 +42,8 @@ pub fn cnot_button(
         .id(gate.id())
         .relative()
         .flex_none()
-        .w(px(geometry.bounds.width))
-        .h(px(geometry.bounds.height))
+        .w(px(size.width))
+        .h(px(size.height))
         .rounded(px(render_settings.corner_radius))
         .cursor_pointer()
         .when(!is_selected, |this| {
@@ -81,15 +82,20 @@ struct LogicalCircle {
 /// The dot and ring are anti-aliased paths, which GPUI does not snap: they sit
 /// exactly on the snapped wire's centre line and keep their size whatever the
 /// line thickness, so stepping the thickness doesn't make them jump.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct CnotParts {
     connector: DeviceRect,
+    dots: Vec<LogicalCircle>,
+    targets: Vec<TargetParts>,
+    stroke_dp: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TargetParts {
     arm_horizontal: DeviceRect,
     arm_vertical: DeviceRect,
-    dot: LogicalCircle,
     /// Radius to the centre of the ring's stroke.
     ring: LogicalCircle,
-    stroke_dp: f32,
 }
 
 /// Window-free parts for `geometry` drawn with its origin at `origin`
@@ -97,18 +103,25 @@ struct CnotParts {
 fn cnot_parts(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotParts {
     let stroke = geometry.stroke;
     let x = line_span(origin.0 + geometry.connector.x, stroke, scale);
-    let control_y = line_span(origin.1 + geometry.control.center.y, stroke, scale);
-    let target_y = line_span(origin.1 + geometry.target.center.y, stroke, scale);
-    let (upper, lower) = if control_y.0 <= target_y.0 { (control_y, target_y) } else { (target_y, control_y) };
-    let target_d = 2.0 * geometry.target.radius;
+    let wire_span = |y| line_span(origin.1 + y, stroke, scale);
     let mid = |span: (f32, f32)| (span.0 + span.1) / (2.0 * scale);
+    let circle = |y, radius| LogicalCircle { center: (mid(x), mid(y)), radius };
     CnotParts {
-        // Covers both centre lines; the ends are hidden by the dot and the plus.
-        connector: DeviceRect { x, y: (upper.0, lower.1) },
-        arm_horizontal: DeviceRect { x: centred_extent(x, target_d, scale), y: target_y },
-        arm_vertical: DeviceRect { x, y: centred_extent(target_y, target_d, scale) },
-        dot: LogicalCircle { center: (mid(x), mid(control_y)), radius: geometry.control.radius },
-        ring: LogicalCircle { center: (mid(x), mid(target_y)), radius: geometry.target.radius },
+        // Covers both outer centre lines; the ends sit inside the symbols.
+        connector: DeviceRect {
+            x,
+            y: (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1),
+        },
+        dots: geometry.controls.iter().map(|dot| circle(wire_span(dot.center.y), dot.radius)).collect(),
+        targets: geometry.targets.iter().map(|target| {
+            let y = wire_span(target.center.y);
+            let diameter = 2.0 * target.radius;
+            TargetParts {
+                arm_horizontal: DeviceRect { x: centred_extent(x, diameter, scale), y },
+                arm_vertical: DeviceRect { x, y: centred_extent(y, diameter, scale) },
+                ring: circle(y, target.radius),
+            }
+        }).collect(),
         stroke_dp: stroke_dp(stroke, scale),
     }
 }
@@ -135,14 +148,18 @@ pub fn paint_cnot(window: &mut Window, origin: Point<Pixels>, geometry: &CnotGeo
     };
 
     window.paint_quad(fill(bounds(parts.connector), color));
-    if let Some(dot) = circle_path(PathBuilder::fill(), parts.dot) {
-        window.paint_path(dot, color);
+    for dot in parts.dots {
+        if let Some(path) = circle_path(PathBuilder::fill(), dot) {
+            window.paint_path(path, color);
+        }
     }
-    if let Some(ring) = circle_path(PathBuilder::stroke(px(parts.stroke_dp / scale)), parts.ring) {
-        window.paint_path(ring, color);
+    for target in parts.targets {
+        if let Some(path) = circle_path(PathBuilder::stroke(px(parts.stroke_dp / scale)), target.ring) {
+            window.paint_path(path, color);
+        }
+        window.paint_quad(fill(bounds(target.arm_horizontal), color));
+        window.paint_quad(fill(bounds(target.arm_vertical), color));
     }
-    window.paint_quad(fill(bounds(parts.arm_horizontal), color));
-    window.paint_quad(fill(bounds(parts.arm_vertical), color));
 }
 
 #[cfg(test)]
@@ -172,35 +189,36 @@ mod tests {
                         let wire_centre = |row: usize| (wire(row).0 + wire(row).1) / 2.0;
                         for (control, target) in [(0, 1), (1, 0), (0, 2), (2, 1)] {
                             let top = control.min(target);
-                            let geometry = cnot_symbol(&settings, control, target);
+                            let geometry = cnot_symbol(&settings, &[control], &[target]);
                             let element_y = canvas_y + top as f32 * row_pitch(&settings);
                             let p = cnot_parts((8.0, element_y), &geometry, scale);
+                            let target_parts = p.targets[0];
                             let case = format!("scale {scale} lt {line_thickness} gs {gate_size} y {canvas_y} {control}->{target}");
 
                             let stroke = stroke_dp(line_thickness, scale);
                             assert_eq!(p.stroke_dp, stroke, "{case}");
                             assert_eq!(p.connector.x.1 - p.connector.x.0, stroke, "{case}");
                             // The plus's horizontal arm is the target wire.
-                            assert_eq!(p.arm_horizontal.y, wire(target), "{case}");
+                            assert_eq!(target_parts.arm_horizontal.y, wire(target), "{case}");
                             // Connector reaches both wires.
                             let (upper, lower) = (wire(top), wire(control.max(target)));
                             assert_eq!(p.connector.y, (upper.0, lower.1), "{case}");
                             // Straight parts share the connector's centre and whole device pixels.
                             let twice = |span: (f32, f32)| span.0 + span.1;
-                            for rect in [p.arm_horizontal, p.arm_vertical] {
+                            for rect in [target_parts.arm_horizontal, target_parts.arm_vertical] {
                                 assert_eq!(twice(rect.x), twice(p.connector.x), "{case}");
                             }
-                            assert_eq!(twice(p.arm_vertical.y), twice(wire(target)), "{case}");
-                            for rect in [p.connector, p.arm_horizontal, p.arm_vertical] {
+                            assert_eq!(twice(target_parts.arm_vertical.y), twice(wire(target)), "{case}");
+                            for rect in [p.connector, target_parts.arm_horizontal, target_parts.arm_vertical] {
                                 for v in [rect.x.0, rect.x.1, rect.y.0, rect.y.1] {
                                     assert_eq!(v, v.round(), "{case}");
                                 }
                             }
                             // Circles sit on the snapped centre lines, exactly.
                             let x_centre = twice(p.connector.x) / (2.0 * scale);
-                            assert_eq!(p.dot.center, (x_centre, wire_centre(control) / scale), "{case}");
-                            assert_eq!(p.ring.center, (x_centre, wire_centre(target) / scale), "{case}");
-                            sizes.push((p.dot.radius, p.ring.radius));
+                            assert_eq!(p.dots[0].center, (x_centre, wire_centre(control) / scale), "{case}");
+                            assert_eq!(target_parts.ring.center, (x_centre, wire_centre(target) / scale), "{case}");
+                            sizes.push((p.dots[0].radius, target_parts.ring.radius));
                         }
                     }
                 }

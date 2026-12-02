@@ -256,7 +256,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
     let mut view_right = right;
     let mut view_bottom = layout.height;
     for gate in &layout.gates {
-        match gate.shape {
+        match &gate.shape {
             GateShape::Box(bounds) => {
                 if let Some(label) = labels.get(&gate.id) {
                     let center = bounds.y + bounds.height / 2.0;
@@ -266,12 +266,13 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 }
             }
             GateShape::Cnot(geometry) => {
-                let radius = geometry.target.radius + geometry.stroke / 2.0;
-                let center = geometry.target.center;
-                view_x = view_x.min(center.x - radius);
-                view_y = view_y.min(center.y - radius);
-                view_right = view_right.max(center.x + radius);
-                view_bottom = view_bottom.max(center.y + radius);
+                for target in &geometry.targets {
+                    let radius = target.radius + geometry.stroke / 2.0;
+                    view_x = view_x.min(target.center.x - radius);
+                    view_y = view_y.min(target.center.y - radius);
+                    view_right = view_right.max(target.center.x + radius);
+                    view_bottom = view_bottom.max(target.center.y + radius);
+                }
             }
         }
     }
@@ -311,17 +312,19 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             }
             GateShape::Cnot(g) => {
                 let x = g.connector.x;
-                let control_y = g.control.center.y;
-                let y = g.target.center.y;
-                let r = g.target.radius;
-                writeln!(svg, r#"<path d="M{x} {control_y}V{y} M{} {y}H{} M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, x - r, x + r, y - r, y + r).unwrap();
-                writeln!(
-                    svg,
-                    r#"<circle cx="{x}" cy="{control_y}" r="{}"/>"#,
-                    g.control.radius
-                )
-                .unwrap();
-                writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{r}" fill="none" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+                write!(svg, r#"<path d="M{x} {}V{}"#, g.connector.y_start, g.connector.y_end).unwrap();
+                for target in &g.targets {
+                    let y = target.center.y;
+                    let r = target.radius;
+                    write!(svg, " M{} {y}H{} M{x} {}V{}", x - r, x + r, y - r, y + r).unwrap();
+                }
+                writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+                for dot in &g.controls {
+                    writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
+                }
+                for target in &g.targets {
+                    writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, target.center.y, target.radius).unwrap();
+                }
             }
         }
     }
@@ -460,6 +463,28 @@ mod tests {
         assert_eq!(circles[0].attribute("cy"), Some("116"));
         assert_eq!(circles[1].attribute("cy"), Some("20"));
         assert_eq!(circles[1].attribute("r"), Some("12"));
+    }
+
+    #[test]
+    fn generalized_cnot_exports_all_controls_and_targets_with_one_connector() {
+        use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, LINE_THICKNESS_MAX};
+
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(5, 1).unwrap();
+        doc.render_settings.set_gate_size(GATE_SIZE_MIN);
+        doc.render_settings.set_line_thickness(LINE_THICKNESS_MAX);
+        doc.place_cnot(0, vec![3, 1, 4, 0], 2, "").unwrap();
+        let svg = write_svg(&doc, &HashMap::new()).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        assert_eq!(root.attribute("viewBox"), Some("-8 -8.5 42 99"));
+        let circles: Vec<_> = root.children().filter(|n| n.has_tag_name("circle"))
+            .map(|n| (n.attribute("cy").unwrap(), n.attribute("fill")))
+            .collect();
+        assert_eq!(circles, [("59", None), ("23", None), ("77", Some("none")), ("5", Some("none"))]);
+        let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).collect();
+        assert_eq!(paths.len(), 6);
+        assert_eq!(paths[5].attribute("d"), Some("M13 5V77 M10 77H16 M13 74V80 M10 5H16 M13 2V8"));
     }
 
     #[test]

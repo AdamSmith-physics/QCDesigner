@@ -13,6 +13,7 @@ pub struct CircuitDocument {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlacementError {
     WrongOperandCount,
+    MissingCnotRole,
     OutsideGrid,
     RepeatedOperand,
     Occupied,
@@ -66,9 +67,14 @@ impl CircuitDocument {
         operation: &GateType,
         column: usize,
         operands: &[usize],
+        control_count: usize,
         ignore: Option<GateId>,
     ) -> Result<(), PlacementError> {
-        if !operation.accepts_operand_count(operands.len()) {
+        if *operation == GateType::CNOT {
+            if !(1..operands.len()).contains(&control_count) {
+                return Err(PlacementError::MissingCnotRole);
+            }
+        } else if control_count != 0 || !operation.accepts_operand_count(operands.len()) {
             return Err(PlacementError::WrongOperandCount);
         }
         if column >= self.columns || operands.iter().any(|&row| row >= self.rows) {
@@ -104,14 +110,42 @@ impl CircuitDocument {
         operands: Vec<usize>,
         label: &str,
     ) -> Result<GateId, PlacementError> {
+        // The default placement path creates an ordinary two-wire CNOT.
+        let is_cnot = operation == GateType::CNOT;
+        if is_cnot && operands.len() != 2 {
+            return Err(PlacementError::WrongOperandCount);
+        }
+        let control_count = usize::from(is_cnot);
+        self.place_gate(operation, column, operands, control_count, label)
+    }
+
+    pub(crate) fn place_cnot(
+        &mut self,
+        column: usize,
+        operands: Vec<usize>,
+        control_count: usize,
+        label: &str,
+    ) -> Result<GateId, PlacementError> {
+        self.place_gate(GateType::CNOT, column, operands, control_count, label)
+    }
+
+    fn place_gate(
+        &mut self,
+        operation: GateType,
+        column: usize,
+        operands: Vec<usize>,
+        control_count: usize,
+        label: &str,
+    ) -> Result<GateId, PlacementError> {
         // All validation, including occupancy, happens before an ID is allocated
         // so rejected placements do not consume IDs.
-        self.validate(&operation, column, &operands, None)?;
+        self.validate(&operation, column, &operands, control_count, None)?;
 
         let gate = Gate {
             id: GateId::next(),
             column,
             operands,
+            control_count,
             label: label.into(),
             operation,
             render_latex: false,
@@ -130,16 +164,28 @@ impl CircuitDocument {
     /// Replace a gate's ordered operands in place, keeping its ID, column and
     /// operation. The new span may overlap only the gate itself. A rejected
     /// change leaves the gate unchanged.
-    pub fn set_operands(&mut self, id: GateId, operands: Vec<usize>) -> Result<(), PlacementError> {
-        self.check_operands(id, &operands)?;
-        self.gate_mut(id).unwrap().operands = operands;
+    pub fn set_operands(
+        &mut self,
+        id: GateId,
+        operands: Vec<usize>,
+        control_count: usize,
+    ) -> Result<(), PlacementError> {
+        self.check_operands(id, &operands, control_count)?;
+        let gate = self.gate_mut(id).unwrap();
+        gate.operands = operands;
+        gate.control_count = control_count;
         Ok(())
     }
 
-    /// Whether `set_operands(id, operands)` would succeed, without changing anything.
-    pub fn check_operands(&self, id: GateId, operands: &[usize]) -> Result<(), PlacementError> {
+    /// Validate an operand change without modifying the gate.
+    pub fn check_operands(
+        &self,
+        id: GateId,
+        operands: &[usize],
+        control_count: usize,
+    ) -> Result<(), PlacementError> {
         let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
-        self.validate(gate.operation(), gate.column, operands, Some(id))
+        self.validate(gate.operation(), gate.column, operands, control_count, Some(id))
     }
 
     /// Target wire for a CNOT whose control is `cell`: the wire directly below
@@ -150,7 +196,7 @@ impl CircuitDocument {
         let below = cell.row.checked_add(1);
         let above = cell.row.checked_sub(1);
         [below, above].into_iter().flatten().find(|&target| {
-            self.validate(&GateType::CNOT, cell.column, &[cell.row, target], None)
+            self.validate(&GateType::CNOT, cell.column, &[cell.row, target], 1, None)
                 .is_ok()
         })
     }
@@ -368,12 +414,12 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         let id = doc.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
-        assert_eq!(doc.set_operands(id, vec![1, 0]), Ok(()));
+        assert_eq!(doc.set_operands(id, vec![1, 0], 1), Ok(()));
         assert_eq!(doc.gate(id).unwrap().operands(), [1, 0]);
-        assert_eq!(doc.set_operands(id, vec![0, 1]), Ok(()));
+        assert_eq!(doc.set_operands(id, vec![0, 1], 1), Ok(()));
         assert_eq!(doc.gate(id).unwrap().operands(), [0, 1]);
         // Legal move across an empty wire.
-        assert_eq!(doc.set_operands(id, vec![0, 2]), Ok(()));
+        assert_eq!(doc.set_operands(id, vec![0, 2], 1), Ok(()));
         let gate = doc.gate(id).unwrap();
         assert_eq!((gate.id(), gate.column(), gate.operands()), (id, 1, &[0, 2][..]));
         assert_eq!(gate.span(), 0..=2);
@@ -391,31 +437,30 @@ mod tests {
             (vec![0, 3], PlacementError::OutsideGrid),
             (vec![0, 2], PlacementError::Occupied),
             (vec![2, 0], PlacementError::Occupied),
-            (vec![0], PlacementError::WrongOperandCount),
+            (vec![0], PlacementError::MissingCnotRole),
         ] {
-            assert_eq!(doc.set_operands(id, operands), Err(error));
+            assert_eq!(doc.set_operands(id, operands, 1), Err(error));
             let gate = doc.gate(id).unwrap();
             assert_eq!((gate.id(), gate.column(), gate.operands()), (id, 1, &[0, 1][..]));
         }
         assert_eq!(doc.gates.len(), 2);
         doc.remove(id);
-        assert_eq!(doc.set_operands(id, vec![0, 1]), Err(PlacementError::UnknownGate));
+        assert_eq!(doc.set_operands(id, vec![0, 1], 1), Err(PlacementError::UnknownGate));
     }
 
     #[test]
-    fn choosing_the_other_operands_wire_swaps() {
+    fn validates_generalized_cnot_roles_and_entire_span() {
         let _guard = lock_ids();
-        let mut doc = CircuitDocument::new(4, 2).unwrap();
-        let id = doc.place(GateType::CNOT, 0, vec![1, 2], "").unwrap();
-        doc.place(GateType::SingleQubit, 0, vec![3], "U").unwrap();
+        let mut doc = CircuitDocument::new(6, 2).unwrap();
+        let id = doc.place_cnot(0, vec![4, 1, 3, 2], 2, "").unwrap();
         let gate = doc.gate(id).unwrap();
-        assert_eq!(gate.operands_with(1, 1), [2, 1]);
-        assert_eq!(gate.operands_with(0, 2), [2, 1]);
-        assert_eq!(gate.operands_with(1, 0), [1, 0]);
-        assert_eq!(gate.operands_with(1, 2), [1, 2]);
-        assert_eq!(doc.check_operands(id, &gate.operands_with(1, 0)), Ok(()));
-        assert_eq!(doc.check_operands(id, &gate.operands_with(1, 3)), Err(PlacementError::Occupied));
-        // Checking changes nothing.
-        assert_eq!(doc.gate(id).unwrap().operands(), [1, 2]);
+        assert_eq!(gate.cnot_wires(), (&[4, 1][..], &[3, 2][..]));
+        assert_eq!(gate.span(), 1..=4);
+
+        doc.place(GateType::SingleQubit, 0, vec![0], "U").unwrap();
+        assert_eq!(doc.set_operands(id, vec![4, 3, 5], 0), Err(PlacementError::MissingCnotRole));
+        assert_eq!(doc.set_operands(id, vec![4, 3, 5], 3), Err(PlacementError::MissingCnotRole));
+        assert_eq!(doc.set_operands(id, vec![4, 0, 3], 2), Err(PlacementError::Occupied));
+        assert_eq!(doc.gate(id).unwrap().cnot_wires(), (&[4, 1][..], &[3, 2][..]));
     }
 }

@@ -112,14 +112,14 @@ impl GateSelectorView {
         let x = size / 2.0;
         let geometry = CnotGeometry {
             bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
-            control: Circle {
+            controls: vec![Circle {
                 center: LayoutPoint { x, y: gate_selector::CNOT_GLYPH_CONTROL_Y },
                 radius: gate_selector::CNOT_GLYPH_CONTROL_RADIUS,
-            },
-            target: Circle {
+            }],
+            targets: vec![Circle {
                 center: LayoutPoint { x, y: gate_selector::CNOT_GLYPH_TARGET_Y },
                 radius: gate_selector::CNOT_GLYPH_TARGET_RADIUS,
-            },
+            }],
             connector: Segment {
                 x,
                 y_start: gate_selector::CNOT_GLYPH_CONTROL_Y,

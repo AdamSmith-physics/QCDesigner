@@ -13,4 +13,4 @@ pub use circuit::Circuit;
 pub use circuit_document::CircuitDocument;
 
 pub use render_settings::RenderSettings;
-pub use gate::Gate;
+pub use gate::{CnotRole, Gate};

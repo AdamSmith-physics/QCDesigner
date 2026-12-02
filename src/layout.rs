@@ -68,12 +68,12 @@ pub struct Segment {
 
 /// CNOT symbol geometry. The target circle is stroked with `stroke` and has a
 /// plus inside whose arms reach the circle; the connector joins the centres.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CnotGeometry {
     /// The CNOT's element: `gate_size` wide, spanning its rows.
     pub bounds: Rect,
-    pub control: Circle,
-    pub target: Circle,
+    pub controls: Vec<Circle>,
+    pub targets: Vec<Circle>,
     pub connector: Segment,
     pub stroke: f32,
 }
@@ -83,8 +83,8 @@ impl CnotGeometry {
         let mv = |c: Circle| Circle { center: Point { x: c.center.x + dx, y: c.center.y + dy }, ..c };
         Self {
             bounds: self.bounds.translate(dx, dy),
-            control: mv(self.control),
-            target: mv(self.target),
+            controls: self.controls.into_iter().map(mv).collect(),
+            targets: self.targets.into_iter().map(mv).collect(),
             connector: Segment {
                 x: self.connector.x + dx,
                 y_start: self.connector.y_start + dy,
@@ -111,22 +111,23 @@ pub fn box_width(settings: &RenderSettings, label: LabelSize) -> f32 {
     (label.width + 2.0 * (LABEL_PADDING + settings.line_thickness)).max(settings.gate_size)
 }
 
-/// CNOT geometry relative to its own element, whose origin is the top-left of
-/// the upper operand's row. `control` and `target` are wire indices; the
-/// element is `gate_size` wide and spans from the upper to the lower wire.
-pub fn cnot_symbol(settings: &RenderSettings, control: usize, target: usize) -> CnotGeometry {
-    let top = control.min(target);
-    let rows = control.max(target) - top + 1;
+/// CNOT geometry relative to its own element, from the topmost operand wire
+/// to the bottommost one. Control and target lists contain distinct wires.
+pub fn cnot_symbol(settings: &RenderSettings, controls: &[usize], targets: &[usize]) -> CnotGeometry {
+    let wires = || controls.iter().chain(targets).copied();
+    let top = wires().min().unwrap();
+    let bottom = wires().max().unwrap();
     let gs = settings.gate_size;
     let center_y = |wire: usize| (wire - top) as f32 * row_pitch(settings) + gs / 2.0;
     let x = gs / 2.0;
-    let control_c = Point { x, y: center_y(control) };
-    let target_c = Point { x, y: center_y(target) };
+    let circles = |wires: &[usize], radius: f32| {
+        wires.iter().map(|&wire| Circle { center: Point { x, y: center_y(wire) }, radius }).collect()
+    };
     CnotGeometry {
-        bounds: Rect { x: 0.0, y: 0.0, width: gs, height: span_height(settings, rows) },
-        control: Circle { center: control_c, radius: CNOT_CONTROL_RADIUS_FRAC * gs },
-        target: Circle { center: target_c, radius: CNOT_TARGET_RADIUS_FRAC * gs },
-        connector: Segment { x, y_start: control_c.y, y_end: target_c.y },
+        bounds: Rect { x: 0.0, y: 0.0, width: gs, height: span_height(settings, bottom - top + 1) },
+        controls: circles(controls, CNOT_CONTROL_RADIUS_FRAC * gs),
+        targets: circles(targets, CNOT_TARGET_RADIUS_FRAC * gs),
+        connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
         stroke: settings.line_thickness,
     }
 }
@@ -137,13 +138,13 @@ pub struct ColumnLayout {
     pub width: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GateShape {
     Box(Rect),
     Cnot(CnotGeometry),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GateLayout {
     pub id: GateId,
     pub shape: GateShape,
@@ -218,8 +219,8 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             hit_regions.push((rect, gate.id()));
             GateShape::Box(rect)
         } else {
-            let operands = gate.operands();
-            let geometry = cnot_symbol(settings, operands[0], operands[1])
+            let (controls, targets) = gate.cnot_wires();
+            let geometry = cnot_symbol(settings, controls, targets)
                 .translate(column.x + (column.width - gs) / 2.0, top);
             // The whole element is clickable, as on the canvas.
             hit_regions.push((geometry.bounds, gate.id()));
@@ -262,8 +263,8 @@ mod tests {
         (a - b).abs() < EPS
     }
 
-    fn cnot(layout: &CircuitLayout, id: GateId) -> CnotGeometry {
-        match layout.gates.iter().find(|g| g.id == id).unwrap().shape {
+    fn cnot(layout: &CircuitLayout, id: GateId) -> &CnotGeometry {
+        match &layout.gates.iter().find(|g| g.id == id).unwrap().shape {
             GateShape::Cnot(geometry) => geometry,
             GateShape::Box(_) => panic!("expected a CNOT"),
         }
@@ -318,10 +319,10 @@ mod tests {
             let layout = layout(&doc, &HashMap::new());
             let g = cnot(&layout, id);
             let x = 56.0 + 20.0;
-            assert_eq!(g.control.center, Point { x, y: layout.wire_ys[control] });
-            assert_eq!(g.target.center, Point { x, y: layout.wire_ys[target] });
-            assert!(approx(g.control.radius, 4.8) && approx(g.target.radius, 12.0));
-            assert_eq!(g.connector, Segment { x, y_start: layout.wire_ys[control], y_end: layout.wire_ys[target] });
+            assert_eq!(g.controls[0].center, Point { x, y: layout.wire_ys[control] });
+            assert_eq!(g.targets[0].center, Point { x, y: layout.wire_ys[target] });
+            assert!(approx(g.controls[0].radius, 4.8) && approx(g.targets[0].radius, 12.0));
+            assert_eq!(g.connector, Segment { x, y_start: layout.wire_ys[control.min(target)], y_end: layout.wire_ys[control.max(target)] });
             let rows = control.abs_diff(target) + 1;
             let top = control.min(target) as f32 * 48.0;
             assert_eq!(g.bounds, Rect { x: 56.0, y: top, width: 40.0, height: span_height(&doc.render_settings, rows) });
@@ -341,12 +342,12 @@ mod tests {
         let g = cnot(&layout, id);
         assert_eq!(layout.hit_regions.iter().filter(|(_, hit)| *hit == id).collect::<Vec<_>>(), [&(g.bounds, id)]);
         for point in [
-            g.control.center,
-            Point { x: g.control.center.x + g.control.radius, y: g.control.center.y },
+            g.controls[0].center,
+            Point { x: g.controls[0].center.x + g.controls[0].radius, y: g.controls[0].center.y },
             Point { x: g.connector.x, y: (g.connector.y_start + g.connector.y_end) / 2.0 },
             Point { x: g.connector.x, y: layout.wire_ys[1] },
-            g.target.center,
-            Point { x: g.target.center.x - g.target.radius, y: g.target.center.y },
+            g.targets[0].center,
+            Point { x: g.targets[0].center.x - g.targets[0].radius, y: g.targets[0].center.y },
             // Away from the symbol but inside the element, including the corners.
             Point { x: 58.0, y: layout.wire_ys[1] },
             Point { x: g.bounds.x, y: g.bounds.y },
@@ -369,5 +370,21 @@ mod tests {
         ] {
             assert_eq!(layout.gate_at_point(point), None, "{point:?}");
         }
+    }
+    #[test]
+    fn generalized_cnot_maps_roles_to_one_connector_and_hit_region() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(6, 2).unwrap();
+        let id = doc.place_cnot(1, vec![4, 1, 3, 5], 2, "").unwrap();
+        let layout = layout(&doc, &HashMap::new());
+        let geometry = cnot(&layout, id);
+        assert_eq!(geometry.controls.iter().map(|c| c.center.y).collect::<Vec<_>>(),
+                   [layout.wire_ys[4], layout.wire_ys[1]]);
+        assert_eq!(geometry.targets.iter().map(|c| c.center.y).collect::<Vec<_>>(),
+                   [layout.wire_ys[3], layout.wire_ys[5]]);
+        assert_eq!(geometry.connector.y_start, layout.wire_ys[1]);
+        assert_eq!(geometry.connector.y_end, layout.wire_ys[5]);
+        assert_eq!(layout.gate_at_point(Point { x: geometry.connector.x, y: layout.wire_ys[2] }), Some(id));
+        assert_eq!(layout.hit_regions.len(), 1);
     }
 }

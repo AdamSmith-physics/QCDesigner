@@ -9,12 +9,8 @@ use gpui_kit::component::{
     button::*,
     v_flex, h_flex,
 };
-use crate::models::Circuit;
+use crate::models::{Circuit, CnotRole};
 use crate::utils::{GateId, GateType};
-
-/// Operand positions for CNOT, matching the document's `[control, target]` order.
-const CONTROL: usize = 0;
-const TARGET: usize = 1;
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -118,60 +114,57 @@ impl GateSettingsView {
 
      }
 
-     /// One row of connected toggle buttons, one per wire, for operand `index`.
-     /// The current wire is pressed; wires that would make the span cross
-     /// another gate are disabled with the reason as a tooltip.
-     fn operand_picker(&self, index: usize, name: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
-         let circuit = self.circuit.read(cx);
-         let current = circuit.selected_gate().and_then(|gate| gate.operands().get(index).copied());
-         let buttons: Vec<Button> = (0..circuit.document().rows())
-             .map(|wire| {
-                 let choice = circuit.operand_choice(index, wire);
-                 Button::new((name, wire))
-                     .label(wire.to_string())
-                     .selected(current == Some(wire))
-                     .disabled(choice.is_err())
-                     .when_some(choice.err(), |button, reason| button.tooltip(reason))
-             })
-             .collect();
-
-         h_flex()
-             .w_full()
-             .justify_between()
-             .items_center()
-             .gap_2()
-             .child(name)
-             .child(
-                 ButtonGroup::new(name)
-                     .small()
-                     .outline()
-                     .children(buttons)
-                     .on_click(cx.listener(move |this, selected: &Vec<usize>, _, cx| {
-                         let Some(&wire) = selected.first() else { return };
-                         this.circuit.update(cx, |circuit, cx| {
-                             // Re-pressing the current wire changes nothing.
-                             let current = circuit.selected_gate()
-                                 .and_then(|gate| gate.operands().get(index).copied());
-                             if current != Some(wire) {
-                                 circuit.choose_selected_operand(index, wire);
-                                 cx.notify();
-                             }
-                         });
-                     }))
-             )
-     }
-
-     /// Control and Target pickers, a swap button and any rejection notice.
+     /// Assign each wire a single role. Illegal choices explain their restriction on hover.
      fn render_cnot_operands(&self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+         let circuit = self.circuit.read(cx);
+         let gate = circuit.selected_gate().unwrap();
+         let show_swap = gate.operands().len() == 2;
+         let choices = [
+             ("Unused", CnotRole::Unused),
+             ("Control", CnotRole::Control),
+             ("Target", CnotRole::Target),
+         ];
+         let rows: Vec<_> = (0..circuit.document().rows()).map(|wire| {
+             let selected = gate.cnot_role(wire);
+             let buttons = choices.map(|(label, role)| {
+                 let reason = circuit.cnot_role_choice(wire, role).err();
+                 Button::new((label, wire))
+                     .label(label)
+                     .selected(role == selected)
+                     .disabled(reason.is_some())
+                     .when_some(reason, |button, reason| button.tooltip(reason))
+             });
+             (wire, buttons)
+         }).collect();
          v_flex()
              .w_full()
-             .gap_2()
-             .child(self.operand_picker(CONTROL, "Control", cx))
-             .child(self.operand_picker(TARGET, "Target", cx))
+             .gap_1()
+             .children(rows.into_iter().map(|(wire, buttons)| {
+                 h_flex()
+                     .w_full()
+                     .justify_between()
+                     .gap_2()
+                     .child(div().text_sm().child(format!("Wire {wire}")))
+                     .child(
+                         ButtonGroup::new(("wire-role", wire))
+                             .small()
+                             .compact()
+                             .outline()
+                             .children(buttons)
+                             .on_click(cx.listener(move |this, selected: &Vec<usize>, _, cx| {
+                                 let Some(&index) = selected.first() else { return };
+                                 let (_, role) = choices[index];
+                                 this.circuit.update(cx, |circuit, cx| {
+                                     circuit.set_selected_cnot_role(wire, role);
+                                     cx.notify();
+                                 });
+                             })),
+                     )
+             }))
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)
              }))
-             .child(
+             .when(show_swap, |picker| picker.child(
                  Button::new("swap-operands")
                      .small()
                      .label("Swap control and target")
@@ -181,8 +174,8 @@ impl GateSettingsView {
                              cx.notify();
                          });
                          cx.stop_propagation();
-                     }))
-             )
+                     })),
+             ))
      }
 
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.
