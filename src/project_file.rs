@@ -13,7 +13,8 @@ use crate::{
     utils::{GateType, dimensions::render_settings as limits},
 };
 
-const VERSION: u32 = 1;
+const LEGACY_VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -29,6 +30,8 @@ struct ProjectGate {
     operation: GateType,
     column: usize,
     operands: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_count: Option<usize>,
     label: String,
     render_latex: bool,
 }
@@ -46,6 +49,8 @@ impl Project {
                     operation: gate.operation().clone(),
                     column: gate.column(),
                     operands: gate.operands().to_vec(),
+                    control_count: (*gate.operation() == GateType::CNOT)
+                        .then(|| gate.cnot_wires().0.len()),
                     label: gate.label.clone(),
                     render_latex: gate.render_latex,
                 })
@@ -107,11 +112,23 @@ impl Project {
                 index + 1,
                 gate.operation.display_name()
             );
-            let id = document
-                .place(gate.operation, gate.column, gate.operands, &gate.label)
-                .map_err(|error| {
-                    anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
-                })?;
+            let placement = match (self.version, &gate.operation, gate.control_count) {
+                (VERSION, GateType::CNOT, Some(count)) => {
+                    document.place_cnot(gate.column, gate.operands, count, &gate.label)
+                }
+                (VERSION, GateType::CNOT, None) => {
+                    anyhow::bail!("Missing control_count for gate {}", index + 1);
+                }
+                (_, _, Some(_)) => {
+                    anyhow::bail!("Unexpected control_count for gate {}", index + 1);
+                }
+                (_, _, None) => {
+                    document.place(gate.operation, gate.column, gate.operands, &gate.label)
+                }
+            };
+            let id = placement.map_err(|error| {
+                anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
+            })?;
             document.set_gate_latex(id, gate.render_latex);
         }
         Ok(document)
@@ -127,11 +144,11 @@ impl Project {
             .and_then(serde_json::Value::as_u64)
             .context("Missing or invalid project version")?;
         ensure!(
-            version == u64::from(VERSION),
+            version == u64::from(VERSION) || version == u64::from(LEGACY_VERSION),
             "Unsupported project version {version}"
         );
         serde_json::from_value::<Self>(value)
-            .context("Invalid version 1 project")?
+            .with_context(|| format!("Invalid version {version} project"))?
             .into_document()
     }
 
@@ -176,6 +193,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_legacy_control_target_order_and_saves_explicit_roles() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.qcd");
+        let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        legacy["version"] = serde_json::json!(1);
+        legacy["gates"] = serde_json::json!([{
+            "operation": "cnot", "column": 2, "operands": [2, 0],
+            "label": "", "render_latex": false,
+        }]);
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut document = Project::read(&path).unwrap();
+        assert_eq!(document.gates().next().unwrap().cnot_wires(), (&[2][..], &[0][..]));
+
+        let id = document.gates().next().unwrap().id();
+        document.set_operands(id, vec![2, 1, 0], 2).unwrap();
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 2);
+        assert_eq!(stored["gates"][0]["control_count"], 2);
+        assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+    }
+
+    #[test]
     fn empty_project_can_replace_an_existing_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("empty.qcd");
@@ -204,7 +246,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(2),
+                serde_json::json!(3),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),
@@ -224,10 +266,24 @@ mod tests {
             (
                 "gates",
                 serde_json::json!([
-                    {"operation": "cnot", "column": 0, "operands": [2, 0], "label": "", "render_latex": false},
+                    {"operation": "cnot", "column": 0, "operands": [2, 0], "control_count": 1, "label": "", "render_latex": false},
                     {"operation": "single_qubit", "column": 0, "operands": [1], "label": "H", "render_latex": false},
                 ]),
                 "Occupied",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "cnot", "column": 0, "operands": [2, 0], "label": "", "render_latex": false},
+                ]),
+                "Missing control_count for gate 1",
+            ),
+            (
+                "gates",
+                serde_json::json!([
+                    {"operation": "cnot", "column": 0, "operands": [2, 0], "control_count": 2, "label": "", "render_latex": false},
+                ]),
+                "MissingCnotRole",
             ),
             (
                 "gates",

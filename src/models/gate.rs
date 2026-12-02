@@ -1,13 +1,20 @@
 use crate::utils::{GateId, GateType};
 use std::ops::RangeInclusive;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CnotRole {
+    Control,
+    Target,
+}
+
 #[derive(Clone, Debug, PartialEq)]
-/// Operand order follows the operation (for CNOT, control then target).
+/// Gate operands stay in operation order. CNOT stores controls before targets.
 pub struct Gate {
     pub(super) id: GateId,
     pub(super) operation: GateType,
     pub(super) column: usize,
     pub(super) operands: Vec<usize>,
+    pub(super) control_count: usize,
     pub label: String,
     pub render_latex: bool,
 }
@@ -27,21 +34,46 @@ impl Gate {
         self.column
     }
 
-    /// Ordered operands; for CNOT `[control, target]`.
     pub fn operands(&self) -> &[usize] {
         &self.operands
     }
 
-    /// Operands after moving operand `index` to `wire`. Choosing a wire held by
-    /// another operand swaps the two, so the picker can never repeat a wire.
-    pub fn operands_with(&self, index: usize, wire: usize) -> Vec<usize> {
-        let mut operands = self.operands.clone();
-        if let Some(other) = operands.iter().position(|&w| w == wire) {
-            operands.swap(index, other);
+    pub fn cnot_wires(&self) -> (&[usize], &[usize]) {
+        debug_assert_eq!(self.operation, GateType::CNOT);
+        self.operands.split_at(self.control_count)
+    }
+
+    pub(super) fn cnot_wires_after_pick(
+        &self,
+        wire: usize,
+        role: CnotRole,
+        multiple: bool,
+    ) -> Option<(Vec<usize>, usize)> {
+        let (controls, targets) = self.cnot_wires();
+        let (mut controls, mut targets) = (controls.to_vec(), targets.to_vec());
+        let (picked, other) = match role {
+            CnotRole::Control => (&mut controls, &mut targets),
+            CnotRole::Target => (&mut targets, &mut controls),
+        };
+        if multiple {
+            if let Some(position) = picked.iter().position(|&qubit| qubit == wire) {
+                picked.remove(position);
+            } else {
+                // A wire held by the other role converts to this one.
+                other.retain(|&qubit| qubit != wire);
+                picked.push(wire);
+            }
+        } else if picked.len() != 1 {
+            return None;
+        } else if other.as_slice() == [wire] {
+            std::mem::swap(&mut picked[0], &mut other[0]);
         } else {
-            operands[index] = wire;
+            picked[0] = wire;
         }
-        operands
+
+        let control_count = controls.len();
+        controls.extend(targets);
+        Some((controls, control_count))
     }
 
     pub fn span(&self) -> RangeInclusive<usize> {

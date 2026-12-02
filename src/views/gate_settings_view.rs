@@ -5,16 +5,13 @@ use gpui_kit::component::{
     input::{InputState, InputEvent, Input},
     Disableable, Selectable,
     separator::Separator,
+    scroll::ScrollableElement,
     switch::Switch,
     button::*,
     v_flex, h_flex,
 };
-use crate::models::Circuit;
+use crate::models::{Circuit, CnotRole};
 use crate::utils::{GateId, GateType};
-
-/// Operand positions for CNOT, matching the document's `[control, target]` order.
-const CONTROL: usize = 0;
-const TARGET: usize = 1;
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -26,7 +23,8 @@ pub struct GateSettingsView {
     label_input: Entity<InputState>,
 
     // Private fields
-    checked: Vec<bool>,
+    /// Transient inspector options, ordered Control then Target.
+    cnot_multiple: [bool; 2],
     /// The gate and label last pushed into `label_input`; unsaved typing differs from it.
     synced: Option<(GateId, String)>,
 
@@ -56,7 +54,7 @@ impl GateSettingsView {
         Self {
             circuit: circuit,
             label_input: label_input,
-            checked: vec![false; 10],
+            cnot_multiple: [false; 2],
             synced,
             _subsciptions: _subscriptions,
          }
@@ -70,6 +68,9 @@ impl GateSettingsView {
             .map(|gate| (gate.id(), gate.label.clone()));
         if current == self.synced {
             return;
+        }
+        if current.as_ref().map(|(id, _)| id) != self.synced.as_ref().map(|(id, _)| id) {
+            self.cnot_multiple = [false; 2];
         }
         let label = current.as_ref().map(|(_, label)| label.clone()).unwrap_or_default();
         self.synced = current;
@@ -118,71 +119,114 @@ impl GateSettingsView {
 
      }
 
-     /// One row of connected toggle buttons, one per wire, for operand `index`.
-     /// The current wire is pressed; wires that would make the span cross
-     /// another gate are disabled with the reason as a tooltip.
-     fn operand_picker(&self, index: usize, name: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+     /// A numbered picker for each role, with independent multiple selection.
+     fn render_cnot_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
          let circuit = self.circuit.read(cx);
-         let current = circuit.selected_gate().and_then(|gate| gate.operands().get(index).copied());
-         let buttons: Vec<Button> = (0..circuit.document().rows())
-             .map(|wire| {
-                 let choice = circuit.operand_choice(index, wire);
-                 Button::new((name, wire))
-                     .label(wire.to_string())
-                     .selected(current == Some(wire))
-                     .disabled(choice.is_err())
-                     .when_some(choice.err(), |button, reason| button.tooltip(reason))
-             })
-             .collect();
+         let gate = circuit.selected_gate().unwrap();
+         let gate_id = gate.id();
+         let (controls, targets) = gate.cnot_wires();
+         let counts = [controls.len(), targets.len()];
+         let show_swap = counts == [1, 1];
+         let available = circuit.cnot_role_choices().unwrap();
 
-         h_flex()
-             .w_full()
-             .justify_between()
-             .items_center()
-             .gap_2()
-             .child(name)
-             .child(
-                 ButtonGroup::new(name)
-                     .small()
-                     .outline()
-                     .children(buttons)
-                     .on_click(cx.listener(move |this, selected: &Vec<usize>, _, cx| {
-                         let Some(&wire) = selected.first() else { return };
-                         this.circuit.update(cx, |circuit, cx| {
-                             // Re-pressing the current wire changes nothing.
-                             let current = circuit.selected_gate()
-                                 .and_then(|gate| gate.operands().get(index).copied());
-                             if current != Some(wire) {
-                                 circuit.choose_selected_operand(index, wire);
-                                 cx.notify();
+         // Loading, reselecting or restoring a multi-wire gate must expose all
+         // its operands immediately. Turning the switch off never drops wires.
+         for (enabled, count) in self.cnot_multiple.iter_mut().zip(counts) {
+             *enabled |= count > 1;
+         }
+         let modes = self.cnot_multiple;
+         let groups = [("Control", CnotRole::Control), ("Target", CnotRole::Target)]
+             .into_iter()
+             .enumerate()
+             .map(|(index, (name, role))| {
+                 let multiple = modes[index];
+                 let locked = counts[index] > 1;
+                 let buttons = available.roles().iter().copied().enumerate().map(|(wire, selected)| {
+                     let reason = available.disabled_reason(wire, role, multiple);
+                     let required = available.is_required(wire, role, multiple);
+                     Button::new((name, wire))
+                         .label(wire.to_string())
+                         .selected(selected == Some(role))
+                         .disabled(reason.is_some())
+                         .when_some(reason, |button, reason| button.tooltip(reason))
+                         .when(required, |button| button.tooltip(format!("At least one {} wire is required.", name.to_lowercase())))
+                         .on_click(cx.listener(move |this, _, _, cx| {
+                             if required {
+                                 cx.stop_propagation();
+                                 return;
                              }
-                         });
-                     }))
-             )
-     }
+                             this.circuit.update(cx, |circuit, cx| {
+                                 if circuit.is_selected(gate_id) && this.cnot_multiple[index] == multiple {
+                                     circuit.pick_selected_cnot_wire(wire, role, multiple);
+                                     cx.notify();
+                                 }
+                             });
+                             cx.stop_propagation();
+                         }))
+                 }).collect::<Vec<_>>();
 
-     /// Control and Target pickers, a swap button and any rejection notice.
-     fn render_cnot_operands(&self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+                 v_flex()
+                     .w_full()
+                     .gap_1()
+                     .child(
+                         h_flex()
+                             .justify_between()
+                             .gap_2()
+                             .child(name)
+                             .child(
+                                 Switch::new(("cnot-multiple", index))
+                                     .small()
+                                     .label("Allow multiple")
+                                     .accessibility_label(format!("Allow multiple {} wires", name.to_lowercase()))
+                                     .checked(multiple)
+                                     .disabled(locked)
+                                     .when(locked, |switch| switch.tooltip("Deselect extras to return to single selection."))
+                                     .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
+                                         if this.circuit.read(cx).is_selected(gate_id) {
+                                             this.cnot_multiple[index] = *enabled;
+                                             cx.notify();
+                                         }
+                                     })),
+                             ),
+                     )
+                     .child(
+                         div()
+                             .id(("cnot-wires-scroll", index))
+                             .w_full()
+                             .min_w_0()
+                             .flex()
+                             .child(
+                                 ButtonGroup::new(("cnot-wires", index))
+                                     .small()
+                                     .compact()
+                                     .outline()
+                                     .flex_none()
+                                     .children(buttons),
+                             )
+                             .overflow_x_scrollbar(),
+                     )
+             });
          v_flex()
              .w_full()
              .gap_2()
-             .child(self.operand_picker(CONTROL, "Control", cx))
-             .child(self.operand_picker(TARGET, "Target", cx))
+             .children(groups)
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)
              }))
-             .child(
+             .when(show_swap, |picker| picker.child(
                  Button::new("swap-operands")
                      .small()
                      .label("Swap control and target")
-                     .on_click(cx.listener(|this, _, _, cx| {
+                     .on_click(cx.listener(move |this, _, _, cx| {
                          this.circuit.update(cx, |circuit, cx| {
-                             circuit.swap_selected_operands();
-                             cx.notify();
+                             if circuit.is_selected(gate_id) {
+                                 circuit.swap_selected_operands();
+                                 cx.notify();
+                             }
                          });
                          cx.stop_propagation();
-                     }))
-             )
+                     })),
+             ))
      }
 
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.

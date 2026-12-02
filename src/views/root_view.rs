@@ -448,8 +448,15 @@ impl Render for RootView {
         let gate_settings_view = self.gate_settings_view.clone();
 
         let right_panel = match self.active_tab_ix {
-            0 => div().w_full().child(gate_settings_view),
-            _ => div().w_full().child(circuit_settings_view),
+            0 => div()
+                .id("gate-settings-scroll")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(gate_settings_view)
+                .into_any_element(),
+            _ => div().w_full().child(circuit_settings_view).into_any_element(),
         };
 
         div()
