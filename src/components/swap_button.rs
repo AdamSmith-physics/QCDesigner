@@ -1,7 +1,7 @@
 use gpui_kit::*;
 
 use super::cnot_button::symbol_button;
-use crate::layout::{Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
+use crate::layout::{SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
 use crate::utils::SwapStyle;
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
@@ -74,7 +74,11 @@ fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, scale: f32) -> SwapPa
         end: place(s.end),
     };
     SwapParts {
-        erase: wire_y.map(|y| DeviceRect { x: edges, y }),
+        // A little taller than the wire, so antialiasing leaves no halo.
+        erase: wire_y.map(|y| {
+            let margin = SWAP_ERASE_MARGIN * scale;
+            DeviceRect { x: edges, y: (y.0 - margin, y.1 + margin) }
+        }),
         strands: geometry.strands.map(strand),
         connector: DeviceRect {
             x,
@@ -175,6 +179,11 @@ mod tests {
                         assert_eq!(p.stroke_dp, stroke_dp(line_thickness, scale), "{case}");
                         assert_eq!(p.connector.x.1 - p.connector.x.0, p.stroke_dp, "{case}");
                         assert_eq!(p.connector.y, (wire(top).0, wire(bottom).1), "{case}");
+                        // The blanking patches cover each wire with a margin on both sides.
+                        for (rect, row) in p.erase.iter().zip([top, bottom]) {
+                            assert_eq!(rect.y, (wire(row).0 - scale, wire(row).1 + scale), "{case}");
+                            assert_eq!(rect.x.1 - rect.x.0, 40.0 * scale, "{case}");
+                        }
                         for v in [p.connector.x.0, p.connector.x.1, p.connector.y.0, p.connector.y.1] {
                             assert_eq!(v, v.round(), "{case}");
                         }

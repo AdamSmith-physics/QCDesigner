@@ -22,9 +22,18 @@ pub const CNOT_CONTROL_RADIUS_FRAC: f32 = 0.12;
 /// CNOT target circle radius (to the centre of its stroke) as a fraction of `gate_size`.
 pub const CNOT_TARGET_RADIUS_FRAC: f32 = 0.3;
 
-/// Width of the white break around an over-strand, as a multiple of the stroke
-/// width: the stroke plus a stroke-wide gap on either side.
-pub const SWAP_BREAK_FACTOR: f32 = 3.0;
+/// Smallest visible gap on each side of an over-strand's break, in logical px.
+pub const SWAP_MIN_GAP: f32 = 1.5;
+/// How far a white patch over an operand wire extends past each edge of the
+/// wire's stroke, in logical px, so antialiasing leaves no halo.
+pub const SWAP_ERASE_MARGIN: f32 = 1.0;
+
+/// Width of the white break around an over-strand: the stroke plus a gap of at
+/// least `SWAP_MIN_GAP` (or one stroke) on either side.
+pub fn swap_break_width(stroke: f32) -> f32 {
+    stroke + 2.0 * stroke.max(SWAP_MIN_GAP)
+}
+
 /// SWAP cross half-width as a fraction of `gate_size`: 85% of the CNOT target's.
 pub const SWAP_CROSS_RADIUS_FRAC: f32 = CNOT_TARGET_RADIUS_FRAC * 0.85;
 
@@ -231,7 +240,7 @@ pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2], style: SwapStyl
         connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
         // The strand leaving the top wire runs over the one leaving the bottom.
         strands: [strand(bottom, top), strand(top, bottom)],
-        break_width: settings.line_thickness * SWAP_BREAK_FACTOR,
+        break_width: swap_break_width(settings.line_thickness),
         stroke: settings.line_thickness,
     }
 }
@@ -426,6 +435,10 @@ mod tests {
         assert!(approx(a.x, b.x) && approx(a.y, b.y));
         assert!(approx(a.x, left + 20.0) && approx(a.y, layout.wire_ys[1]));
         assert!(approx(g.break_width, 3.0 * g.stroke));
+        // Thin lines keep a visible gap on each side; thick ones a stroke-wide gap.
+        for (stroke, expected) in [(0.5, 3.5), (1.0, 4.0), (1.5, 4.5), (2.0, 6.0), (5.0, 15.0)] {
+            assert!(approx(swap_break_width(stroke), expected), "{stroke}");
+        }
         // The hit region is still one rectangle over the span.
         assert_eq!(layout.hit_regions, vec![(g.bounds, id)]);
     }

@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
 
 use crate::{
-    layout::{GateShape, LabelSize, Rect, layout},
+    layout::{GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout},
     models::{Circuit, CircuitDocument},
     utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
 };
@@ -342,7 +342,9 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 // Blank the operand wires inside the element, then draw each
                 // strand on a white break; the over strand comes last.
                 for cross in &g.crosses {
-                    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{stroke}" fill="white"/>"#, g.bounds.x, cross.center.y - stroke / 2.0, g.bounds.width).unwrap();
+                    // Taller than the wire, so antialiasing leaves no halo.
+                    let half = stroke / 2.0 + SWAP_ERASE_MARGIN;
+                    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#, g.bounds.x, cross.center.y - half, g.bounds.width, 2.0 * half).unwrap();
                 }
                 for s in &g.strands {
                     let d = format!("M{} {}C{} {} {} {} {} {}", s.start.x, s.start.y, s.control_a.x, s.control_a.y, s.control_b.x, s.control_b.y, s.end.x, s.end.y);
@@ -567,8 +569,9 @@ mod tests {
         // Operand wires are blanked inside the 40 px element at x = 8.
         let rects: Vec<_> = root.children().filter(|n| n.has_tag_name("rect")).collect();
         assert_eq!(rects.len(), 2);
-        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("19"), Some("40")));
-        assert_eq!(rects[1].attribute("y"), Some("115"));
+        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("18"), Some("40")));
+        assert_eq!(rects[0].attribute("height"), Some("4"));
+        assert_eq!(rects[1].attribute("y"), Some("114"));
         // 3 wires, then white/black pairs: the strand leaving the bottom wire is under.
         let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).skip(3).collect();
         let look: Vec<_> = paths.iter().map(|p| (p.attribute("stroke").unwrap(), p.attribute("stroke-width").unwrap())).collect();
@@ -576,6 +579,34 @@ mod tests {
         assert_eq!(paths[0].attribute("d"), Some("M8 116C28 116 28 20 48 20"));
         assert_eq!(paths[2].attribute("d"), Some("M8 20C28 20 28 116 48 116"));
         assert!(root.children().all(|n| !n.has_tag_name("circle")));
+    }
+
+    #[test]
+    fn thin_and_thick_crossing_breaks_keep_a_visible_gap_inside_the_viewport() {
+        use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, LINE_THICKNESS_MAX};
+
+        let _guard = lock_ids();
+        for (stroke, break_width) in [(0.5, "3.5"), (1.0, "4"), (LINE_THICKNESS_MAX, "15")] {
+            let mut doc = CircuitDocument::new(2, 1).unwrap();
+            doc.render_settings.set_gate_size(GATE_SIZE_MIN.max(30.0));
+            doc.render_settings.set_line_thickness(stroke);
+            let id = doc.place(GateType::Swap, 0, vec![0, 1], "").unwrap();
+            doc.set_swap_style(id, SwapStyle::Crossing);
+            let svg = write_svg(&doc, &HashMap::new()).unwrap();
+            let xml = Document::parse(&svg).unwrap();
+            let white: Vec<_> = xml.root_element().children()
+                .filter(|n| n.attribute("stroke") == Some("white"))
+                .map(|n| n.attribute("stroke-width").unwrap())
+                .collect();
+            assert_eq!(white, [break_width, break_width], "stroke {stroke}");
+            // The gap on each side is at least 1.5 px, and the viewport still
+            // holds the wire strokes.
+            let bw: f32 = break_width.parse().unwrap();
+            assert!((bw - stroke) / 2.0 >= 1.5, "stroke {stroke}");
+            let view_box = xml.root_element().attribute("viewBox").unwrap();
+            let vb: Vec<f32> = view_box.split(' ').map(|v| v.parse().unwrap()).collect();
+            assert!(vb[0] <= -stroke / 2.0 && vb[1] <= -stroke / 2.0, "stroke {stroke}");
+        }
     }
 
     #[test]
