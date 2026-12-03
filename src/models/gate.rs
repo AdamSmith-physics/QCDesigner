@@ -1,4 +1,4 @@
-use crate::utils::{GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub struct Gate {
     pub render_latex: bool,
     /// Display style; only meaningful for a SWAP.
     pub(super) swap_style: SwapStyle,
+    pub(super) connection_style: ConnectionStyle,
 }
 
 impl Gate {
@@ -38,6 +39,10 @@ impl Gate {
 
     pub fn swap_style(&self) -> SwapStyle {
         self.swap_style
+    }
+
+    pub fn connection_style(&self) -> ConnectionStyle {
+        self.connection_style
     }
 
     pub fn operands(&self) -> &[usize] {

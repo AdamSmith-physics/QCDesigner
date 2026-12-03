@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
 
 /// Editable figure data, independent of windows, selection and rendering caches.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +149,7 @@ impl CircuitDocument {
             operation,
             render_latex: false,
             swap_style: SwapStyle::default(),
+            connection_style: ConnectionStyle::default(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -165,6 +166,12 @@ impl CircuitDocument {
     pub(crate) fn set_swap_style(&mut self, id: GateId, style: SwapStyle) {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Swap) {
             gate.swap_style = style;
+        }
+    }
+
+    pub(crate) fn set_connection_style(&mut self, id: GateId, style: ConnectionStyle) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| gate.operation().is_interaction_rotation()) {
+            gate.connection_style = style;
         }
     }
 

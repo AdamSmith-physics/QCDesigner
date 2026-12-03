@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{GateType, SwapStyle, dimensions::render_settings as limits},
+    utils::{ConnectionStyle, GateType, SwapStyle, dimensions::render_settings as limits},
 };
 
 const LEGACY_VERSION: u32 = 1;
@@ -43,6 +43,9 @@ struct ProjectGate {
     /// SWAP display style. Absent means Cross.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swap_style: Option<SwapStyle>,
+    /// Connection treatment for an interaction-rotation box. Missing defaults to WireBreaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_style: Option<ConnectionStyle>,
 }
 
 impl Project {
@@ -63,6 +66,7 @@ impl Project {
                     label: gate.label.clone(),
                     render_latex: gate.render_latex,
                     swap_style: (*gate.operation() == GateType::Swap).then(|| gate.swap_style()),
+                    connection_style: gate.operation().is_interaction_rotation().then(|| gate.connection_style()),
                 })
                 .collect(),
         }
@@ -148,7 +152,13 @@ impl Project {
                 "Unexpected swap_style for gate {}",
                 index + 1
             );
+            ensure!(
+                gate.operation.is_interaction_rotation() || gate.connection_style.is_none(),
+                "Unexpected connection_style for gate {}",
+                index + 1
+            );
             let swap_style = gate.swap_style.unwrap_or_default();
+            let connection_style = gate.connection_style.unwrap_or_default();
             let placement = match (self.version, &gate.operation, gate.control_count) {
                 (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
@@ -176,6 +186,7 @@ impl Project {
             })?;
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
+            document.set_connection_style(id, connection_style);
         }
         Ok(document)
     }
@@ -349,12 +360,22 @@ mod tests {
         for (column, operation) in [GateType::RXX, GateType::RYY, GateType::RZZ].into_iter().enumerate() {
             let id = document.place(operation, column, vec![2, 0], r"R_{XX}(\theta)").unwrap();
             document.set_gate_latex(id, true);
+            if column == 1 {
+                document.set_connection_style(id, ConnectionStyle::ConnectionMarkers);
+            }
         }
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored["version"], 5);
+        assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
+        assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+        let mut without_style = stored.clone();
+        without_style["gates"][0].as_object_mut().unwrap().remove("connection_style");
+        std::fs::write(&path, serde_json::to_vec(&without_style).unwrap()).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(reopened.gates().next().unwrap().connection_style(), ConnectionStyle::WireBreaks);
         let mut old = stored;
         old["version"] = serde_json::json!(4);
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();

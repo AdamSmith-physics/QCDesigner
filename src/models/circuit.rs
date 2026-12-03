@@ -8,7 +8,7 @@ use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{CnotRole, Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, GatePreset, SwapStyle, constants::{gate_button, gate_selector}};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, SwapStyle, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -450,6 +450,15 @@ impl Circuit {
         }
     }
 
+    pub fn set_selected_connection_style(&mut self, style: ConnectionStyle) {
+        let Some(id) = self.selected_gate().filter(|gate| gate.operation().is_interaction_rotation()).map(Gate::id) else { return };
+        let before = self.document.clone();
+        self.document.set_connection_style(id, style);
+        if self.document != before {
+            self.record(before);
+        }
+    }
+
     pub fn swap_selected_operands(&mut self) {
         if let Some(gate) = self.selected_gate().filter(|gate| {
             *gate.operation() == GateType::CNOT && gate.operands().len() == 2
@@ -886,6 +895,11 @@ mod tests {
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
 
             if matches!(preset.operation, GateType::RXX | GateType::RYY | GateType::RZZ) {
+                assert_eq!(circuit.selected_gate().unwrap().connection_style(), ConnectionStyle::WireBreaks);
+                assert_round_trip(&mut circuit, |c| c.set_selected_connection_style(ConnectionStyle::ConnectionMarkers));
+                assert!(circuit.restore(false));
+                assert_eq!(circuit.selected_gate().unwrap().connection_style(), ConnectionStyle::ConnectionMarkers);
+                assert_round_trip(&mut circuit, |c| { c.set_selected_connection_style(ConnectionStyle::WireBreaks); });
                 assert_round_trip(&mut circuit, |c| { c.apply_label("wide label"); });
                 assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(false));
             }

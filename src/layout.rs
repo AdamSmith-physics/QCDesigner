@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::models::{CircuitDocument, Gate, RenderSettings};
-use crate::utils::{Coordinate, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
 pub const LABEL_PADDING: f32 = 6.0;
@@ -124,6 +124,96 @@ pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
 /// padding and border, at least `gate_size`.
 pub fn box_width(settings: &RenderSettings, label: LabelSize) -> f32 {
     (label.width + 2.0 * (LABEL_PADDING + settings.line_thickness)).max(settings.gate_size)
+}
+
+/// Horizontal room around a spanning box reserved for wire breaks and edge tabs.
+pub const fn box_connection_padding(settings: &RenderSettings) -> f32 {
+    settings.line_thickness + 2.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxSide { Left, Right }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConnectionMarker {
+    pub edge_x: f32,
+    pub center_y: f32,
+    pub radius: f32,
+    pub side: BoxSide,
+}
+
+/// Reusable geometry for a labeled box spanning connected wires.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoxConnectionGeometry {
+    /// Total reserved extent, including symmetric clearance outside the box.
+    pub bounds: Rect,
+    pub gate_box: Rect,
+    pub wire_breaks: Vec<Rect>,
+    pub markers: Vec<ConnectionMarker>,
+}
+
+impl BoxConnectionGeometry {
+    pub fn translate(mut self, dx: f32, dy: f32) -> Self {
+        self.bounds = self.bounds.translate(dx, dy);
+        self.gate_box = self.gate_box.translate(dx, dy);
+        self.wire_breaks.iter_mut().for_each(|rect| *rect = rect.translate(dx, dy));
+        self.markers.iter_mut().for_each(|marker| { marker.edge_x += dx; marker.center_y += dy; });
+        self
+    }
+}
+
+/// Build box/connection geometry relative to the top-left of its full shell.
+pub fn box_connection_geometry(
+    settings: &RenderSettings,
+    operands: &[usize],
+    span: std::ops::RangeInclusive<usize>,
+    style: ConnectionStyle,
+    label: LabelSize,
+) -> BoxConnectionGeometry {
+    box_connection_geometry_of_width(settings, operands, span, style, box_width(settings, label))
+}
+
+/// As `box_connection_geometry`, using the width resolved by a live canvas flex layout.
+pub fn box_connection_geometry_of_width(
+    settings: &RenderSettings,
+    operands: &[usize],
+    span: std::ops::RangeInclusive<usize>,
+    style: ConnectionStyle,
+    width: f32,
+) -> BoxConnectionGeometry {
+    let top = *span.start();
+    let count = *span.end() - top + 1;
+    let pitch = row_pitch(settings);
+    let pad = box_connection_padding(settings);
+    let height = span_height(settings, count);
+    let box_x = pad;
+    let box_rect = Rect { x: box_x, y: 0.0, width, height };
+    let radius = (settings.line_thickness * 1.5)
+        .max(3.0)
+        .min(settings.gate_size * 0.45)
+        .min(pitch * 0.45);
+    let mut wire_breaks = Vec::new();
+    let mut markers = Vec::new();
+    for wire in top..=(*span.end()) {
+        let center_y = (wire - top) as f32 * pitch + settings.gate_size / 2.0;
+        if operands.contains(&wire) {
+            if style == ConnectionStyle::ConnectionMarkers {
+                // Keep marker fill inside the border so selected blue borders remain legible.
+                markers.push(ConnectionMarker { edge_x: box_x + settings.line_thickness, center_y, radius, side: BoxSide::Left });
+                markers.push(ConnectionMarker { edge_x: box_x + width - settings.line_thickness, center_y, radius, side: BoxSide::Right });
+            }
+        } else if style == ConnectionStyle::WireBreaks {
+            let gap_height = settings.line_thickness + 2.0;
+            wire_breaks.push(Rect { x: 0.0, y: center_y - gap_height / 2.0, width: pad, height: gap_height });
+            wire_breaks.push(Rect { x: box_x + width, y: center_y - gap_height / 2.0, width: pad, height: gap_height });
+        }
+    }
+    BoxConnectionGeometry {
+        bounds: Rect { x: 0.0, y: 0.0, width: width + 2.0 * pad, height },
+        gate_box: box_rect,
+        wire_breaks,
+        markers,
+    }
 }
 
 /// CNOT geometry relative to its own element, from the topmost operand wire
@@ -309,6 +399,7 @@ pub struct ColumnLayout {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GateShape {
     Box(Rect),
+    ConnectedBox(BoxConnectionGeometry),
     Cnot(CnotGeometry),
     Swap(SwapGeometry),
     Cz(CnotGeometry),
@@ -370,7 +461,10 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
         let width = gates
             .iter()
             .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
-            .map(|gate| box_width(settings, label_of(gate.id())))
+            .map(|gate| {
+                let width = box_width(settings, label_of(gate.id()));
+                if gate.operation().is_interaction_rotation() { width + 2.0 * box_connection_padding(settings) } else { width }
+            })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
         x += width + gap;
@@ -383,7 +477,13 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
     for gate in &gates {
         let column = columns[gate.column()];
         let top = *gate.span().start() as f32 * pitch;
-        let shape = if is_box(gate) {
+        let shape = if gate.operation().is_interaction_rotation() {
+            let geometry = box_connection_geometry(settings, gate.operands(), gate.span(), gate.connection_style(), label_of(gate.id()));
+            let shell_width = geometry.bounds.width;
+            let geometry = geometry.translate(column.x + (column.width - shell_width) / 2.0, top);
+            hit_regions.push((geometry.bounds, gate.id()));
+            GateShape::ConnectedBox(geometry)
+        } else if is_box(gate) {
             let w = box_width(settings, label_of(gate.id()));
             let rect = Rect {
                 x: column.x + (column.width - w) / 2.0,
@@ -493,14 +593,69 @@ mod tests {
             let id = doc.place(operation, column, vec![2, 0], "wide interaction label").unwrap();
             let sizes = HashMap::from([(id, LabelSize { width: 140.0, height: 18.0 })]);
             let drawn = layout(&doc, &sizes);
-            let GateShape::Box(rect) = &drawn.gates.iter().find(|gate| gate.id == id).unwrap().shape else {
+        let GateShape::ConnectedBox(geometry) = &drawn.gates.iter().find(|gate| gate.id == id).unwrap().shape else {
                 panic!("interaction rotations must render as boxes");
             };
-            assert_eq!(rect.height, span_height(&doc.render_settings, 3));
-            assert!(drawn.hit_regions.contains(&(*rect, id)));
-            assert!(drawn.columns[column].width >= rect.width);
+        assert_eq!(geometry.gate_box.height, span_height(&doc.render_settings, 3));
+        assert!(drawn.hit_regions.contains(&(geometry.bounds, id)));
+        assert!(drawn.columns[column].width >= geometry.bounds.width);
             assert!(!drawn.empty_cells.iter().any(|(cell, _)| cell.column == column));
         }
+    }
+
+    #[test]
+    fn connection_styles_keep_gap_and_marker_geometry_inside_reserved_extent() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        doc.render_settings.set_gate_size(10.0);
+        doc.render_settings.set_row_gap(1.0);
+        doc.render_settings.set_column_gap(1.0);
+        doc.render_settings.set_line_thickness(5.0);
+        let id = doc.place(GateType::RXX, 1, vec![2, 0], "theta").unwrap();
+        let left_gate = doc.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
+        let right_gate = doc.place(GateType::SingleQubit, 2, vec![1], "X").unwrap();
+        let sizes = HashMap::from([(id, LabelSize { width: 24.0, height: 12.0 })]);
+        let wire_breaks_layout = layout(&doc, &sizes);
+        let GateShape::ConnectedBox(wire_breaks) = &wire_breaks_layout.gates.iter().find(|g| g.id == id).unwrap().shape else { panic!("expected connected box"); };
+        assert_eq!(wire_breaks.wire_breaks.len(), 2);
+        assert!(wire_breaks.markers.is_empty());
+        let pad = box_connection_padding(&doc.render_settings);
+        assert_eq!(pad, 7.0);
+        let left_column = &wire_breaks_layout.columns[0];
+        let right_column = &wire_breaks_layout.columns[2];
+        assert!(wire_breaks.bounds.x >= left_column.x + left_column.width);
+        assert!(wire_breaks.bounds.x + wire_breaks.bounds.width <= right_column.x);
+        let visible_box = |id| match &wire_breaks_layout.gates.iter().find(|g| g.id == id).unwrap().shape {
+            GateShape::Box(rect) => *rect,
+            _ => panic!("expected neighbor box"),
+        };
+        let left_box = visible_box(left_gate);
+        let right_box = visible_box(right_gate);
+        assert!(wire_breaks.wire_breaks.iter().all(|gap| {
+            gap.x + gap.width <= left_box.x || gap.x >= left_box.x + left_box.width
+        }));
+        assert!(wire_breaks.wire_breaks.iter().all(|gap| {
+            gap.x + gap.width <= right_box.x || gap.x >= right_box.x + right_box.width
+        }));
+
+        doc.set_connection_style(id, ConnectionStyle::ConnectionMarkers);
+        let marker_layout = layout(&doc, &sizes);
+        let GateShape::ConnectedBox(markers) = &marker_layout.gates.iter().find(|g| g.id == id).unwrap().shape else { panic!("expected connected box"); };
+        assert!(markers.wire_breaks.is_empty());
+        assert_eq!(markers.markers.len(), 4);
+        assert!(markers.markers.iter().all(|marker| {
+            marker.edge_x >= markers.gate_box.x
+                && marker.edge_x <= markers.gate_box.x + markers.gate_box.width
+                && marker.center_y - marker.radius >= markers.gate_box.y
+                && marker.center_y + marker.radius <= markers.gate_box.y + markers.gate_box.height
+        }));
+        let wire_centers: Vec<_> = markers.markers.iter().map(|marker| marker.center_y).fold(Vec::new(), |mut ys, y| {
+            if ys.last().copied() != Some(y) { ys.push(y); }
+            ys
+        });
+        assert_eq!(wire_centers.len(), 2);
+        assert!(wire_centers[1] - wire_centers[0] > 2.0 * markers.markers[0].radius);
+        assert!(markers.markers.iter().all(|marker| marker.radius <= doc.render_settings.gate_size * 0.45));
     }
 
     fn cz(layout: &CircuitLayout, id: GateId) -> &CnotGeometry {

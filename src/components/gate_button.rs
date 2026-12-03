@@ -20,22 +20,15 @@ pub fn gate_button(
     on_click:    impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
 
+    let height = crate::layout::span_height(&render_settings, gate.span().count());
     div()
         .id(gate.id())
         .group("gate-button")
-        .p(dimensions::gate_button::LABEL_PADDING)
-        // Set explicitly, not inherited from the theme, so plain text matches
-        // the LaTeX label size.
-        .text_size(px(constants::LABEL_FONT_SIZE))
         .flex()
         .justify_center()
         .items_center()
         .min_w(px(render_settings.gate_size))
-        .h(px(crate::layout::span_height(&render_settings, gate.span().count())))
-        .rounded(px(render_settings.corner_radius))
-        .border(px(render_settings.line_thickness))
-        .border_color(constants::BUTTON_FG)
-        .bg(constants::BUTTON_BG)
+        .h(px(height))
         .when(!is_selected, |this| {
             this
                 .hover(|style| {
@@ -47,14 +40,34 @@ pub fn gate_button(
         .when(is_selected, |this| {
             this
                 .shadow(vec![constants::BOX_BORDER])
-                .border_color(constants::BUTTON_SELECTED)
         })
         .cursor_pointer()
-        .child(if gate.render_latex {
-            latex_label.clone().into_any_element()
-        } else {
-            gate.label.clone().into_any_element()
-        })
+        .child(gate_box_body(render_settings, gate, latex_label, is_selected, height))
         .on_click(on_click)
+        .into_any_element()
+}
+
+/// Shared visible gate-box styling used by ordinary and spanning boxes.
+pub(crate) fn gate_box_body(
+    render_settings: RenderSettings,
+    gate: &Gate,
+    latex_label: &Entity<LatexLabel>,
+    is_selected: bool,
+    height: f32,
+) -> AnyElement {
+    div()
+        .flex_none()
+        .p(dimensions::gate_button::LABEL_PADDING)
+        .text_size(px(constants::LABEL_FONT_SIZE))
+        .flex()
+        .justify_center()
+        .items_center()
+        .min_w(px(render_settings.gate_size))
+        .h(px(height))
+        .rounded(px(render_settings.corner_radius))
+        .border(px(render_settings.line_thickness))
+        .border_color(if is_selected { constants::BUTTON_SELECTED } else { constants::BUTTON_FG })
+        .bg(constants::BUTTON_BG)
+        .child(if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() })
         .into_any_element()
 }

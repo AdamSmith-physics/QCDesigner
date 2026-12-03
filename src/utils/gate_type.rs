@@ -50,6 +50,10 @@ impl GateType {
         matches!(self, Self::Swap | Self::CZ | Self::ControlledPhase | Self::CNOT)
     }
 
+    pub fn is_interaction_rotation(&self) -> bool {
+        matches!(self, Self::RXX | Self::RYY | Self::RZZ)
+    }
+
     pub fn accepts_operand_count(&self, count: usize) -> bool {
         match self {
             Self::SingleQubit | Self::Measurement | Self::Reset => count == 1,
@@ -69,4 +73,15 @@ pub enum SwapStyle {
     Cross,
     /// The two wires trade places along crossing splines.
     Crossing,
+}
+
+/// How a labeled spanning box meets its operand wires and wires passing through it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStyle {
+    /// Leave visible breaks in passing wires on both sides of the box.
+    #[default]
+    WireBreaks,
+    /// Mark operand wires with semicircular tabs at each side of the box.
+    ConnectionMarkers,
 }

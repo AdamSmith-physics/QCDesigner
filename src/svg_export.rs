@@ -293,6 +293,14 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     view_bottom = view_bottom.max(center + half_height);
                 }
             }
+            GateShape::ConnectedBox(geometry) => {
+                if let Some(label) = labels.get(&gate.id) {
+                    let center = geometry.gate_box.y + geometry.gate_box.height / 2.0;
+                    let half_height = label.size().height / 2.0;
+                    view_y = view_y.min(center - half_height);
+                    view_bottom = view_bottom.max(center + half_height);
+                }
+            }
             GateShape::Cnot(geometry) => {
                 for target in &geometry.targets {
                     let radius = target.radius + geometry.stroke / 2.0;
@@ -357,6 +365,36 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
                 }
             }
+            GateShape::ConnectedBox(geometry) => {
+                for gap in &geometry.wire_breaks {
+                    write!(
+                        svg,
+                        r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#,
+                        gap.x, gap.y, gap.width, gap.height
+                    ).unwrap();
+                }
+                write_box(&mut svg, geometry.gate_box, &settings);
+                if let Some(label) = labels.get(&gate.id) {
+                    let b = geometry.gate_box;
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
+                }
+                for marker in &geometry.markers {
+                    let sweep = if marker.side == crate::layout::BoxSide::Left { 1 } else { 0 };
+                    writeln!(
+                        svg,
+                        r#"<path d="M{} {}A{} {} 0 0 {} {} {}L{} {}Z" fill="black"/>"#,
+                        marker.edge_x,
+                        marker.center_y - marker.radius,
+                        marker.radius,
+                        marker.radius,
+                        sweep,
+                        marker.edge_x,
+                        marker.center_y + marker.radius,
+                        marker.edge_x,
+                        marker.center_y - marker.radius,
+                    ).unwrap();
+                }
+            }
             GateShape::Cnot(g) => {
                 let x = g.connector.x;
                 write!(svg, r#"<path d="M{x} {}V{}"#, g.connector.y_start, g.connector.y_end).unwrap();
@@ -416,7 +454,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{models::test_support::lock_ids, utils::latex_renderer::latex_to_svg};
+    use crate::{models::test_support::lock_ids, utils::{ConnectionStyle, latex_renderer::latex_to_svg}};
     use roxmltree::Document;
 
     #[test]
@@ -448,18 +486,37 @@ mod tests {
     #[test]
     fn interaction_rotations_export_as_labeled_spanning_boxes() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::default();
-        let id = document.place(GateType::RZZ, 0, vec![2, 0], r"R_{ZZ}(\theta)").unwrap();
-        document.set_gate_latex(id, true);
-        let math = latex_to_svg(r"R_{ZZ}(\theta)", LABEL_FONT_SIZE).unwrap();
-        let labels = HashMap::from([(id, Label::Math {
-            size: LabelSize { width: math.width_pt, height: math.height_pt },
-            svg: math.svg_bytes.into(),
-        })]);
-        let svg = write_svg(&document, &labels).unwrap();
-        assert!(svg.contains("<g"));
-        assert!(svg.contains("<rect"));
-        assert!(svg.contains("viewBox"));
+        for (operation, subscript) in [(GateType::RXX, "XX"), (GateType::RYY, "YY"), (GateType::RZZ, "ZZ")] {
+            for style in [ConnectionStyle::WireBreaks, ConnectionStyle::ConnectionMarkers] {
+                let mut document = CircuitDocument::default();
+                document.render_settings.set_gate_size(10.0);
+                document.render_settings.set_row_gap(1.0);
+                document.render_settings.set_column_gap(1.0);
+                document.render_settings.set_line_thickness(5.0);
+                document.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
+                document.place(GateType::SingleQubit, 2, vec![1], "X").unwrap();
+                let label = format!(r"R_{{{subscript}}}(\theta)");
+                let id = document.place(operation.clone(), 1, vec![2, 0], &label).unwrap();
+                document.set_gate_latex(id, true);
+                document.set_connection_style(id, style);
+                let math = latex_to_svg(&label, LABEL_FONT_SIZE).unwrap();
+                let labels = HashMap::from([(id, Label::Math {
+                    size: LabelSize { width: math.width_pt, height: math.height_pt },
+                    svg: math.svg_bytes.into(),
+                })]);
+                let svg = write_svg(&document, &labels).unwrap();
+                assert!(svg.contains("<g"));
+                assert!(svg.contains("viewBox"));
+                match style {
+                    ConnectionStyle::WireBreaks => assert_eq!(svg.matches("fill=\"white\"/>").count(), 2),
+                    ConnectionStyle::ConnectionMarkers => {
+                        assert_eq!(svg.matches("fill=\"black\"/>").count(), 4);
+                        assert!(svg.contains("A4.5 4.5 0 0 1"));
+                        assert!(svg.contains("A4.5 4.5 0 0 0"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

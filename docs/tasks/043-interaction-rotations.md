@@ -23,3 +23,11 @@ Run cargo test --locked, cargo check --locked, and git diff --check. Add focused
 ## Risks and implementation notes
 
 Reuse pair placement, wire pickers and existing gate-box styling. Keep the canvas flex grid and shared logical geometry aligned. Hold the test gate-ID lock in tests that place gates.
+
+## Connection styles
+
+Make operand wires distinguishable from unconnected wires that pass through a spanning box. Add a per-gate Style choice using the SWAP control pattern. Default to **Wire breaks**, with a clear gap between each unconnected wire and both sides of the box. Size the gap and its vertical clearance to stay legible at maximum stroke thickness. Offer **Connection markers**, with black semicircular tabs at the entrance and exit of each connected wire. Keep connected wires intact in either style. Keep the gate box border and label legible, including when selected or hovered.
+
+Apply the same connection geometry in the canvas and SVG. Check close neighboring gates and tight spacing so an indicator cannot corrupt neighboring symbols. Preserve selection, full span reservation, and logical operands. Persist style in version 5, defaulting files without the field to Wire breaks, and make style changes undoable. Keep the shared drawing rules usable by the upcoming general multi-qubit block without adding that gate here.
+
+Verify a rotation on adjacent wires and another with one or more intermediate wires, both styles, all three presets, maximum line thickness, and SVG and project round trips. Check the canvas where feasible and record any visual checks still outstanding.
