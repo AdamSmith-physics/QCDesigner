@@ -31,3 +31,5 @@ Make operand wires distinguishable from unconnected wires that pass through a sp
 Apply the same connection geometry in the canvas and SVG. Check close neighboring gates and tight spacing so an indicator cannot corrupt neighboring symbols. Preserve selection, full span reservation, and logical operands. Persist style in version 5, defaulting files without the field to Wire breaks, and make style changes undoable. Keep the shared drawing rules usable by the upcoming general multi-qubit block without adding that gate here.
 
 Verify a rotation on adjacent wires and another with one or more intermediate wires, both styles, all three presets, maximum line thickness, and SVG and project round trips. Check the canvas where feasible and record any visual checks still outstanding.
+
+Cap interaction-box corner radius against the marker footprint so endpoint tabs stay on straight box edges at minimum gate size and maximum line thickness. Use the same effective radius for canvas and SVG; ordinary single-wire boxes retain their existing corner setting.

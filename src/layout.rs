@@ -131,6 +131,19 @@ pub const fn box_connection_padding(settings: &RenderSettings) -> f32 {
     settings.line_thickness + 2.0
 }
 
+fn box_connection_marker_radius(settings: &RenderSettings) -> f32 {
+    (settings.line_thickness * 1.5)
+        .max(3.0)
+        .min(settings.gate_size * 0.45)
+        .min(row_pitch(settings) * 0.45)
+}
+
+/// Cap spanning-box corners so operand marker footprints remain on straight edges.
+pub fn box_connection_corner_radius(settings: &RenderSettings) -> f32 {
+    let marker_radius = box_connection_marker_radius(settings);
+    settings.corner_radius.min((settings.gate_size / 2.0 - marker_radius).max(0.0))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxSide { Left, Right }
 
@@ -188,10 +201,7 @@ pub fn box_connection_geometry_of_width(
     let height = span_height(settings, count);
     let box_x = pad;
     let box_rect = Rect { x: box_x, y: 0.0, width, height };
-    let radius = (settings.line_thickness * 1.5)
-        .max(3.0)
-        .min(settings.gate_size * 0.45)
-        .min(pitch * 0.45);
+    let radius = box_connection_marker_radius(settings);
     let mut wire_breaks = Vec::new();
     let mut markers = Vec::new();
     for wire in top..=(*span.end()) {
@@ -611,6 +621,7 @@ mod tests {
         doc.render_settings.set_row_gap(1.0);
         doc.render_settings.set_column_gap(1.0);
         doc.render_settings.set_line_thickness(5.0);
+        doc.render_settings.set_corner_radius(50.0);
         let id = doc.place(GateType::RXX, 1, vec![2, 0], "theta").unwrap();
         let left_gate = doc.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
         let right_gate = doc.place(GateType::SingleQubit, 2, vec![1], "X").unwrap();
@@ -621,6 +632,7 @@ mod tests {
         assert!(wire_breaks.markers.is_empty());
         let pad = box_connection_padding(&doc.render_settings);
         assert_eq!(pad, 7.0);
+        assert_eq!(box_connection_corner_radius(&doc.render_settings), 0.5);
         let left_column = &wire_breaks_layout.columns[0];
         let right_column = &wire_breaks_layout.columns[2];
         assert!(wire_breaks.bounds.x >= left_column.x + left_column.width);

@@ -22,6 +22,7 @@ pub fn box_connection_button(
     let operands = gate.operands().to_vec();
     let span = gate.span();
     let settings_for_paint = settings;
+    let box_settings = RenderSettings { corner_radius: layout::box_connection_corner_radius(&settings), ..settings };
     let span_for_gaps = span.clone();
     let operands_for_gaps = operands.clone();
     let gap_paint = canvas(
@@ -68,10 +69,10 @@ pub fn box_connection_button(
         },
     ).absolute().top_0().left_0().right_0().bottom_0();
 
-    let gate_box = gate_box_body(settings, gate, latex_label, is_selected, height);
+    let gate_box = gate_box_body(box_settings, gate, latex_label, is_selected, height);
     let gate_frame = div()
         .relative()
-        .rounded(px(settings.corner_radius))
+        .rounded(px(box_settings.corner_radius))
         .overflow_hidden()
         .when(!is_selected, |this| this.hover(|style| style.shadow(vec![constants::BOX_SHADOW])))
         .when(is_selected, |this| this.shadow(vec![constants::BOX_BORDER]))
@@ -79,7 +80,7 @@ pub fn box_connection_button(
         .child(marker_paint)
         .child(div()
             .absolute().top_0().left_0().right_0().bottom_0()
-            .rounded(px(settings.corner_radius))
+            .rounded(px(box_settings.corner_radius))
             .border(px(settings.line_thickness))
             .border_color(if is_selected { constants::BUTTON_SELECTED } else { constants::BUTTON_FG }));
 

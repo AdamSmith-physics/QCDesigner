@@ -359,7 +359,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             let pitch = row_pitch(&settings);
             for gaps in geometry.wire_breaks.chunks_exact(2) {
                 let center_y = gaps[0].y + gaps[0].height / 2.0;
-                let row = ((center_y - geometry.bounds.y - settings.gate_size / 2.0) / pitch).round() as usize;
+                let row = ((center_y - settings.gate_size / 2.0) / pitch).round() as usize;
                 if row < wire_gaps.len() {
                     wire_gaps[row].push((geometry.bounds.x, geometry.bounds.x + geometry.bounds.width));
                 }
@@ -396,7 +396,11 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 }
             }
             GateShape::ConnectedBox(geometry) => {
-                write_box(&mut svg, geometry.gate_box, &settings);
+                let connection_settings = RenderSettings {
+                    corner_radius: crate::layout::box_connection_corner_radius(&settings),
+                    ..settings
+                };
+                write_box(&mut svg, geometry.gate_box, &connection_settings);
                 if let Some(label) = labels.get(&gate.id) {
                     let b = geometry.gate_box;
                     label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
@@ -404,7 +408,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 if !geometry.markers.is_empty() {
                     let clip_id = format!("box-connection-clip-{index}");
                     let bounds = geometry.gate_box;
-                    let radius = settings.corner_radius.min(bounds.width.min(bounds.height) / 2.0);
+                    let radius = connection_settings.corner_radius.min(bounds.width.min(bounds.height) / 2.0);
                     writeln!(
                         svg,
                         r#"<defs><clipPath id="{clip_id}"><rect x="{}" y="{}" width="{}" height="{}" rx="{radius}"/></clipPath></defs>"#,
@@ -428,7 +432,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                         ).unwrap();
                     }
                     svg.push_str("</g>\n");
-                    write_box_outline(&mut svg, geometry.gate_box, &settings);
+                    write_box_outline(&mut svg, geometry.gate_box, &connection_settings);
                 }
             }
             GateShape::Cnot(g) => {
@@ -561,13 +565,44 @@ mod tests {
                         assert!(svg.contains("A4.5 4.5 0 0 1"));
                         assert!(svg.contains("A4.5 4.5 0 0 0"));
                         assert!(svg.contains("clipPath"));
-                        assert!(svg.contains("rx=\"16\""));
+                        assert!(svg.contains("rx=\"0.5\""));
                         assert!(svg.contains("fill=\"none\" stroke=\"black\""));
                         assert_eq!(wire_segments, 3);
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn wire_breaks_use_global_rows_for_nonzero_span_starts() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(5, 3).unwrap();
+        document.place(GateType::SingleQubit, 0, vec![3], "H").unwrap();
+        document.place(GateType::SingleQubit, 2, vec![3], "X").unwrap();
+        let id = document.place(GateType::RYY, 1, vec![4, 2], r"R_{YY}(\theta)").unwrap();
+        document.set_gate_latex(id, true);
+        let math = latex_to_svg(r"R_{YY}(\theta)", LABEL_FONT_SIZE).unwrap();
+        let labels = HashMap::from([(id, Label::Math {
+            size: LabelSize { width: math.width_pt, height: math.height_pt },
+            svg: math.svg_bytes.into(),
+        })]);
+        let svg = write_svg(&document, &labels).unwrap();
+        let parsed = Document::parse(&svg).unwrap();
+        let logical = layout(&document, &labels.iter().map(|(&id, label)| (id, label.size())).collect());
+        let segments_at_row = |row: usize| parsed.descendants().filter(|node| {
+            if !node.has_tag_name("path") || node.attribute("stroke") != Some("black") {
+                return false;
+            }
+            let Some(path) = node.attribute("d") else { return false };
+            let Some((_, coordinates)) = path.strip_prefix('M').and_then(|path| path.split_once(' ')) else { return false };
+            let Some((y, _)) = coordinates.split_once('H') else { return false };
+            y.parse::<f32>().is_ok_and(|y| (y - logical.wire_ys[row]).abs() < 1e-4)
+        }).count();
+
+        assert_eq!(segments_at_row(2), 1, "connected top wire remains present");
+        assert_eq!(segments_at_row(3), 2, "the unconnected wire has a transparent gap");
+        assert_eq!(segments_at_row(4), 1, "connected bottom wire remains present");
     }
 
     #[test]
