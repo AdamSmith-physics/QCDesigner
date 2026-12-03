@@ -32,12 +32,14 @@ impl GateType {
         }
     }
 
-    /// Two symmetric wires joined by a connector, with no control/target roles.
+    /// Two distinct wires joined by a connector: SWAP and CZ (symmetric, so
+    /// order carries no meaning) and controlled phase (control first, then target).
     pub fn is_wire_pair(&self) -> bool {
         matches!(self, Self::Swap | Self::CZ | Self::ControlledPhase)
     }
 
-    /// Drawn as dots on a connector, a spanning element rather than a box.
+    /// Drawn as a spanning element (dots, crosses or a control joined to a
+    /// gate box) rather than a plain gate box.
     pub fn is_symbol(&self) -> bool {
         self.is_wire_pair() || *self == Self::CNOT
     }
