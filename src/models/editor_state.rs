@@ -53,9 +53,9 @@ impl EditorState {
         label: &str,
     ) -> Option<GateId> {
         let cell = self.pending?;
-        let operands = match operation {
+        let operands = match &operation {
             GateType::CNOT => vec![cell.row, document.cnot_target(cell)?],
-            GateType::Swap => vec![cell.row, document.swap_partner(cell)?],
+            op if op.is_wire_pair() => vec![cell.row, document.pair_partner(op, cell)?],
             _ => vec![cell.row],
         };
         let id = document.place(operation, cell.column, operands, label).ok()?;
@@ -234,6 +234,25 @@ mod tests {
         state.click_empty_cell(cell(0, 0));
         let below = state.place_at_pending(&mut doc, GateType::Swap, "").unwrap();
         assert_eq!(doc.gate(below).unwrap().operands(), [0, 1]);
+    }
+
+    #[test]
+    fn placing_cz_and_controlled_phase_uses_pending_wire_first_and_nearest_free_partner() {
+        let _guard = lock_ids();
+        for operation in [GateType::CZ, GateType::ControlledPhase] {
+            let mut doc = CircuitDocument::default();
+            let mut state = EditorState::default();
+            state.click_empty_cell(cell(2, 1));
+            let id = state.place_at_pending(&mut doc, operation.clone(), "").unwrap();
+            assert_eq!((state.selected(), state.pending()), (Some(id), None));
+            assert_eq!(doc.gate(id).unwrap().operands(), [2, 1]);
+            state.click_empty_cell(cell(0, 1));
+            assert!(state.place_at_pending(&mut doc, operation.clone(), "").is_none());
+            assert_eq!(state.pending(), Some(cell(0, 1)));
+            state.click_empty_cell(cell(0, 0));
+            let below = state.place_at_pending(&mut doc, operation.clone(), "").unwrap();
+            assert_eq!(doc.gate(below).unwrap().operands(), [0, 1]);
+        }
     }
 
     #[test]

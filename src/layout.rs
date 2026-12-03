@@ -245,6 +245,61 @@ pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2], style: SwapStyl
     }
 }
 
+/// CZ geometry relative to its own element, from the topmost of its two
+/// distinct wires to the bottommost: a control dot on each wire joined by a
+/// connector, as a CNOT without targets. Operand order carries no meaning.
+pub fn cz_symbol(settings: &RenderSettings, wires: [usize; 2]) -> CnotGeometry {
+    cnot_symbol(settings, &[wires[0].min(wires[1]), wires[0].max(wires[1])], &[])
+}
+
+/// Controlled-phase geometry: a control dot on one wire joined by a connector
+/// to a gate box on the other, which holds the label. `symbol` is the dot and
+/// connector (a CNOT control without targets) in an element as wide as the box;
+/// `gate_box` is the box, drawn like a single-qubit gate box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlledPhaseGeometry {
+    pub symbol: CnotGeometry,
+    pub gate_box: Rect,
+}
+
+impl ControlledPhaseGeometry {
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        Self { symbol: self.symbol.translate(dx, dy), gate_box: self.gate_box.translate(dx, dy) }
+    }
+}
+
+/// Controlled-phase geometry relative to its own element, spanning the control
+/// and target wires (`wires` is `[control, target]`). The element is as wide as
+/// a gate box holding `label`; the dot is on its horizontal centre. The
+/// connector runs from the dot to the box's edge, ending half a stroke inside
+/// the box's border so it meets it with no gap.
+pub fn controlled_phase_symbol(settings: &RenderSettings, wires: [usize; 2], label: LabelSize) -> ControlledPhaseGeometry {
+    controlled_phase_symbol_of_width(settings, wires, box_width(settings, label))
+}
+
+/// As `controlled_phase_symbol` for an element already known to be `width` wide.
+pub fn controlled_phase_symbol_of_width(settings: &RenderSettings, wires: [usize; 2], width: f32) -> ControlledPhaseGeometry {
+    let [control, target] = wires;
+    let top = control.min(target);
+    let bottom = control.max(target);
+    let gs = settings.gate_size;
+    let height = span_height(settings, bottom - top + 1);
+    let center_y = |wire: usize| (wire - top) as f32 * row_pitch(settings) + gs / 2.0;
+    let x = width / 2.0;
+    let half = settings.line_thickness / 2.0;
+    let (box_y, y_start, y_end) = if target > control {
+        (height - gs, center_y(control), height - gs + half)
+    } else {
+        (0.0, gs - half, center_y(control))
+    };
+    let mut symbol = cnot_symbol(settings, &[control], &[]);
+    symbol.bounds.width = width;
+    symbol.bounds.height = height;
+    symbol.controls[0].center = Point { x, y: center_y(control) };
+    symbol.connector = Segment { x, y_start, y_end };
+    ControlledPhaseGeometry { symbol, gate_box: Rect { x: 0.0, y: box_y, width, height: gs } }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColumnLayout {
     pub x: f32,
@@ -256,6 +311,8 @@ pub enum GateShape {
     Box(Rect),
     Cnot(CnotGeometry),
     Swap(SwapGeometry),
+    Cz(CnotGeometry),
+    ControlledPhase(ControlledPhaseGeometry),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -286,8 +343,12 @@ impl CircuitLayout {
     }
 }
 
+fn is_controlled_phase(gate: &Gate) -> bool {
+    *gate.operation() == GateType::ControlledPhase
+}
+
 fn is_box(gate: &Gate) -> bool {
-    !matches!(gate.operation(), GateType::CNOT | GateType::Swap)
+    !gate.operation().is_symbol()
 }
 
 /// Compute the geometry of `document`. Gates missing from `label_sizes` are
@@ -308,7 +369,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
     for column in 0..document.columns() {
         let width = gates
             .iter()
-            .filter(|gate| gate.column() == column && is_box(gate))
+            .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
             .map(|gate| box_width(settings, label_of(gate.id())))
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
@@ -332,6 +393,17 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             };
             hit_regions.push((rect, gate.id()));
             GateShape::Box(rect)
+        } else if is_controlled_phase(gate) {
+            let geometry = controlled_phase_symbol(settings, gate.pair_wires(), label_of(gate.id()));
+            let width = geometry.symbol.bounds.width;
+            let geometry = geometry.translate(column.x + (column.width - width) / 2.0, top);
+            hit_regions.push((geometry.symbol.bounds, gate.id()));
+            GateShape::ControlledPhase(geometry)
+        } else if *gate.operation() == GateType::CZ {
+            let geometry = cz_symbol(settings, gate.pair_wires())
+                .translate(column.x + (column.width - gs) / 2.0, top);
+            hit_regions.push((geometry.bounds, gate.id()));
+            GateShape::Cz(geometry)
         } else if *gate.operation() == GateType::Swap {
             let geometry = swap_symbol(settings, gate.swap_wires(), gate.swap_style())
                 .translate(column.x + (column.width - gs) / 2.0, top);
@@ -411,6 +483,105 @@ mod tests {
         assert_eq!(layout.gate_at_point(Point { x: 100.0, y: 68.0 }), None);
         assert_eq!(layout.columns[1].width, 40.0);
         assert!(!layout.empty_cells.iter().any(|(cell, _)| cell.column == 1));
+    }
+
+    fn cz(layout: &CircuitLayout, id: GateId) -> &CnotGeometry {
+        match &layout.gates.iter().find(|g| g.id == id).unwrap().shape {
+            GateShape::Cz(geometry) => geometry,
+            _ => panic!("expected a CZ"),
+        }
+    }
+
+    fn cphase(layout: &CircuitLayout, id: GateId) -> &ControlledPhaseGeometry {
+        match &layout.gates.iter().find(|g| g.id == id).unwrap().shape {
+            GateShape::ControlledPhase(geometry) => geometry,
+            _ => panic!("expected a controlled phase"),
+        }
+    }
+
+    #[test]
+    fn cz_geometry_hit_region_and_reserved_span() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::CZ, 1, vec![2, 0], "").unwrap();
+        // A label size for a CZ is ignored: it has no label.
+        let sizes = HashMap::from([(id, LabelSize { width: 90.0, height: 16.0 })]);
+        let layout = layout(&doc, &sizes);
+        let g = cz(&layout, id);
+        assert_eq!(g.bounds, Rect { x: 56.0, y: 0.0, width: 40.0, height: 136.0 });
+        assert_eq!(g.controls.len(), 2);
+        assert!(g.targets.is_empty());
+        // Reversed operands give the same symbol: dots on wires 0 and 2.
+        assert!(approx(g.controls[0].center.y, layout.wire_ys[0]) && approx(g.controls[1].center.y, layout.wire_ys[2]));
+        assert!(approx(g.controls[0].center.x, 76.0) && approx(g.connector.x, 76.0));
+        assert!(approx(g.controls[0].radius, CNOT_CONTROL_RADIUS_FRAC * 40.0));
+        assert!(approx(g.connector.y_start, 20.0) && approx(g.connector.y_end, 116.0));
+        assert_eq!(layout.hit_regions, vec![(g.bounds, id)]);
+        assert_eq!(layout.gate_at_point(Point { x: 60.0, y: 68.0 }), Some(id));
+        assert_eq!(layout.gate_at_point(Point { x: 100.0, y: 68.0 }), None);
+        assert_eq!(layout.columns[1].width, 40.0);
+        assert!(!layout.empty_cells.iter().any(|(cell, _)| cell.column == 1));
+    }
+
+    #[test]
+    fn controlled_phase_is_a_dot_joined_to_a_gate_box_on_the_target_row() {
+        let _guard = lock_ids();
+        for (control, target) in [(0, 2), (2, 0), (0, 1), (1, 0)] {
+            let mut doc = CircuitDocument::default();
+            let id = doc.place(GateType::ControlledPhase, 1, vec![control, target], r"\phi").unwrap();
+            let label = LabelSize { width: 10.0, height: 16.0 };
+            let layout = layout(&doc, &HashMap::from([(id, label)]));
+            let g = cphase(&layout, id);
+            let rows = control.abs_diff(target) + 1;
+            let top = control.min(target) as f32 * 48.0;
+            // Same width rule as a gate box: 10 + 2 * (6 + 2) = 26, at least gate_size.
+            assert_eq!(g.symbol.bounds, Rect { x: 56.0, y: top, width: 40.0, height: span_height(&doc.render_settings, rows) });
+            // The box is a gate box on the target row, filling the element's width.
+            let box_top = layout.wire_ys[target] - 20.0;
+            assert_eq!(g.gate_box, Rect { x: 56.0, y: box_top, width: 40.0, height: 40.0 });
+            // The dot is on the element's centre line, in the control row.
+            assert!(approx(g.symbol.controls[0].center.x, 76.0));
+            assert!(approx(g.symbol.controls[0].center.y, layout.wire_ys[control]));
+            assert!(g.symbol.targets.is_empty());
+            // The connector runs from the dot to half a stroke inside the box's near edge.
+            let (start, end) = (g.symbol.connector.y_start, g.symbol.connector.y_end);
+            assert!(start < end);
+            if target > control {
+                assert!(approx(start, layout.wire_ys[control]) && approx(end, box_top + 1.0));
+            } else {
+                assert!(approx(start, box_top + 40.0 - 1.0) && approx(end, layout.wire_ys[control]));
+            }
+            assert_eq!(layout.hit_regions, vec![(g.symbol.bounds, id)]);
+            assert_eq!(layout.empty_cells.iter().filter(|(c, _)| c.column == 1).count(), 3 - rows);
+        }
+    }
+
+    #[test]
+    fn controlled_phase_width_follows_the_label_and_stays_centred_in_its_column() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::ControlledPhase, 1, vec![0, 2], r"\phi").unwrap();
+        let h = doc.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+        let narrow = layout(&doc, &HashMap::from([(id, LabelSize { width: 8.0, height: 16.0 })]));
+        let wide = layout(&doc, &HashMap::from([(id, LabelSize { width: 60.0, height: 20.0 })]));
+        // Never narrower than gate_size; otherwise label + 2 * (padding + border).
+        assert_eq!(narrow.columns[1].width, 40.0);
+        let g = cphase(&wide, id);
+        assert_eq!(wide.columns[1].width, 76.0);
+        assert_eq!(g.symbol.bounds.width, 76.0);
+        assert_eq!(g.gate_box.width, 76.0);
+        assert_eq!(wide.columns[2].x - narrow.columns[2].x, 36.0);
+        assert!(wide.gates.iter().any(|g| g.id == h));
+        // The dot is on the column's centre line, as other gates' centres are.
+        assert!(approx(g.symbol.controls[0].center.x, wide.columns[1].x + 38.0));
+        // The column is as wide as the widest box gate, as for any box.
+        let mut doc2 = CircuitDocument::default();
+        let a = doc2.place(GateType::ControlledPhase, 0, vec![0, 1], "a").unwrap();
+        let wide2 = layout(&doc2, &HashMap::from([(a, LabelSize { width: 60.0, height: 16.0 })]));
+        assert_eq!(wide2.columns[0].width, 76.0);
+        // The whole element, label included, is the hit region.
+        assert_eq!(wide.gate_at_point(Point { x: g.gate_box.x + 70.0, y: g.gate_box.y + 5.0 }), Some(id));
+        assert_eq!(wide.gate_at_point(Point { x: g.gate_box.x + 5.0, y: 68.0 }), Some(id));
     }
 
     #[test]

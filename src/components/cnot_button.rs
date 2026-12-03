@@ -26,24 +26,28 @@ pub fn cnot_button(
     let (controls, targets) = gate.cnot_wires();
     let geometry = cnot_symbol(&render_settings, controls, targets);
     let size = geometry.bounds;
-    symbol_button(gate, size, render_settings, is_selected, false, on_click, move |window, origin| {
-        paint_cnot(window, origin, &geometry, constants::BUTTON_FG)
+    symbol_button(gate, size, render_settings, is_selected, false, None, on_click, move |window, bounds| {
+        paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
     })
 }
 
-/// The grid element shared by multi-row symbols (CNOT, SWAP): sizing, hover
-/// and selected styling, and the click target. `paint` draws the symbol at the
-/// element's origin. With `border_on_top` the selected border is an overlay
-/// drawn after the symbol, so symbol parts (such as white breaks) cannot
-/// cover it; otherwise it is the element's own border.
+/// The grid element shared by multi-row symbols (CNOT, SWAP, CZ, controlled
+/// phase): sizing, hover and selected styling, and the click target. `paint`
+/// draws the symbol at the element's origin. With `border_on_top` the selected
+/// border is an overlay drawn after the symbol, so symbol parts (such as white
+/// breaks or a gate box) cannot cover it; otherwise it is the element's own
+/// border. A `body` is laid out in the element after the symbol, and widens it
+/// beyond `size.width`, which is then only a minimum (a controlled phase's box
+/// and label).
 pub(super) fn symbol_button(
     gate: &Gate,
     size: crate::layout::Rect,
     render_settings: RenderSettings,
     is_selected: bool,
     border_on_top: bool,
+    body: Option<AnyElement>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    paint: impl Fn(&mut Window, Point<Pixels>) + 'static,
+    paint: impl Fn(&mut Window, Bounds<Pixels>) + 'static,
 ) -> AnyElement {
 
     // Absolute insets are measured from inside the border, so a selected
@@ -53,7 +57,7 @@ pub(super) fn symbol_button(
     let symbol = canvas(
         |_bounds, _window, _cx| {},
         move |bounds, _state, window, _cx| {
-            paint(window, bounds.origin)
+            paint(window, bounds)
         },
     )
     .absolute().top(inset).left(inset).right(inset).bottom(inset);
@@ -62,8 +66,10 @@ pub(super) fn symbol_button(
         .id(gate.id())
         .relative()
         .flex_none()
-        .w(px(size.width))
         .h(px(size.height))
+        // With a body, `size.width` is a minimum and the body widens the element.
+        .when(body.is_none(), |this| this.w(px(size.width)))
+        .when(body.is_some(), |this| this.min_w(px(size.width)).flex().flex_col())
         .rounded(px(render_settings.corner_radius))
         .cursor_pointer()
         .when(!is_selected, |this| {
@@ -80,6 +86,7 @@ pub(super) fn symbol_button(
             this.bg(constants::BUTTON_BG).shadow(vec![constants::BOX_BORDER])
         })
         .child(symbol)
+        .children(body)
         .when(is_selected && border_on_top, |this| {
             this.child(
                 div()
@@ -202,6 +209,61 @@ mod tests {
     use crate::layout::{cnot_symbol, row_pitch};
     use crate::models::RenderSettings;
     use crate::utils::pixel_snap::{line_span, stroke_dp};
+
+    /// A CZ/controlled phase is drawn as a CNOT with two controls: dots and
+    /// connector land on the snapped wires and the connector ends inside the dots.
+    #[test]
+    fn phase_parts_coincide_with_snapped_wires() {
+        use crate::layout::cz_symbol;
+        for scale in [1.0, 2.0] {
+            for line_thickness in [0.5, 1.0, 1.5, 2.0, 5.0] {
+                let settings = RenderSettings { line_thickness, ..Default::default() };
+                let gate = cz_symbol(&settings, [2, 0]);
+                let p = cnot_parts((8.0, 0.0), &gate, scale);
+                let wire = |row: usize| line_span(row as f32 * row_pitch(&settings) + 20.0, line_thickness, scale);
+                assert_eq!(p.connector.y, (wire(0).0, wire(2).1));
+                assert_eq!(p.dots.len(), 2);
+                assert!(p.targets.is_empty());
+                for (dot, row) in p.dots.iter().zip([0, 2]) {
+                    assert_eq!(dot.center.1, (wire(row).0 + wire(row).1) / (2.0 * scale));
+                    assert_eq!(dot.center.0, (p.connector.x.0 + p.connector.x.1) / (2.0 * scale));
+                    assert_eq!(dot.radius, 0.12 * settings.gate_size);
+                }
+            }
+        }
+    }
+
+    /// A controlled phase's dot is on the element's centre line, in the control
+    /// row, and its connector reaches into the box's border band.
+    #[test]
+    fn controlled_phase_parts_meet_the_box_and_the_wires() {
+        use crate::layout::{LabelSize, controlled_phase_symbol};
+        for scale in [1.0, 2.0] {
+            for line_thickness in [0.5, 1.0, 2.0, 5.0] {
+                let settings = RenderSettings { line_thickness, ..Default::default() };
+                for wires in [[0, 2], [2, 0], [0, 1], [1, 0]] {
+                    let g = controlled_phase_symbol(&settings, wires, LabelSize { width: 30.0, height: 16.0 });
+                    let p = cnot_parts((8.0, 0.0), &g.symbol, scale);
+                    let wire = |row: usize| line_span(row as f32 * row_pitch(&settings) + 20.0, line_thickness, scale);
+                    let dot_row = wires[0];
+                    assert_eq!(p.dots.len(), 1);
+                    assert_eq!(p.dots[0].center.1, (wire(dot_row).0 + wire(dot_row).1) / (2.0 * scale));
+                    // Centre line: element x + half its width, up to snapping.
+                    assert!((p.dots[0].center.0 - (8.0 + g.symbol.bounds.width / 2.0)).abs() <= 1.0 / scale);
+                    let box_top = g.gate_box.y * scale;
+                    let box_bottom = (g.gate_box.y + g.gate_box.height) * scale;
+                    if wires[1] > wires[0] {
+                        assert_eq!(p.connector.y.0, wire(dot_row).0);
+                        // Ends inside the box's top border band, not short of it.
+                        assert!(p.connector.y.1 >= box_top.round() && p.connector.y.1 <= box_top + 2.0 * stroke_dp(line_thickness, scale) + 1.0);
+                    } else {
+                        assert_eq!(p.connector.y.1, wire(dot_row).1);
+                        assert!(p.connector.y.0 <= box_bottom.round() && p.connector.y.0 >= box_bottom - 2.0 * stroke_dp(line_thickness, scale) - 1.0);
+                    }
+                }
+            }
+        }
+    }
 
     /// The CNOT's parts sit exactly on the wires as `CircuitView` draws them.
     /// Straight parts are whole device pixels with GPUI's border stroke width;

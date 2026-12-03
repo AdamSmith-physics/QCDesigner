@@ -15,7 +15,11 @@ use crate::{
 
 const LEGACY_VERSION: u32 = 1;
 const SWAP_VERSION: u32 = 3;
-const VERSION: u32 = SWAP_VERSION;
+/// CZ and controlled phase. Version 3 builds would fail on their unknown gate
+/// types with a generic parse error; a new version makes them say the version
+/// is unsupported, as for SWAP.
+const CZ_VERSION: u32 = 4;
+const VERSION: u32 = CZ_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -112,7 +116,10 @@ impl Project {
 
         for (index, gate) in self.gates.into_iter().enumerate() {
             ensure!(
-                matches!(gate.operation, GateType::SingleQubit | GateType::CNOT | GateType::Swap),
+                matches!(
+                    gate.operation,
+                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase
+                ),
                 "Unsupported gate type for gate {}: {}",
                 index + 1,
                 gate.operation.display_name()
@@ -122,6 +129,14 @@ impl Project {
                 "SWAP for gate {} needs project version {SWAP_VERSION}",
                 index + 1
             );
+            ensure!(
+                !matches!(gate.operation, GateType::CZ | GateType::ControlledPhase) || self.version >= CZ_VERSION,
+                "{} for gate {} needs project version {CZ_VERSION}",
+                gate.operation.display_name(),
+                index + 1
+            );
+            // SWAP and CZ carry no label or LaTeX flag.
+            let has_label = !matches!(gate.operation, GateType::Swap | GateType::CZ);
             let is_swap = gate.operation == GateType::Swap;
             ensure!(
                 is_swap || gate.swap_style.is_none(),
@@ -140,6 +155,10 @@ impl Project {
                 (_, GateType::Swap, None) => {
                     document.place(GateType::Swap, gate.column, gate.operands, "")
                 }
+                // So does a CZ.
+                (_, GateType::CZ, None) => {
+                    document.place(GateType::CZ, gate.column, gate.operands, "")
+                }
                 (_, _, Some(_)) => {
                     anyhow::bail!("Unexpected control_count for gate {}", index + 1);
                 }
@@ -150,7 +169,7 @@ impl Project {
             let id = placement.map_err(|error| {
                 anyhow::anyhow!("Invalid placement for gate {}: {error:?}", index + 1)
             })?;
-            document.set_gate_latex(id, gate.render_latex && !is_swap);
+            document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
         }
         Ok(document)
@@ -234,7 +253,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 3);
+        assert_eq!(stored["version"], 4);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -249,7 +268,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 3);
+        assert_eq!(stored["version"], 4);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -266,6 +285,57 @@ mod tests {
     }
 
     #[test]
+    fn cz_and_controlled_phase_round_trip_and_older_versions_reject_them() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cz.qcd");
+        let mut original = CircuitDocument::default();
+        original.place(GateType::CZ, 0, vec![2, 0], "").unwrap();
+        let phase = original.place(GateType::ControlledPhase, 1, vec![1, 0], r"\pi/4").unwrap();
+        original.set_gate_latex(phase, true);
+        original.place(GateType::ControlledPhase, 2, vec![1, 2], "a").unwrap();
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 4);
+        assert_eq!(stored["gates"][0]["operation"], "cz");
+        assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
+        assert!(stored["gates"][0].get("control_count").is_none());
+        assert!(stored["gates"][0].get("swap_style").is_none());
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), expected);
+        let gates: Vec<_> = reopened.gates().collect();
+        assert_eq!(gates[0].operation(), &GateType::CZ);
+        assert_eq!(gates[0].pair_wires(), [2, 0]);
+        // Control first: the order is kept and there is no control_count.
+        assert_eq!(gates[1].pair_wires(), [1, 0]);
+        assert!(stored["gates"][1].get("control_count").is_none());
+        assert_eq!((gates[1].label.as_str(), gates[1].render_latex), (r"\pi/4", true));
+        assert_eq!((gates[2].label.as_str(), gates[2].render_latex), ("a", false));
+
+        for version in [1, 2, 3] {
+            let mut old = stored.clone();
+            old["version"] = serde_json::json!(version);
+            std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            let error = Project::read(&path).err().unwrap().to_string();
+            assert!(error.contains("needs project version 4"), "{error}");
+        }
+        // Older versions keep opening when they hold no new gate type.
+        let mut v3 = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        v3["version"] = serde_json::json!(3);
+        v3["gates"] = serde_json::json!([
+            {"operation": "swap", "column": 0, "operands": [0, 1], "label": "", "render_latex": false},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&v3).unwrap()).unwrap();
+        assert!(Project::read(&path).is_ok());
+        // A CZ with a control count is malformed.
+        let mut bad = stored.clone();
+        bad["gates"][0]["control_count"] = serde_json::json!(1);
+        std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(Project::read(&path).is_err());
+    }
+
+    #[test]
     fn swap_style_persists_and_defaults_to_cross() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
@@ -277,14 +347,14 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 3);
+        assert_eq!(stored["version"], 4);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
         assert_eq!(Project::capture(&reopened), expected);
         assert_eq!(reopened.gates().next().unwrap().swap_style(), SwapStyle::Crossing);
 
-        // A version 3 file without the field opens as Cross; other gates reject it.
+        // A file without the field opens as Cross; other gates reject it.
         let mut plain = stored.clone();
         for gate in plain["gates"].as_array_mut().unwrap() {
             gate.as_object_mut().unwrap().remove("swap_style");
@@ -345,7 +415,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(4),
+                serde_json::json!(5),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),

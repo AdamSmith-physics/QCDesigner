@@ -6,10 +6,10 @@ use gpui_kit::component::{
 };
 use crate::components::{paint_cnot, paint_swap};
 use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
-use crate::utils::SwapStyle;
+use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -175,6 +175,77 @@ impl GateSelectorView {
         .size(px(size))
         .into_any_element()
     }
+
+    /// Small CZ glyph for the palette box: a dot on each wire joined by a line.
+    fn cz_glyph(color: Hsla) -> AnyElement {
+        let dot = |y| Circle {
+            center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y },
+            radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
+        };
+        Self::dots_glyph(
+            color,
+            vec![dot(gate_selector::CZ_GLYPH_TOP_Y), dot(gate_selector::CZ_GLYPH_BOTTOM_Y)],
+            gate_selector::CZ_GLYPH_BOTTOM_Y,
+            None,
+        )
+    }
+
+    /// Small controlled-phase glyph: a dot joined to a small box holding a `φ`.
+    fn controlled_phase_glyph(color: Hsla) -> AnyElement {
+        let dot = Circle {
+            center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y: gate_selector::CPHASE_GLYPH_DOT_Y },
+            radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
+        };
+        let box_top = gate_selector::CPHASE_GLYPH_BOX_TOP;
+        let small_box = div()
+            .absolute()
+            .left(px(gate_selector::CPHASE_GLYPH_BOX_LEFT))
+            .top(px(box_top))
+            .w(px(gate_selector::CPHASE_GLYPH_BOX_WIDTH))
+            .h(px(gate_selector::CPHASE_GLYPH_BOX_HEIGHT))
+            .rounded(px(2.0))
+            .border(px(gate_selector::BOX_BORDER_WIDTH))
+            .border_color(color)
+            .flex()
+            .justify_center()
+            .items_center()
+            .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
+            .child("φ");
+        Self::dots_glyph(color, vec![dot], box_top + gate_selector::BOX_BORDER_WIDTH / 2.0, Some(small_box.into_any_element()))
+    }
+
+    /// Dots on the box's centre line joined by a connector down to `connector_end`,
+    /// with an optional element (such as a small box) drawn over it.
+    fn dots_glyph(color: Hsla, controls: Vec<Circle>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
+        let size = gate_selector::BOX_SIZE;
+        let x = size / 2.0;
+        let geometry = CnotGeometry {
+            bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
+            connector: Segment { x, y_start: controls[0].center.y, y_end: connector_end },
+            controls,
+            targets: Vec::new(),
+            stroke: gate_selector::BOX_BORDER_WIDTH,
+        };
+        let symbol = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                paint_cnot(window, bounds.origin, &geometry, color)
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(size));
+        // Cover the whole box (border included) so the glyph is centred in it.
+        div()
+            .absolute()
+            .top(px(-gate_selector::BOX_BORDER_WIDTH))
+            .left(px(-gate_selector::BOX_BORDER_WIDTH))
+            .size(px(size))
+            .child(symbol)
+            .children(over)
+            .into_any_element()
+    }
 }
 
 impl Render for GateSelectorView {
@@ -183,6 +254,8 @@ impl Render for GateSelectorView {
         let has_pending = circuit.pending_cell().is_some();
         let cnot_reason = circuit.cnot_unavailable_reason();
         let swap_reason = circuit.swap_unavailable_reason();
+        let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
+        let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -225,6 +298,20 @@ impl Render for GateSelectorView {
                                 Self::swap_glyph,
                                 swap_reason,
                                 has_pending && swap_reason.is_none(),
+                                cx,
+                            ))
+                            .child(self.palette_entry(
+                                &CZ_PRESET,
+                                Self::cz_glyph,
+                                cz_reason,
+                                has_pending && cz_reason.is_none(),
+                                cx,
+                            ))
+                            .child(self.palette_entry(
+                                &CONTROLLED_PHASE_PRESET,
+                                Self::controlled_phase_glyph,
+                                phase_reason,
+                                has_pending && phase_reason.is_none(),
                                 cx,
                             )),
                     )

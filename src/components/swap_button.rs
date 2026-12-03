@@ -23,8 +23,8 @@ pub fn swap_button(
     // A selected SWAP has a border over its outer `line_thickness`; the crossing
     // strands and their white parts stay inside it and meet it cleanly.
     let border = if is_selected { render_settings.line_thickness } else { 0.0 };
-    symbol_button(gate, size, render_settings, is_selected, true, on_click, move |window, origin| {
-        paint_swap(window, origin, &geometry, constants::BUTTON_FG, border)
+    symbol_button(gate, size, render_settings, is_selected, true, None, on_click, move |window, bounds| {
+        paint_swap(window, bounds.origin, &geometry, constants::BUTTON_FG, border)
     })
 }
 

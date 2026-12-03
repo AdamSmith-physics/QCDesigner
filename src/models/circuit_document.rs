@@ -203,10 +203,11 @@ impl CircuitDocument {
         self.adjacent_partner(&GateType::CNOT, cell, 1)
     }
 
-    /// Second wire for a SWAP whose marked wire is `cell`: the nearest legal
-    /// wire, preferring the one below. `None` when neither neighbour is free.
-    pub fn swap_partner(&self, cell: Coordinate) -> Option<usize> {
-        self.adjacent_partner(&GateType::Swap, cell, 0)
+    /// Second wire for a two-wire gate (SWAP, CZ, controlled phase) whose
+    /// marked wire is `cell`: the nearest legal wire, preferring the one below.
+    pub fn pair_partner(&self, operation: &GateType, cell: Coordinate) -> Option<usize> {
+        debug_assert!(operation.is_wire_pair());
+        self.adjacent_partner(operation, cell, 0)
     }
 
     fn adjacent_partner(&self, operation: &GateType, cell: Coordinate, control_count: usize) -> Option<usize> {
@@ -406,16 +407,16 @@ mod tests {
     fn swap_partner_prefers_below_then_above_and_needs_a_free_wire() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        assert_eq!(doc.swap_partner(cell(0, 1)), Some(1));
-        assert_eq!(doc.swap_partner(cell(1, 1)), Some(2));
-        assert_eq!(doc.swap_partner(cell(2, 1)), Some(1));
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(0, 1)), Some(1));
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(1, 1)), Some(2));
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(2, 1)), Some(1));
         doc.place(GateType::SingleQubit, 1, vec![2], "H").unwrap();
-        assert_eq!(doc.swap_partner(cell(1, 1)), Some(0));
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(1, 1)), Some(0));
         doc.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
-        assert_eq!(doc.swap_partner(cell(1, 1)), None);
-        assert_eq!(doc.swap_partner(cell(0, 1)), None);
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(1, 1)), None);
+        assert_eq!(doc.pair_partner(&GateType::Swap, cell(0, 1)), None);
         let single = CircuitDocument::new(1, 1).unwrap();
-        assert_eq!(single.swap_partner(cell(0, 0)), None);
+        assert_eq!(single.pair_partner(&GateType::Swap, cell(0, 0)), None);
     }
 
     #[test]
