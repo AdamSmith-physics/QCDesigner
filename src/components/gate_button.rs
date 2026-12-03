@@ -24,6 +24,7 @@ pub fn gate_button(
     div()
         .id(gate.id())
         .group("gate-button")
+        .rounded(px(render_settings.corner_radius))
         .flex()
         .justify_center()
         .items_center()

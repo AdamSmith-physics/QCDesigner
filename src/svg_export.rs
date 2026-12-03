@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
 
 use crate::{
-    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout},
+    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout, row_pitch},
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
 };
@@ -240,6 +240,14 @@ fn write_box(svg: &mut String, Rect { x, y, width, height }: Rect, settings: &Re
     writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="white" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
 }
 
+/// Redraw a gate-box outline after connection markers so tabs cannot cover it.
+fn write_box_outline(svg: &mut String, Rect { x, y, width, height }: Rect, settings: &RenderSettings) {
+    let stroke = settings.line_thickness;
+    let inset = stroke / 2.0;
+    let radius = (settings.corner_radius.min(width.min(height) / 2.0) - inset).max(0.0);
+    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
+}
+
 /// The connector and control dots of a CNOT-style symbol without targets.
 fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
     let x = g.connector.x;
@@ -345,12 +353,34 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
         r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{view_x} {view_y} {width} {height}">"#
     );
     svg.push('\n');
-    for y in layout.wire_ys {
-        writeln!(
-            svg,
-            r#"<path d="M{left} {y}H{right}" stroke="black" stroke-width="{stroke}"/>"#
-        )
-        .unwrap();
+    let mut wire_gaps = vec![Vec::<(f32, f32)>::new(); layout.wire_ys.len()];
+    for gate in &layout.gates {
+        if let GateShape::ConnectedBox(geometry) = &gate.shape {
+            let pitch = row_pitch(&settings);
+            for gaps in geometry.wire_breaks.chunks_exact(2) {
+                let center_y = gaps[0].y + gaps[0].height / 2.0;
+                let row = ((center_y - geometry.bounds.y - settings.gate_size / 2.0) / pitch).round() as usize;
+                if row < wire_gaps.len() {
+                    wire_gaps[row].push((geometry.bounds.x, geometry.bounds.x + geometry.bounds.width));
+                }
+            }
+        }
+    }
+    for (row, y) in layout.wire_ys.iter().copied().enumerate() {
+        let mut gaps = wire_gaps[row].clone();
+        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cursor = left;
+        for (gap_start, gap_end) in gaps {
+            let gap_start = gap_start.max(left);
+            let gap_end = gap_end.min(right);
+            if gap_start > cursor {
+                writeln!(svg, r#"<path d="M{cursor} {y}H{gap_start}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+            }
+            cursor = cursor.max(gap_end);
+        }
+        if cursor < right {
+            writeln!(svg, r#"<path d="M{cursor} {y}H{right}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+        }
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
         match gate.shape {
@@ -366,33 +396,39 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 }
             }
             GateShape::ConnectedBox(geometry) => {
-                for gap in &geometry.wire_breaks {
-                    write!(
-                        svg,
-                        r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#,
-                        gap.x, gap.y, gap.width, gap.height
-                    ).unwrap();
-                }
                 write_box(&mut svg, geometry.gate_box, &settings);
                 if let Some(label) = labels.get(&gate.id) {
                     let b = geometry.gate_box;
                     label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
                 }
-                for marker in &geometry.markers {
-                    let sweep = if marker.side == crate::layout::BoxSide::Left { 1 } else { 0 };
+                if !geometry.markers.is_empty() {
+                    let clip_id = format!("box-connection-clip-{index}");
+                    let bounds = geometry.gate_box;
+                    let radius = settings.corner_radius.min(bounds.width.min(bounds.height) / 2.0);
                     writeln!(
                         svg,
-                        r#"<path d="M{} {}A{} {} 0 0 {} {} {}L{} {}Z" fill="black"/>"#,
-                        marker.edge_x,
-                        marker.center_y - marker.radius,
-                        marker.radius,
-                        marker.radius,
-                        sweep,
-                        marker.edge_x,
-                        marker.center_y + marker.radius,
-                        marker.edge_x,
-                        marker.center_y - marker.radius,
+                        r#"<defs><clipPath id="{clip_id}"><rect x="{}" y="{}" width="{}" height="{}" rx="{radius}"/></clipPath></defs>"#,
+                        bounds.x, bounds.y, bounds.width, bounds.height
                     ).unwrap();
+                    writeln!(svg, r#"<g clip-path="url(#{clip_id})">"#).unwrap();
+                    for marker in &geometry.markers {
+                        let sweep = if marker.side == crate::layout::BoxSide::Left { 1 } else { 0 };
+                        writeln!(
+                            svg,
+                            r#"<path d="M{} {}A{} {} 0 0 {} {} {}L{} {}Z" fill="black"/>"#,
+                            marker.edge_x,
+                            marker.center_y - marker.radius,
+                            marker.radius,
+                            marker.radius,
+                            sweep,
+                            marker.edge_x,
+                            marker.center_y + marker.radius,
+                            marker.edge_x,
+                            marker.center_y - marker.radius,
+                        ).unwrap();
+                    }
+                    svg.push_str("</g>\n");
+                    write_box_outline(&mut svg, geometry.gate_box, &settings);
                 }
             }
             GateShape::Cnot(g) => {
@@ -493,6 +529,7 @@ mod tests {
                 document.render_settings.set_row_gap(1.0);
                 document.render_settings.set_column_gap(1.0);
                 document.render_settings.set_line_thickness(5.0);
+                document.render_settings.set_corner_radius(50.0);
                 document.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
                 document.place(GateType::SingleQubit, 2, vec![1], "X").unwrap();
                 let label = format!(r"R_{{{subscript}}}(\theta)");
@@ -507,12 +544,26 @@ mod tests {
                 let svg = write_svg(&document, &labels).unwrap();
                 assert!(svg.contains("<g"));
                 assert!(svg.contains("viewBox"));
+                let parsed = Document::parse(&svg).unwrap();
+                let wire_segments = parsed.descendants().filter(|node| {
+                    node.has_tag_name("path")
+                        && node.attribute("stroke") == Some("black")
+                        && node.attribute("d").is_some_and(|path| path.contains('H'))
+                }).count();
                 match style {
-                    ConnectionStyle::WireBreaks => assert_eq!(svg.matches("fill=\"white\"/>").count(), 2),
+                    ConnectionStyle::WireBreaks => {
+                        assert!(!svg.contains("fill=\"white\"/>"));
+                        assert!(!svg.contains("clipPath"));
+                        assert_eq!(wire_segments, 4);
+                    }
                     ConnectionStyle::ConnectionMarkers => {
                         assert_eq!(svg.matches("fill=\"black\"/>").count(), 4);
                         assert!(svg.contains("A4.5 4.5 0 0 1"));
                         assert!(svg.contains("A4.5 4.5 0 0 0"));
+                        assert!(svg.contains("clipPath"));
+                        assert!(svg.contains("rx=\"16\""));
+                        assert!(svg.contains("fill=\"none\" stroke=\"black\""));
+                        assert_eq!(wire_segments, 3);
                     }
                 }
             }
