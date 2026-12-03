@@ -74,3 +74,9 @@ pub const CONTROLLED_PHASE_PRESET: GatePreset = GatePreset {
     subscript: None,
     tooltip: "Controlled phase",
 };
+
+pub const INTERACTION_PRESETS: [GatePreset; 3] = [
+    GatePreset { id: "palette-rxx", operation: GateType::RXX, label: r"R_{XX}(\theta)", render_latex: true, subscript: None, tooltip: "Rotation about XX" },
+    GatePreset { id: "palette-ryy", operation: GateType::RYY, label: r"R_{YY}(\theta)", render_latex: true, subscript: None, tooltip: "Rotation about YY" },
+    GatePreset { id: "palette-rzz", operation: GateType::RZZ, label: r"R_{ZZ}(\theta)", render_latex: true, subscript: None, tooltip: "Rotation about ZZ" },
+];

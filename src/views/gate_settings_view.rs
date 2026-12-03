@@ -378,7 +378,7 @@ impl Render for GateSettingsView {
         let properties = match operation {
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
             GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
-            GateType::ControlledPhase => v_flex()
+            GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ => v_flex()
                 .w_full()
                 .gap_2()
                 .child(self.render_pair_operands(notice, cx))

@@ -485,6 +485,24 @@ mod tests {
         assert!(!layout.empty_cells.iter().any(|(cell, _)| cell.column == 1));
     }
 
+    #[test]
+    fn interaction_rotations_are_labelled_spanning_boxes_for_reversed_wires() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        for (column, operation) in [GateType::RXX, GateType::RYY, GateType::RZZ].into_iter().enumerate() {
+            let id = doc.place(operation, column, vec![2, 0], "wide interaction label").unwrap();
+            let sizes = HashMap::from([(id, LabelSize { width: 140.0, height: 18.0 })]);
+            let drawn = layout(&doc, &sizes);
+            let GateShape::Box(rect) = &drawn.gates.iter().find(|gate| gate.id == id).unwrap().shape else {
+                panic!("interaction rotations must render as boxes");
+            };
+            assert_eq!(rect.height, span_height(&doc.render_settings, 3));
+            assert!(drawn.hit_regions.contains(&(*rect, id)));
+            assert!(drawn.columns[column].width >= rect.width);
+            assert!(!drawn.empty_cells.iter().any(|(cell, _)| cell.column == column));
+        }
+    }
+
     fn cz(layout: &CircuitLayout, id: GateId) -> &CnotGeometry {
         match &layout.gates.iter().find(|g| g.id == id).unwrap().shape {
             GateShape::Cz(geometry) => geometry,

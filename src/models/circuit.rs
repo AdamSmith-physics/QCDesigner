@@ -322,6 +322,7 @@ impl Circuit {
         self.document.pair_partner(operation, cell).is_none().then_some(match operation {
             GateType::CZ => gate_selector::CZ_UNAVAILABLE,
             GateType::ControlledPhase => gate_selector::CONTROLLED_PHASE_UNAVAILABLE,
+            GateType::RXX | GateType::RYY | GateType::RZZ => gate_selector::INTERACTION_UNAVAILABLE,
             _ => gate_selector::SWAP_UNAVAILABLE,
         })
     }
@@ -852,16 +853,20 @@ mod tests {
             circuit.pair_unavailable_reason(&GateType::ControlledPhase),
             Some(gate_selector::CONTROLLED_PHASE_UNAVAILABLE)
         );
+        assert_eq!(
+            circuit.pair_unavailable_reason(&GateType::RXX),
+            Some(gate_selector::INTERACTION_UNAVAILABLE)
+        );
     }
 
     #[test]
     fn cz_and_phase_wire_edits_and_label_edits_are_atomic_and_undoable() {
-        use crate::utils::gate_preset::{CONTROLLED_PHASE_PRESET, CZ_PRESET};
+        use crate::utils::gate_preset::{CONTROLLED_PHASE_PRESET, CZ_PRESET, INTERACTION_PRESETS};
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
         circuit.document = CircuitDocument::new(5, 2).unwrap();
         circuit.document.place(GateType::SingleQubit, 0, vec![4], "H").unwrap();
-        for preset in [&CZ_PRESET, &CONTROLLED_PHASE_PRESET] {
+        for preset in [&CZ_PRESET, &CONTROLLED_PHASE_PRESET].into_iter().chain(INTERACTION_PRESETS.iter()) {
             circuit.click_empty_cell(Coordinate { row: 1, column: 0 });
             let mut id = None;
             assert_round_trip(&mut circuit, |c| id = c.place_pending_preset(preset));
@@ -879,6 +884,11 @@ mod tests {
             assert!(circuit.restore(false));
             assert_eq!(circuit.selected_gate().unwrap().pair_wires(), [3, 1]);
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
+
+            if matches!(preset.operation, GateType::RXX | GateType::RYY | GateType::RZZ) {
+                assert_round_trip(&mut circuit, |c| { c.apply_label("wide label"); });
+                assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(false));
+            }
 
             let before = circuit.document.clone();
             assert!(circuit.pair_pick_disabled_reason(0, 4).is_some());
@@ -898,6 +908,22 @@ mod tests {
         assert!(circuit.restore(false));
         assert_eq!(circuit.document.gate(id).unwrap().label, r"\pi/2");
         assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(false));
+    }
+
+    #[test]
+    fn interaction_presets_place_selected_math_labeled_rotations() {
+        use crate::utils::gate_preset::INTERACTION_PRESETS;
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        for (column, preset) in INTERACTION_PRESETS.iter().enumerate() {
+            let id = place_preset(&mut circuit, 0, column, preset);
+            let gate = circuit.document.gate(id).unwrap();
+            assert_eq!(gate.operation(), &preset.operation);
+            assert_eq!(gate.label, preset.label);
+            assert!(gate.render_latex);
+            assert_eq!(gate.pair_wires(), [0, 1]);
+            assert_eq!(circuit.selected_gate().unwrap().id(), id);
+        }
     }
 
     #[test]

@@ -446,6 +446,23 @@ mod tests {
     }
 
     #[test]
+    fn interaction_rotations_export_as_labeled_spanning_boxes() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::default();
+        let id = document.place(GateType::RZZ, 0, vec![2, 0], r"R_{ZZ}(\theta)").unwrap();
+        document.set_gate_latex(id, true);
+        let math = latex_to_svg(r"R_{ZZ}(\theta)", LABEL_FONT_SIZE).unwrap();
+        let labels = HashMap::from([(id, Label::Math {
+            size: LabelSize { width: math.width_pt, height: math.height_pt },
+            svg: math.svg_bytes.into(),
+        })]);
+        let svg = write_svg(&document, &labels).unwrap();
+        assert!(svg.contains("<g"));
+        assert!(svg.contains("<rect"));
+        assert!(svg.contains("viewBox"));
+    }
+
+    #[test]
     fn preset_and_rotation_labels_export_in_their_cells() {
         let _guard = lock_ids();
         let mut document = CircuitDocument::default();

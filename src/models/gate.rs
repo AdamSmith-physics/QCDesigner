@@ -49,7 +49,7 @@ impl Gate {
         self.operands.split_at(self.control_count)
     }
 
-    /// The two wires of a SWAP, CZ or controlled phase, in storage order. Order
+    /// The two wires of a SWAP, CZ, controlled phase or interaction rotation, in storage order. Order
     /// carries no meaning for SWAP and CZ; for a controlled phase it is
     /// `[control, target]`.
     pub fn pair_wires(&self) -> [usize; 2] {
