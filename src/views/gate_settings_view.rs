@@ -230,7 +230,8 @@ impl GateSettingsView {
      }
 
      /// A numbered picker for each end of a SWAP, CZ or controlled phase.
-     /// Choosing the other end's wire exchanges them. A SWAP also picks its style.
+     /// Choosing the other end's wire exchanges them. A SWAP also picks its style
+     /// and a controlled phase's ends are Control and Target.
      fn render_pair_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
          let circuit = self.circuit.read(cx);
          let gate = circuit.selected_gate().unwrap();
@@ -239,7 +240,8 @@ impl GateSettingsView {
          let is_swap = *gate.operation() == GateType::Swap;
          let rows = circuit.document().rows();
          let style = gate.swap_style();
-         let style_picker = v_flex()
+         // Only a SWAP has a style.
+         let style_picker = is_swap.then(|| v_flex()
              .w_full()
              .gap_1()
              .child("Style")
@@ -262,8 +264,10 @@ impl GateSettingsView {
                                  cx.stop_propagation();
                              }))
                      })),
-             );
-         let groups = ["First wire", "Second wire"].into_iter().enumerate().map(|(end, name)| {
+             ));
+         // A controlled phase's wires have roles: the first is the control.
+         let names = if *gate.operation() == GateType::ControlledPhase { ["Control", "Target"] } else { ["First wire", "Second wire"] };
+         let groups = names.into_iter().enumerate().map(|(end, name)| {
              let buttons = (0..rows).map(|wire| {
                  let reason = circuit.pair_pick_disabled_reason(end, wire);
                  Button::new((name, wire))
@@ -305,7 +309,7 @@ impl GateSettingsView {
          v_flex()
              .w_full()
              .gap_2()
-             .when(is_swap, |picker| picker.child(style_picker))
+             .children(style_picker)
              .children(groups)
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)

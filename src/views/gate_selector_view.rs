@@ -1,5 +1,4 @@
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     tab::TabBar,
     tooltip::Tooltip,
@@ -179,30 +178,52 @@ impl GateSelectorView {
 
     /// Small CZ glyph for the palette box: a dot on each wire joined by a line.
     fn cz_glyph(color: Hsla) -> AnyElement {
-        Self::dots_glyph(color, false)
-    }
-
-    /// Small controlled-phase glyph: the CZ glyph with a small `φ` beside it.
-    fn controlled_phase_glyph(color: Hsla) -> AnyElement {
-        Self::dots_glyph(color, true)
-    }
-
-    fn dots_glyph(color: Hsla, phase: bool) -> AnyElement {
-        let size = gate_selector::BOX_SIZE;
-        let x = size / 2.0;
         let dot = |y| Circle {
-            center: LayoutPoint { x, y },
+            center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y },
             radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
         };
+        Self::dots_glyph(
+            color,
+            vec![dot(gate_selector::CZ_GLYPH_TOP_Y), dot(gate_selector::CZ_GLYPH_BOTTOM_Y)],
+            gate_selector::CZ_GLYPH_BOTTOM_Y,
+            None,
+        )
+    }
+
+    /// Small controlled-phase glyph: a dot joined to a small box holding a `φ`.
+    fn controlled_phase_glyph(color: Hsla) -> AnyElement {
+        let dot = Circle {
+            center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y: gate_selector::CPHASE_GLYPH_DOT_Y },
+            radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
+        };
+        let box_top = gate_selector::CPHASE_GLYPH_BOX_TOP;
+        let small_box = div()
+            .absolute()
+            .left(px(gate_selector::CPHASE_GLYPH_BOX_LEFT))
+            .top(px(box_top))
+            .w(px(gate_selector::CPHASE_GLYPH_BOX_WIDTH))
+            .h(px(gate_selector::CPHASE_GLYPH_BOX_HEIGHT))
+            .rounded(px(2.0))
+            .border(px(gate_selector::BOX_BORDER_WIDTH))
+            .border_color(color)
+            .flex()
+            .justify_center()
+            .items_center()
+            .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
+            .child("φ");
+        Self::dots_glyph(color, vec![dot], box_top + gate_selector::BOX_BORDER_WIDTH / 2.0, Some(small_box.into_any_element()))
+    }
+
+    /// Dots on the box's centre line joined by a connector down to `connector_end`,
+    /// with an optional element (such as a small box) drawn over it.
+    fn dots_glyph(color: Hsla, controls: Vec<Circle>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
+        let size = gate_selector::BOX_SIZE;
+        let x = size / 2.0;
         let geometry = CnotGeometry {
             bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
-            controls: vec![dot(gate_selector::CZ_GLYPH_TOP_Y), dot(gate_selector::CZ_GLYPH_BOTTOM_Y)],
+            connector: Segment { x, y_start: controls[0].center.y, y_end: connector_end },
+            controls,
             targets: Vec::new(),
-            connector: Segment {
-                x,
-                y_start: gate_selector::CZ_GLYPH_TOP_Y,
-                y_end: gate_selector::CZ_GLYPH_BOTTOM_Y,
-            },
             stroke: gate_selector::BOX_BORDER_WIDTH,
         };
         let symbol = canvas(
@@ -222,19 +243,7 @@ impl GateSelectorView {
             .left(px(-gate_selector::BOX_BORDER_WIDTH))
             .size(px(size))
             .child(symbol)
-            .when(phase, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h(px(size))
-                        .left(px(x + gate_selector::CZ_GLYPH_DOT_RADIUS + 3.0))
-                        .flex()
-                        .items_center()
-                        .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
-                        .child("φ"),
-                )
-            })
+            .children(over)
             .into_any_element()
     }
 }

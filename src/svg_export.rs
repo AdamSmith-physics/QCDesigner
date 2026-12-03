@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
 
 use crate::{
-    layout::{GateShape, LabelSize, PhaseGeometry, Rect, SWAP_ERASE_MARGIN, layout},
-    models::{Circuit, CircuitDocument},
+    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout},
+    models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
 };
 
@@ -231,6 +231,24 @@ pub fn circuit_svg(
     write_svg(document, &labels)
 }
 
+/// A gate box: SVG centres the border on the path, so inset the path to keep
+/// the outside edge where the GPUI box has it.
+fn write_box(svg: &mut String, Rect { x, y, width, height }: Rect, settings: &RenderSettings) {
+    let stroke = settings.line_thickness;
+    let inset = stroke / 2.0;
+    let radius = (settings.corner_radius.min(width.min(height) / 2.0) - inset).max(0.0);
+    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="white" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
+}
+
+/// The connector and control dots of a CNOT-style symbol without targets.
+fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
+    let x = g.connector.x;
+    writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, g.connector.y_start, g.connector.y_end).unwrap();
+    for dot in &g.controls {
+        writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
+    }
+}
+
 fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Result<String> {
     let sizes = labels
         .iter()
@@ -255,6 +273,16 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
     let mut view_y = 0.0_f32;
     let mut view_right = right;
     let mut view_bottom = layout.height;
+    macro_rules! extend_with_dots {
+        ($dots:expr) => {
+            for dot in $dots {
+                view_x = view_x.min(dot.center.x - dot.radius);
+                view_y = view_y.min(dot.center.y - dot.radius);
+                view_right = view_right.max(dot.center.x + dot.radius);
+                view_bottom = view_bottom.max(dot.center.y + dot.radius);
+            }
+        };
+    }
     for gate in &layout.gates {
         match &gate.shape {
             GateShape::Box(bounds) => {
@@ -274,17 +302,15 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     view_bottom = view_bottom.max(target.center.y + radius);
                 }
             }
-            GateShape::Phase(geometry) => {
-                for dot in &geometry.symbol.controls {
-                    view_x = view_x.min(dot.center.x - dot.radius);
-                    view_y = view_y.min(dot.center.y - dot.radius);
-                    view_right = view_right.max(dot.center.x + dot.radius);
-                    view_bottom = view_bottom.max(dot.center.y + dot.radius);
-                }
-                if let Some(label) = geometry.label {
-                    view_y = view_y.min(label.y);
-                    view_right = view_right.max(label.x + label.width);
-                    view_bottom = view_bottom.max(label.y + label.height);
+            GateShape::Cz(geometry) => extend_with_dots!(&geometry.controls),
+            GateShape::ControlledPhase(geometry) => {
+                extend_with_dots!(&geometry.symbol.controls);
+                // The label is centred in the box, as in a box gate.
+                if let Some(label) = labels.get(&gate.id) {
+                    let center = geometry.gate_box.y + geometry.gate_box.height / 2.0;
+                    let half_height = label.size().height / 2.0;
+                    view_y = view_y.min(center - half_height);
+                    view_bottom = view_bottom.max(center + half_height);
                 }
             }
             GateShape::Swap(geometry) if geometry.style == SwapStyle::Cross => {
@@ -326,11 +352,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 width,
                 height,
             }) => {
-                // SVG centers the border on the path. Inset the path so the
-                // outside edge stays at the same position as the GPUI box.
-                let inset = stroke / 2.0;
-                let radius = (settings.corner_radius.min(width.min(height) / 2.0) - inset).max(0.0);
-                writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="white" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
+                write_box(&mut svg, Rect { x, y, width, height }, &settings);
                 if let Some(label) = labels.get(&gate.id) {
                     label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
                 }
@@ -351,18 +373,13 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, target.center.y, target.radius).unwrap();
                 }
             }
-            GateShape::Phase(PhaseGeometry { symbol: g, label }) => {
-                // A white backing hides a wire passing behind the label.
-                if let Some(label) = label {
-                    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#, label.x, label.y, label.width, label.height).unwrap();
-                }
-                let x = g.connector.x;
-                writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, g.connector.y_start, g.connector.y_end).unwrap();
-                for dot in &g.controls {
-                    writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
-                }
-                if let (Some(label), Some(text)) = (label, labels.get(&gate.id)) {
-                    text.write(&mut svg, index, label.x + label.width / 2.0, label.y + label.height / 2.0)?;
+            GateShape::Cz(g) => write_dots_and_connector(&mut svg, &g, stroke),
+            GateShape::ControlledPhase(ControlledPhaseGeometry { symbol, gate_box: b }) => {
+                // The box is drawn over the connector's end, as a gate box.
+                write_dots_and_connector(&mut svg, &symbol, stroke);
+                write_box(&mut svg, b, &settings);
+                if let Some(label) = labels.get(&gate.id) {
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
                 }
             }
             GateShape::Swap(g) if g.style == SwapStyle::Crossing => {
@@ -611,10 +628,11 @@ mod tests {
     }
 
     #[test]
-    fn controlled_phase_exports_its_label_right_of_the_connector_and_widens_the_column() {
+    fn controlled_phase_exports_a_dot_a_connector_and_a_labelled_box() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
-        let id = doc.place(GateType::ControlledPhase, 0, vec![0, 2], r"\phi").unwrap();
+        // Control on wire 2, target on wire 0: the box is at the top.
+        let id = doc.place(GateType::ControlledPhase, 0, vec![2, 0], r"\phi").unwrap();
         doc.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
         let label = |width| HashMap::from([(id, Label::Text {
             family: "system-ui".into(),
@@ -624,22 +642,28 @@ mod tests {
         let svg = write_svg(&doc, &label(60.0)).unwrap();
         let xml = Document::parse(&svg).unwrap();
         let root = xml.root_element();
-        // Element: 20 + 4.8 + 6 + 60 + 6 + 2 = 98.8 wide, from x = 8.
-        let backing = root.children().find(|n| n.has_tag_name("rect") && n.attribute("fill") == Some("white")).unwrap();
-        let x: f32 = backing.attribute("x").unwrap().parse().unwrap();
-        assert!((x - (8.0 + 20.0 + 4.8 + 6.0)).abs() < 1e-3, "{x}");
-        assert_eq!(backing.attribute("width"), Some("60"));
-        assert_eq!(backing.attribute("height"), Some("20"));
-        assert_eq!(backing.attribute("y"), Some("58"));
+        // Element: 60 + 2 * (6 + 2) = 76 wide from x = 8; dot on its centre line.
+        let circles: Vec<_> = root.children().filter(|n| n.has_tag_name("circle")).collect();
+        assert_eq!(circles.len(), 1);
+        assert_eq!(circles[0].attribute("cx"), Some("46"));
+        assert_eq!(circles[0].attribute("cy"), Some("116"));
+        let connector = root.children().filter(|n| n.has_tag_name("path")).last().unwrap();
+        // From the box's bottom edge, half a stroke inside its border, to the dot.
+        assert_eq!(connector.attribute("d"), Some("M46 39V116"));
+        // The box is a gate box on wire 0, 76 wide, with the label at its centre.
+        let rects: Vec<_> = root.children().filter(|n| n.has_tag_name("rect")).collect();
+        assert_eq!(rects[0].attribute("x"), Some("9"));
+        assert_eq!(rects[0].attribute("y"), Some("1"));
+        assert_eq!(rects[0].attribute("width"), Some("74"));
+        assert_eq!(rects[0].attribute("height"), Some("38"));
+        assert_eq!(rects[0].attribute("fill"), Some("white"));
         let text = root.children().find(|n| n.has_tag_name("text")).unwrap();
-        let tx: f32 = text.attribute("x").unwrap().parse().unwrap();
-        assert!((tx - x).abs() < 1e-3);
-        // The next column follows the wider element.
-        let h = root.children().filter(|n| n.has_tag_name("rect")).last().unwrap();
-        let hx: f32 = h.attribute("x").unwrap().parse().unwrap();
-        assert!((hx - (8.0 + 98.8 + 8.0 + 1.0)).abs() < 1e-3, "{hx}");
-        let narrow = write_svg(&doc, &label(8.0)).unwrap();
-        assert_ne!(svg, narrow);
+        assert_eq!(text.attribute("x"), Some("16"));
+        // The column is as wide as the box: the next gate follows it.
+        let next: f32 = rects[1].attribute("x").unwrap().parse().unwrap();
+        assert_eq!(next, 8.0 + 76.0 + 8.0 + 1.0);
+        // The viewBox covers the label; a narrower label gives a different figure.
+        assert_ne!(svg, write_svg(&doc, &label(8.0)).unwrap());
     }
 
     #[test]

@@ -40,6 +40,13 @@ pub mod gate_selector {
     pub const CZ_GLYPH_TOP_Y: f32 = 11.0;
     pub const CZ_GLYPH_BOTTOM_Y: f32 = 29.0;
     pub const CZ_GLYPH_DOT_RADIUS: f32 = 3.0;
+    /// Palette controlled-phase glyph: the dot's y, and the small box's
+    /// left, top, width and height, in the 40 px box's coordinates.
+    pub const CPHASE_GLYPH_DOT_Y: f32 = 10.0;
+    pub const CPHASE_GLYPH_BOX_LEFT: f32 = 11.0;
+    pub const CPHASE_GLYPH_BOX_TOP: f32 = 18.0;
+    pub const CPHASE_GLYPH_BOX_WIDTH: f32 = 18.0;
+    pub const CPHASE_GLYPH_BOX_HEIGHT: f32 = 16.0;
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
     pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }

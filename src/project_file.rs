@@ -291,7 +291,7 @@ mod tests {
         let path = directory.path().join("cz.qcd");
         let mut original = CircuitDocument::default();
         original.place(GateType::CZ, 0, vec![2, 0], "").unwrap();
-        let phase = original.place(GateType::ControlledPhase, 1, vec![0, 1], r"\pi/4").unwrap();
+        let phase = original.place(GateType::ControlledPhase, 1, vec![1, 0], r"\pi/4").unwrap();
         original.set_gate_latex(phase, true);
         original.place(GateType::ControlledPhase, 2, vec![1, 2], "a").unwrap();
         let expected = Project::capture(&original);
@@ -307,6 +307,9 @@ mod tests {
         let gates: Vec<_> = reopened.gates().collect();
         assert_eq!(gates[0].operation(), &GateType::CZ);
         assert_eq!(gates[0].pair_wires(), [2, 0]);
+        // Control first: the order is kept and there is no control_count.
+        assert_eq!(gates[1].pair_wires(), [1, 0]);
+        assert!(stored["gates"][1].get("control_count").is_none());
         assert_eq!((gates[1].label.as_str(), gates[1].render_latex), (r"\pi/4", true));
         assert_eq!((gates[2].label.as_str(), gates[2].render_latex), ("a", false));
 
