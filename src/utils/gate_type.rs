@@ -8,6 +8,9 @@ pub enum GateType {
     CNOT,
     Toffoli,
     Swap,
+    #[serde(rename = "cz")]
+    CZ,
+    ControlledPhase,
     MultiQubit,
     Measurement,
     Reset,
@@ -21,16 +24,28 @@ impl GateType {
             Self::CNOT => "CNOT",
             Self::Toffoli => "Toffoli",
             Self::Swap => "SWAP",
+            Self::CZ => "CZ",
+            Self::ControlledPhase => "Controlled phase",
             Self::MultiQubit => "Multi-qubit gate",
             Self::Measurement => "Measurement",
             Self::Reset => "Reset",
         }
     }
 
+    /// Two symmetric wires joined by a connector, with no control/target roles.
+    pub fn is_wire_pair(&self) -> bool {
+        matches!(self, Self::Swap | Self::CZ | Self::ControlledPhase)
+    }
+
+    /// Drawn as dots on a connector, a spanning element rather than a box.
+    pub fn is_symbol(&self) -> bool {
+        self.is_wire_pair() || *self == Self::CNOT
+    }
+
     pub fn accepts_operand_count(&self, count: usize) -> bool {
         match self {
             Self::SingleQubit | Self::Measurement | Self::Reset => count == 1,
-            Self::TwoQubit | Self::CNOT | Self::Swap => count == 2,
+            Self::TwoQubit | Self::CNOT | Self::Swap | Self::CZ | Self::ControlledPhase => count == 2,
             Self::Toffoli => count == 3,
             Self::MultiQubit => count >= 2,
         }

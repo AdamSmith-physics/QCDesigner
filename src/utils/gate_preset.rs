@@ -56,3 +56,21 @@ pub const SWAP_PRESET: GatePreset = GatePreset {
     subscript: None,
     tooltip: "SWAP",
 };
+
+pub const CZ_PRESET: GatePreset = GatePreset {
+    id: "palette-cz",
+    operation: GateType::CZ,
+    label: "",
+    render_latex: false,
+    subscript: None,
+    tooltip: "CZ",
+};
+
+pub const CONTROLLED_PHASE_PRESET: GatePreset = GatePreset {
+    id: "palette-cphase",
+    operation: GateType::ControlledPhase,
+    label: r"\phi",
+    render_latex: true,
+    subscript: None,
+    tooltip: "Controlled phase",
+};

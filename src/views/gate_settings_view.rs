@@ -229,12 +229,14 @@ impl GateSettingsView {
              ))
      }
 
-     /// A numbered picker for each end of a SWAP. Choosing the other end's wire exchanges them.
-     fn render_swap_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+     /// A numbered picker for each end of a SWAP, CZ or controlled phase.
+     /// Choosing the other end's wire exchanges them. A SWAP also picks its style.
+     fn render_pair_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
          let circuit = self.circuit.read(cx);
          let gate = circuit.selected_gate().unwrap();
          let gate_id = gate.id();
-         let wires = gate.swap_wires();
+         let wires = gate.pair_wires();
+         let is_swap = *gate.operation() == GateType::Swap;
          let rows = circuit.document().rows();
          let style = gate.swap_style();
          let style_picker = v_flex()
@@ -263,7 +265,7 @@ impl GateSettingsView {
              );
          let groups = ["First wire", "Second wire"].into_iter().enumerate().map(|(end, name)| {
              let buttons = (0..rows).map(|wire| {
-                 let reason = circuit.swap_pick_disabled_reason(end, wire);
+                 let reason = circuit.pair_pick_disabled_reason(end, wire);
                  Button::new((name, wire))
                      .label(wire.to_string())
                      .selected(wires[end] == wire)
@@ -272,7 +274,7 @@ impl GateSettingsView {
                      .on_click(cx.listener(move |this, _, _, cx| {
                          this.circuit.update(cx, |circuit, cx| {
                              if circuit.is_selected(gate_id) {
-                                 circuit.pick_selected_swap_wire(end, wire);
+                                 circuit.pick_selected_pair_wire(end, wire);
                                  cx.notify();
                              }
                          });
@@ -303,7 +305,7 @@ impl GateSettingsView {
          v_flex()
              .w_full()
              .gap_2()
-             .child(style_picker)
+             .when(is_swap, |picker| picker.child(style_picker))
              .children(groups)
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)
@@ -371,7 +373,13 @@ impl Render for GateSettingsView {
 
         let properties = match operation {
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
-            GateType::Swap => self.render_swap_operands(notice, cx).into_any_element(),
+            GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
+            GateType::ControlledPhase => v_flex()
+                .w_full()
+                .gap_2()
+                .child(self.render_pair_operands(notice, cx))
+                .child(self.render_label_controls(render_latex, cx))
+                .into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 

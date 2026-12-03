@@ -26,9 +26,17 @@ pub fn cnot_button(
     let (controls, targets) = gate.cnot_wires();
     let geometry = cnot_symbol(&render_settings, controls, targets);
     let size = geometry.bounds;
-    symbol_button(gate, size, render_settings, is_selected, false, on_click, move |window, origin| {
+    symbol_button(gate, size, render_settings, is_selected, false, None, on_click, move |window, origin| {
         paint_cnot(window, origin, &geometry, constants::BUTTON_FG)
     })
+}
+
+/// A label drawn beside a symbol, inside its element. The element is as wide as
+/// the label needs: `left` and `right` are the space before and after it.
+pub(super) struct SymbolLabel {
+    pub element: AnyElement,
+    pub left: f32,
+    pub right: f32,
 }
 
 /// The grid element shared by multi-row symbols (CNOT, SWAP): sizing, hover
@@ -42,6 +50,7 @@ pub(super) fn symbol_button(
     render_settings: RenderSettings,
     is_selected: bool,
     border_on_top: bool,
+    label: Option<SymbolLabel>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     paint: impl Fn(&mut Window, Point<Pixels>) + 'static,
 ) -> AnyElement {
@@ -62,8 +71,12 @@ pub(super) fn symbol_button(
         .id(gate.id())
         .relative()
         .flex_none()
-        .w(px(size.width))
         .h(px(size.height))
+        // With a label, `size.width` is a minimum and the label widens the element.
+        .when(label.is_none(), |this| this.w(px(size.width)))
+        .when_some(label.as_ref(), |this, label| {
+            this.min_w(px(size.width)).flex().items_center().pl(px(label.left)).pr(px(label.right))
+        })
         .rounded(px(render_settings.corner_radius))
         .cursor_pointer()
         .when(!is_selected, |this| {
@@ -80,6 +93,7 @@ pub(super) fn symbol_button(
             this.bg(constants::BUTTON_BG).shadow(vec![constants::BOX_BORDER])
         })
         .child(symbol)
+        .children(label.map(|label| label.element))
         .when(is_selected && border_on_top, |this| {
             this.child(
                 div()
@@ -202,6 +216,29 @@ mod tests {
     use crate::layout::{cnot_symbol, row_pitch};
     use crate::models::RenderSettings;
     use crate::utils::pixel_snap::{line_span, stroke_dp};
+
+    /// A CZ/controlled phase is drawn as a CNOT with two controls: dots and
+    /// connector land on the snapped wires and the connector ends inside the dots.
+    #[test]
+    fn phase_parts_coincide_with_snapped_wires() {
+        use crate::layout::phase_symbol;
+        for scale in [1.0, 2.0] {
+            for line_thickness in [0.5, 1.0, 1.5, 2.0, 5.0] {
+                let settings = RenderSettings { line_thickness, ..Default::default() };
+                let gate = phase_symbol(&settings, [2, 0], None).symbol;
+                let p = cnot_parts((8.0, 0.0), &gate, scale);
+                let wire = |row: usize| line_span(row as f32 * row_pitch(&settings) + 20.0, line_thickness, scale);
+                assert_eq!(p.connector.y, (wire(0).0, wire(2).1));
+                assert_eq!(p.dots.len(), 2);
+                assert!(p.targets.is_empty());
+                for (dot, row) in p.dots.iter().zip([0, 2]) {
+                    assert_eq!(dot.center.1, (wire(row).0 + wire(row).1) / (2.0 * scale));
+                    assert_eq!(dot.center.0, (p.connector.x.0 + p.connector.x.1) / (2.0 * scale));
+                    assert_eq!(dot.radius, 0.12 * settings.gate_size);
+                }
+            }
+        }
+    }
 
     /// The CNOT's parts sit exactly on the wires as `CircuitView` draws them.
     /// Straight parts are whole device pixels with GPUI's border stroke width;

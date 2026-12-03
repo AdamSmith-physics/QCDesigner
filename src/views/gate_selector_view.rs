@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     tab::TabBar,
     tooltip::Tooltip,
@@ -6,10 +7,10 @@ use gpui_kit::component::{
 };
 use crate::components::{paint_cnot, paint_swap};
 use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
-use crate::utils::SwapStyle;
+use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -175,6 +176,67 @@ impl GateSelectorView {
         .size(px(size))
         .into_any_element()
     }
+
+    /// Small CZ glyph for the palette box: a dot on each wire joined by a line.
+    fn cz_glyph(color: Hsla) -> AnyElement {
+        Self::dots_glyph(color, false)
+    }
+
+    /// Small controlled-phase glyph: the CZ glyph with a small `φ` beside it.
+    fn controlled_phase_glyph(color: Hsla) -> AnyElement {
+        Self::dots_glyph(color, true)
+    }
+
+    fn dots_glyph(color: Hsla, phase: bool) -> AnyElement {
+        let size = gate_selector::BOX_SIZE;
+        let x = size / 2.0;
+        let dot = |y| Circle {
+            center: LayoutPoint { x, y },
+            radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
+        };
+        let geometry = CnotGeometry {
+            bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
+            controls: vec![dot(gate_selector::CZ_GLYPH_TOP_Y), dot(gate_selector::CZ_GLYPH_BOTTOM_Y)],
+            targets: Vec::new(),
+            connector: Segment {
+                x,
+                y_start: gate_selector::CZ_GLYPH_TOP_Y,
+                y_end: gate_selector::CZ_GLYPH_BOTTOM_Y,
+            },
+            stroke: gate_selector::BOX_BORDER_WIDTH,
+        };
+        let symbol = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                paint_cnot(window, bounds.origin, &geometry, color)
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(size));
+        // Cover the whole box (border included) so the glyph is centred in it.
+        div()
+            .absolute()
+            .top(px(-gate_selector::BOX_BORDER_WIDTH))
+            .left(px(-gate_selector::BOX_BORDER_WIDTH))
+            .size(px(size))
+            .child(symbol)
+            .when(phase, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h(px(size))
+                        .left(px(x + gate_selector::CZ_GLYPH_DOT_RADIUS + 3.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
+                        .child("φ"),
+                )
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for GateSelectorView {
@@ -183,6 +245,8 @@ impl Render for GateSelectorView {
         let has_pending = circuit.pending_cell().is_some();
         let cnot_reason = circuit.cnot_unavailable_reason();
         let swap_reason = circuit.swap_unavailable_reason();
+        let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
+        let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -225,6 +289,20 @@ impl Render for GateSelectorView {
                                 Self::swap_glyph,
                                 swap_reason,
                                 has_pending && swap_reason.is_none(),
+                                cx,
+                            ))
+                            .child(self.palette_entry(
+                                &CZ_PRESET,
+                                Self::cz_glyph,
+                                cz_reason,
+                                has_pending && cz_reason.is_none(),
+                                cx,
+                            ))
+                            .child(self.palette_entry(
+                                &CONTROLLED_PHASE_PRESET,
+                                Self::controlled_phase_glyph,
+                                phase_reason,
+                                has_pending && phase_reason.is_none(),
                                 cx,
                             )),
                     )

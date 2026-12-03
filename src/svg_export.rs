@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
 
 use crate::{
-    layout::{GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout},
+    layout::{GateShape, LabelSize, PhaseGeometry, Rect, SWAP_ERASE_MARGIN, layout},
     models::{Circuit, CircuitDocument},
     utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
 };
@@ -181,7 +181,7 @@ pub fn circuit_svg(
     let mut labels = HashMap::new();
     for gate in document
         .gates()
-        .filter(|gate| !matches!(gate.operation(), GateType::CNOT | GateType::Swap))
+        .filter(|gate| !gate.operation().is_symbol() || *gate.operation() == GateType::ControlledPhase)
     {
         let label = if gate.render_latex {
             let (svg, width, height) = circuit
@@ -274,6 +274,19 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                     view_bottom = view_bottom.max(target.center.y + radius);
                 }
             }
+            GateShape::Phase(geometry) => {
+                for dot in &geometry.symbol.controls {
+                    view_x = view_x.min(dot.center.x - dot.radius);
+                    view_y = view_y.min(dot.center.y - dot.radius);
+                    view_right = view_right.max(dot.center.x + dot.radius);
+                    view_bottom = view_bottom.max(dot.center.y + dot.radius);
+                }
+                if let Some(label) = geometry.label {
+                    view_y = view_y.min(label.y);
+                    view_right = view_right.max(label.x + label.width);
+                    view_bottom = view_bottom.max(label.y + label.height);
+                }
+            }
             GateShape::Swap(geometry) if geometry.style == SwapStyle::Cross => {
                 for cross in &geometry.crosses {
                     // Conservative stroke extent for the diagonal arms.
@@ -336,6 +349,20 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 }
                 for target in &g.targets {
                     writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, target.center.y, target.radius).unwrap();
+                }
+            }
+            GateShape::Phase(PhaseGeometry { symbol: g, label }) => {
+                // A white backing hides a wire passing behind the label.
+                if let Some(label) = label {
+                    writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#, label.x, label.y, label.width, label.height).unwrap();
+                }
+                let x = g.connector.x;
+                writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, g.connector.y_start, g.connector.y_end).unwrap();
+                for dot in &g.controls {
+                    writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
+                }
+                if let (Some(label), Some(text)) = (label, labels.get(&gate.id)) {
+                    text.write(&mut svg, index, label.x + label.width / 2.0, label.y + label.height / 2.0)?;
                 }
             }
             GateShape::Swap(g) if g.style == SwapStyle::Crossing => {
@@ -551,6 +578,68 @@ mod tests {
         let svg = write_svg(&doc, &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();
         assert_eq!(xml.root_element().attribute("viewBox"), Some("-8 -8.05 42 44.1"));
+    }
+
+    #[test]
+    fn cz_exports_dots_and_one_connector_with_dot_bounds() {
+        use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, LINE_THICKNESS_MAX};
+
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        doc.place(GateType::CZ, 0, vec![2, 0], "").unwrap();
+        let svg = write_svg(&doc, &HashMap::new()).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).collect();
+        assert_eq!(paths.len(), 4);
+        assert_eq!(paths[3].attribute("d"), Some("M28 20V116"));
+        let circles: Vec<_> = root.children().filter(|n| n.has_tag_name("circle"))
+            .map(|n| (n.attribute("cx").unwrap(), n.attribute("cy").unwrap(), n.attribute("r").unwrap().parse::<f32>().unwrap()))
+            .collect();
+        assert_eq!(circles.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), [("28", "20"), ("28", "116")]);
+        assert!(circles.iter().all(|c| (c.2 - 4.8).abs() < 1e-4));
+        assert!(root.children().all(|n| !n.has_tag_name("text") && !n.has_tag_name("rect")));
+
+        // Tiny gates with a thick line: the dot is still inside the viewport.
+        let mut doc = CircuitDocument::new(2, 1).unwrap();
+        doc.render_settings.set_gate_size(GATE_SIZE_MIN);
+        doc.render_settings.set_line_thickness(LINE_THICKNESS_MAX);
+        doc.place(GateType::CZ, 0, vec![0, 1], "").unwrap();
+        let svg = write_svg(&doc, &HashMap::new()).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        assert!(xml.root_element().attribute("viewBox").is_some());
+    }
+
+    #[test]
+    fn controlled_phase_exports_its_label_right_of_the_connector_and_widens_the_column() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let id = doc.place(GateType::ControlledPhase, 0, vec![0, 2], r"\phi").unwrap();
+        doc.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
+        let label = |width| HashMap::from([(id, Label::Text {
+            family: "system-ui".into(),
+            lines: vec![TextLine { text: "ab".into(), width, baseline: 14.0 }],
+            line_height: 20.0,
+        })]);
+        let svg = write_svg(&doc, &label(60.0)).unwrap();
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        // Element: 20 + 4.8 + 6 + 60 + 6 + 2 = 98.8 wide, from x = 8.
+        let backing = root.children().find(|n| n.has_tag_name("rect") && n.attribute("fill") == Some("white")).unwrap();
+        let x: f32 = backing.attribute("x").unwrap().parse().unwrap();
+        assert!((x - (8.0 + 20.0 + 4.8 + 6.0)).abs() < 1e-3, "{x}");
+        assert_eq!(backing.attribute("width"), Some("60"));
+        assert_eq!(backing.attribute("height"), Some("20"));
+        assert_eq!(backing.attribute("y"), Some("58"));
+        let text = root.children().find(|n| n.has_tag_name("text")).unwrap();
+        let tx: f32 = text.attribute("x").unwrap().parse().unwrap();
+        assert!((tx - x).abs() < 1e-3);
+        // The next column follows the wider element.
+        let h = root.children().filter(|n| n.has_tag_name("rect")).last().unwrap();
+        let hx: f32 = h.attribute("x").unwrap().parse().unwrap();
+        assert!((hx - (8.0 + 98.8 + 8.0 + 1.0)).abs() < 1e-3, "{hx}");
+        let narrow = write_svg(&doc, &label(8.0)).unwrap();
+        assert_ne!(svg, narrow);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use gpui_kit::*;
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
-use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, cnot_button, gate_button, swap_button };
+use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, cnot_button, gate_button, phase_button, swap_button };
 
 // --- end of imports ---
 
@@ -108,6 +108,13 @@ impl Render for CircuitView {
                         col_elems.push(match gate.operation() {
                             GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
                             GateType::Swap => swap_button(render_settings, gate, is_selected, on_click),
+                            GateType::CZ | GateType::ControlledPhase => phase_button(
+                                render_settings,
+                                gate,
+                                circuit.latex_label(gate_id),
+                                is_selected,
+                                on_click,
+                            ),
                             _ => gate_button(
                                 render_settings,
                                 gate,
