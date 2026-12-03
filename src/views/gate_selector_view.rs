@@ -80,7 +80,7 @@ impl GateSelectorView {
 
     fn text_glyph(preset: &'static GatePreset) -> impl FnOnce(Hsla) -> AnyElement {
         move |_| match preset.subscript {
-            // R with the axis as a subscript, like the drawn R_x.
+            // Compact palette notation, like R_x or R_XX.
             Some(axis) => h_flex()
                 .items_end()
                 .child("R")
@@ -88,7 +88,7 @@ impl GateSelectorView {
                     div()
                         .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
                         .pb(px(2.0))
-                        .child(axis.to_string()),
+                        .child(axis),
                 )
                 .into_any_element(),
             None => preset.label.into_any_element(),

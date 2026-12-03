@@ -915,12 +915,13 @@ mod tests {
         use crate::utils::gate_preset::INTERACTION_PRESETS;
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
-        for (column, preset) in INTERACTION_PRESETS.iter().enumerate() {
+        for (column, (preset, subscript)) in INTERACTION_PRESETS.iter().zip(["XX", "YY", "ZZ"]).enumerate() {
             let id = place_preset(&mut circuit, 0, column, preset);
             let gate = circuit.document.gate(id).unwrap();
             assert_eq!(gate.operation(), &preset.operation);
             assert_eq!(gate.label, preset.label);
             assert!(gate.render_latex);
+            assert_eq!(preset.subscript, Some(subscript));
             assert_eq!(gate.pair_wires(), [0, 1]);
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
         }
