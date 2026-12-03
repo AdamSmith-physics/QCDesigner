@@ -31,6 +31,16 @@ Tasks 024 (CNOT with several controls and targets) and 039 (SWAP) built the mach
 
 Run `cargo test --locked`, `cargo check --locked` (no new warnings) and `git diff --check`. Add window-free tests for placement defaults, blocked and reversed placement, wire exchange and a rejected span, layout geometry and hit region including label width, SVG output, project round-trip and version rules, and undo/redo. Manually place both gates, change wires, edit the phase label (plain and LaTeX), check selected and hover looks at several line thicknesses and gate sizes, undo, save, reopen and export, and record any manual steps not performed.
 
+## User feedback round: controlled phase is a controlled box
+
+The dot-dot-plus-label drawing is not the standard controlled-phase symbol. Replace it: a controlled phase is a controlled single-qubit box, i.e. a control dot on one wire joined by a connector to a gate box on the other wire, and the box contains only the angle label (default LaTeX `\phi`). CZ keeps its dot-dot symbol.
+
+- Operands are ordered `[control, target]` and the roles are not symmetric. The inspector uses Control and Target wire pickers like the old single-role CNOT picker (choosing the other role's wire exchanges them, an illegal span is rejected atomically, one edit is one undo step), plus the label and LaTeX controls. CZ keeps the symmetric First/Second wire pickers.
+- The box is drawn exactly like a single-qubit gate box on the target row (same size rules, corner radius, border, label typography and padding, and the width follows the measured label width like gate boxes), with the control dot centred on the box's horizontal centre in the control row and a connector from the dot to the box edge. The whole span is one element with one hit region, and the element is centred in its column like any box gate, so the dot lines up with other gates' centre lines. This also removes the old "fixed connector offset" misalignment: delete the fixed `phase_label_offset` approach, the label backing and the label-beside-connector layout.
+- Hover and selected styling follow the other spanning symbols (white background, blue outline around the span). Keep the selected border from notching the symbol or clipping the box.
+- Update the layout, canvas, SVG, palette glyph (a dot joined to a small box with a φ), tooltips (keep "Controlled phase"), persistence and tests. Project version stays 4: that version is not released yet, so change the controlled-phase encoding in place (ordered operands, control first, no `control_count` needed) and keep v1-3 rejection and old-build behaviour.
+- Remove everything specific to the discarded design (label-beside-connector geometry, `phase_label_offset`, the label backing rects and the tests for them).
+
 ## Risks and implementation notes
 
 Reuse the SWAP paths and shared helpers rather than duplicating them. Tests that place gates must hold `test_support::lock_ids()`. The label affects column width, so check how box gates feed measured label widths into `src/layout.rs` and the circuit view's flex layout, and keep canvas and SVG in agreement. Decide the label's placement relative to the span carefully (right of the connector, vertically centred) and keep it from overlapping wires: a white background behind the label that matches the figure background is acceptable if wires cross it.
