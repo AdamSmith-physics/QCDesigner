@@ -46,10 +46,28 @@ pub fn gate_button(
         })
         .cursor_pointer()
         .child(if *gate.operation() == crate::utils::GateType::Measurement {
-            let size = (render_settings.gate_size * 0.58).max(6.0);
-            gate_box_body_with_content(render_settings, gate, is_selected, height, measurement_meter(size, render_settings.line_thickness, constants::BUTTON_FG))
+            let metrics = crate::layout::measurement_box_metrics(&render_settings);
+            measurement_gate_body(render_settings, is_selected, height, metrics.padding, metrics.border,
+                measurement_meter(metrics.content_size, metrics.border, constants::BUTTON_FG))
         } else { gate_box_body(render_settings, gate, latex_label, is_selected, height) })
         .on_click(on_click)
+        .into_any_element()
+}
+
+fn measurement_gate_body(settings: RenderSettings, is_selected: bool, height: f32, padding: f32, border: f32, content: AnyElement) -> AnyElement {
+    div()
+        .flex_none()
+        .p(px(padding))
+        .flex()
+        .justify_center()
+        .items_center()
+        .min_w(px(settings.gate_size))
+        .h(px(height))
+        .rounded(px(settings.corner_radius))
+        .border(px(border))
+        .border_color(if is_selected { constants::BUTTON_SELECTED } else { constants::BUTTON_FG })
+        .bg(constants::BUTTON_BG)
+        .child(content)
         .into_any_element()
 }
 
@@ -85,6 +103,15 @@ pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate:
 
 pub fn measurement_meter(size: f32, line_thickness: f32, color: impl Into<Hsla>) -> AnyElement {
     let stroke = line_thickness.min(size / 6.0).max(0.6);
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0" fill="none" stroke="black" stroke-width="{stroke}"/><path d="M12 19l5-7" stroke="black" stroke-width="{stroke}"/><path d="M3 19h18" stroke="black" stroke-width="{stroke}"/></svg>"#);
-    SvgInlineElement::new("measurement-meter", Arc::from(svg.into_bytes()), px(size), px(size), color).into_any_element()
+    let svg = measurement_meter_svg(stroke);
+    let key = format!("measurement-meter-{}", stroke.to_bits());
+    SvgInlineElement::new(key, Arc::from(svg.into_bytes()), px(size), px(size), color).into_any_element()
+}
+
+fn measurement_meter_svg(stroke: f32) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>"#, measurement_meter_paths(stroke))
+}
+
+pub fn measurement_meter_paths(stroke: f32) -> String {
+    format!(r#"<path d="M3 19a9 9 0 0 1 18 0" fill="none" stroke="black" stroke-width="{stroke}"/><path d="M12 19l5-7" stroke="black" stroke-width="{stroke}"/><path d="M3 19h18" stroke="black" stroke-width="{stroke}"/>"#)
 }

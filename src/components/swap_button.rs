@@ -86,6 +86,7 @@ fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, border: f32, scale: f
     let wire_span = |y| line_span(origin.1 + y, stroke, scale);
     let mid = |span: (f32, f32)| (span.0 + span.1) / (2.0 * scale);
     let wire_y = geometry.crosses.map(|cross| wire_span(cross.center.y));
+    let (rail_offset, rail_stroke) = crate::layout::classical_rail_geometry_for(geometry.bounds.width, stroke);
     let bounds = geometry.bounds;
     let edges = (edge(origin.0 + bounds.x, scale), edge(origin.0 + bounds.x + bounds.width, scale));
     // GPUI draws the border inward from the element's edges, `stroke_dp` wide.
@@ -122,7 +123,9 @@ fn swap_parts(origin: (f32, f32), geometry: &SwapGeometry, border: f32, scale: f
         // A little taller than the wire, so antialiasing leaves no halo.
         erase: wire_y.map(|y| {
             let margin = SWAP_ERASE_MARGIN * scale;
-            DeviceRect { x: edges, y: (y.0 - margin, y.1 + margin) }
+            let rail_reach = (rail_offset + rail_stroke / 2.0) * scale + margin;
+            let expansion = (rail_reach - ((y.1 - y.0) / 2.0 + margin)).max(0.0);
+            DeviceRect { x: edges, y: (y.0 - margin - expansion, y.1 + margin + expansion) }
         }),
         clip,
         strands: geometry.strands.map(strand),
@@ -243,6 +246,22 @@ mod tests {
         assert_eq!(p.clip.x.0, p.clip.x.1);
     }
 
+    #[test]
+    fn crossing_swap_erases_displaced_classical_rails() {
+        let settings = RenderSettings { gate_size: 10.0, line_thickness: 5.0, row_gap: 0.0, ..Default::default() };
+        let geometry = swap_symbol(&settings, [0, 1], SwapStyle::Crossing);
+        let parts = swap_parts((0.0, 0.0), &geometry, 0.0, 1.0);
+        let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
+        let required_reach = offset + rail_stroke / 2.0 + crate::layout::SWAP_ERASE_MARGIN;
+        for (cross, erase) in geometry.crosses.iter().zip(parts.erase) {
+            let snapped = line_span(cross.center.y, geometry.stroke, 1.0);
+            let center = (erase.y.0 + erase.y.1) / 2.0;
+            let half = (erase.y.1 - erase.y.0) / 2.0;
+            assert!((center - (snapped.0 + snapped.1) / 2.0).abs() < 0.01);
+            assert!(half >= required_reach);
+        }
+    }
+
     /// Point-in-triangle test, inclusive of the edges.
     fn inside(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
         let cross = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
@@ -330,8 +349,13 @@ mod tests {
                         assert_eq!(p.connector.x.1 - p.connector.x.0, p.stroke_dp, "{case}");
                         assert_eq!(p.connector.y, (wire(top).0, wire(bottom).1), "{case}");
                         // The blanking patches cover each wire with a margin on both sides.
+                        let (rail_offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
                         for (rect, row) in p.erase.iter().zip([top, bottom]) {
-                            assert_eq!(rect.y, (wire(row).0 - scale, wire(row).1 + scale), "{case}");
+                            let y = wire(row);
+                            let base_half = (y.1 - y.0) / 2.0 + scale;
+                            let half = base_half.max((rail_offset + rail_stroke / 2.0 + 1.0) * scale);
+                            let extra = half - base_half;
+                            assert_eq!(rect.y, (y.0 - scale - extra, y.1 + scale + extra), "{case}");
                             assert_eq!(rect.x.1 - rect.x.0, 40.0 * scale, "{case}");
                         }
                         for v in [p.connector.x.0, p.connector.x.1, p.connector.y.0, p.connector.y.1] {

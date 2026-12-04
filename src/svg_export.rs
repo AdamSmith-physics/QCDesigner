@@ -456,16 +456,22 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 width,
                 height,
             }) => {
-                write_box(&mut svg, Rect { x, y, width, height }, &settings);
                 let measurement = gates_by_id.get(&gate.id).is_some_and(|item| *item.operation() == GateType::Measurement);
                 if measurement {
-                    let s = (settings.gate_size * 0.58).max(6.0);
-                    let sw = settings.line_thickness.min(s / 6.0).max(0.6);
+                    let metrics = crate::layout::measurement_box_metrics(&settings);
+                    let box_settings = RenderSettings { line_thickness: metrics.border, ..settings };
+                    write_box(&mut svg, Rect { x, y, width, height }, &box_settings);
+                    let s = metrics.content_size;
+                    let sw = metrics.border.min(s / 6.0).max(0.6);
                     let mx = x + (width - s) / 2.0;
                     let my = y + (height - s) / 2.0;
-                    writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0" fill="none" stroke="black" stroke-width="{sw}"/><path d="M12 19l5-7" stroke="black" stroke-width="{sw}"/><path d="M3 19h18" stroke="black" stroke-width="{sw}"/></svg>"#).unwrap();
-                } else if let Some(label) = labels.get(&gate.id) {
-                    label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                    let paths = crate::components::measurement_meter_paths(sw);
+                    writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24">{paths}</svg>"#).unwrap();
+                } else {
+                    write_box(&mut svg, Rect { x, y, width, height }, &settings);
+                    if let Some(label) = labels.get(&gate.id) {
+                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                    }
                 }
             }
             GateShape::ConnectedBox(geometry) => {
@@ -538,7 +544,9 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 // strand on a white break; the over strand comes last.
                 for cross in &g.crosses {
                     // Taller than the wire, so antialiasing leaves no halo.
-                    let half = stroke / 2.0 + SWAP_ERASE_MARGIN;
+                    let (rail_offset, rail_stroke) = crate::layout::classical_rail_geometry_for(g.bounds.width, stroke);
+                    let half = (stroke / 2.0 + SWAP_ERASE_MARGIN)
+                        .max(rail_offset + rail_stroke / 2.0 + SWAP_ERASE_MARGIN);
                     writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#, g.bounds.x, cross.center.y - half, g.bounds.width, 2.0 * half).unwrap();
                 }
                 for s in &g.strands {
@@ -616,6 +624,22 @@ mod tests {
         assert!(svg.contains(&format!("M{transition}")), "double rail should start at the first enabled meter's right edge");
         assert!(svg.contains("stroke-width=\"0.5\""), "thin classical rails use visible half-weight strokes");
         assert!(svg.contains("<path d=\"M"), "wires should remain present around gates");
+    }
+
+    #[test]
+    fn minimum_measurement_box_keeps_meter_visible_with_maximum_border() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(1, 1).unwrap();
+        document.render_settings.set_gate_size(10.0);
+        document.render_settings.set_line_thickness(5.0);
+        document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+        let metrics = crate::layout::measurement_box_metrics(&document.render_settings);
+        assert!(metrics.content_size >= 1.0);
+        assert!(svg.contains("fill=\"white\""));
+        assert!(svg.contains(&format!("stroke-width=\"{}\"", metrics.border)));
+        assert!(svg.contains(&format!("width=\"{}\" height=\"{}\"", metrics.content_size, metrics.content_size)));
+        assert!(svg.contains("M12 19l5-7"));
     }
 
     #[test]
@@ -985,9 +1009,9 @@ mod tests {
         // Operand wires are blanked inside the 40 px element at x = 8.
         let rects: Vec<_> = root.children().filter(|n| n.has_tag_name("rect")).collect();
         assert_eq!(rects.len(), 2);
-        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("18"), Some("40")));
-        assert_eq!(rects[0].attribute("height"), Some("4"));
-        assert_eq!(rects[1].attribute("y"), Some("114"));
+        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("16"), Some("40")));
+        assert_eq!(rects[0].attribute("height"), Some("8"));
+        assert_eq!(rects[1].attribute("y"), Some("112"));
         // 3 wires, then white/black pairs: the strand leaving the bottom wire is under.
         let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).skip(3).collect();
         let look: Vec<_> = paths.iter().map(|p| (p.attribute("stroke").unwrap(), p.attribute("stroke-width").unwrap())).collect();
