@@ -3,9 +3,12 @@
 //! The exporter works from the window-free [`CircuitDocument`] and needs no
 //! text measurement. Quantikz conventions used here:
 //!
-//! * Each cell draws the wire segment to its *left* (`\qw` quantum, `\cw`
-//!   classical), so a cell after a measurement that holds `\cw` makes the wire
-//!   double from the meter onward. A final trailing cell closes the last stretch.
+//! * Every cell already has a quantum wire, so empty cells stay empty (the
+//!   current manual has no `\qw`/`\cw`). A final trailing cell closes the wire.
+//! * A wire that is classical from the start is declared with the environment
+//!   option `wire types={c,q,..}`. After a measurement with classical output,
+//!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
+//!   command already in that cell), so the wire entering it is classical.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
@@ -15,8 +18,6 @@
 //!   swap style.
 //! * Block connection styles (wire breaks or markers) are not reproduced; quantikz
 //!   draws a plain box over the spanned wires.
-//! * A non-measurement gate on a classical stretch keeps quantikz's default
-//!   incoming wire; only empty cells use `\cw`.
 
 use std::fmt;
 
@@ -156,7 +157,7 @@ fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(u
 
 /// First column in which each wire is classical, if any: from the start for a
 /// classical wire, otherwise just after its first measurement that has a
-/// classical output. A cell at or after this column draws `\cw`.
+/// classical output. The wire entering the cell at that column is classical.
 fn classical_start(document: &CircuitDocument, wire: usize) -> Option<usize> {
     if document.wire_label(wire).is_some_and(|label| label.classical) {
         return Some(0);
@@ -242,22 +243,22 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         }
     }
 
-    // Fill empty cells with the wire segment that ends in them.
+    // Classical wires: declared up front when classical from the start,
+    // otherwise `\setwiretype{c}` in the cell after the first classical meter.
+    // A meter is never cropped away, so its following cell always exists.
+    let mut wire_types = Vec::with_capacity(rows);
     for (wire, row) in cells.iter_mut().enumerate() {
-        let classical = classical_start(document, wire).map(|start| start as isize - first as isize);
-        for (index, cell) in row.iter_mut().enumerate() {
-            if cell.is_some() {
-                continue;
+        match classical_start(document, wire) {
+            Some(0) => wire_types.push('c'),
+            Some(start) => {
+                wire_types.push('q');
+                let cell = row[start - first + 1].get_or_insert_with(String::new);
+                cell.push_str(r"\setwiretype{c}");
             }
-            *cell = Some(if index == 0 {
-                let label = document.wire_label(wire).map(|l| label_math(&l.text, l.render_latex)).unwrap_or_default();
-                if label.is_empty() { String::new() } else { format!(r"\lstick{{{label}}}") }
-            } else if classical.is_some_and(|start| index as isize - 1 >= start) {
-                r"\cw".into()
-            } else {
-                r"\qw".into()
-            });
+            None => wire_types.push('q'),
         }
+        let label = document.wire_label(wire).map(|l| label_math(&l.text, l.render_latex)).unwrap_or_default();
+        row[0] = Some(if label.is_empty() { String::new() } else { format!(r"\lstick{{{label}}}") });
     }
 
     let widths: Vec<usize> = (0..columns + 2)
@@ -271,7 +272,12 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         out.push_str(note);
         out.push('\n');
     }
-    out.push_str("\\begin{quantikz}\n");
+    if wire_types.contains(&'c') {
+        let types: Vec<String> = wire_types.iter().map(char::to_string).collect();
+        out.push_str(&format!("\\begin{{quantikz}}[wire types={{{}}}]\n", types.join(",")));
+    } else {
+        out.push_str("\\begin{quantikz}\n");
+    }
     for (index, row) in cells.iter().enumerate() {
         let mut line = String::from("  ");
         for (c, cell) in row.iter().enumerate() {
@@ -307,7 +313,8 @@ mod tests {
         lines[begin + 1..end]
             .iter()
             .map(|line| {
-                let line = line.strip_prefix("  ").unwrap().trim_end().trim_end_matches(r"\\");
+                let line = line.strip_prefix("  ").unwrap().trim_end().trim_end_matches(r"\\").trim_end();
+                let line = format!("{line} ");
                 line.split(" & ").map(|cell| cell.trim().to_string()).collect()
             })
             .collect()
@@ -331,8 +338,8 @@ mod tests {
         assert!(out.contains("\\begin{quantikz}") && out.trim_end().ends_with("\\end{quantikz}"));
         assert!(out.contains("QCDesigner") && out.contains("quantikz"));
         assert_eq!(body(&out), vec![
-            row(&["", r"\gate{\text{H}}", r"\ctrl{1}", r"\qw"]),
-            row(&["", r"\qw", r"\targ{}", r"\qw"]),
+            row(&["", r"\gate{\text{H}}", r"\ctrl{1}", ""]),
+            row(&["", "", r"\targ{}", ""]),
         ]);
         // Only the first row ends in \\.
         let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
@@ -342,7 +349,7 @@ mod tests {
     #[test]
     fn empty_circuit_has_one_empty_column() {
         let d = doc(2, 5);
-        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", r"\qw", r"\qw"]), row(&["", r"\qw", r"\qw"])]);
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", "", ""]), row(&["", "", ""])]);
     }
 
     #[test]
@@ -351,7 +358,7 @@ mod tests {
         let mut d = doc(1, 8);
         d.place(GateType::SingleQubit, 2, vec![0], "A").unwrap();
         d.place(GateType::SingleQubit, 5, vec![0], "B").unwrap();
-        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", r"\gate{\text{A}}", r"\qw", r"\qw", r"\gate{\text{B}}", r"\qw"])]);
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", r"\gate{\text{A}}", "", "", r"\gate{\text{B}}", ""])]);
     }
 
     #[test]
@@ -364,10 +371,10 @@ mod tests {
         d.place_cnot(1, vec![4, 2], 1, "").unwrap();
         let b = body(&export_quantikz(&d).unwrap());
         assert_eq!(b[0][1], r"\ctrl{3}");
-        assert_eq!(b[1][1], r"\qw");
-        assert_eq!(b[2][1], r"\qw");
+        assert_eq!(b[1][1], "");
+        assert_eq!(b[2][1], "");
         assert_eq!(b[3][1], r"\targ{}");
-        assert_eq!(b[4][1], r"\qw");
+        assert_eq!(b[4][1], "");
         assert_eq!(b[4][2], r"\ctrl{-2}");
         assert_eq!(b[2][2], r"\targ{}");
     }
@@ -384,7 +391,7 @@ mod tests {
         assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{1}", r"\ctrl{1}", r"\targ{}"]);
         // One control, three targets: the control reaches the farthest target.
         assert_eq!([&b[0][2], &b[1][2], &b[2][2], &b[3][2]], [r"\ctrl{3}", r"\targ{}", r"\targ{}", r"\targ{}"]);
-        assert_eq!(b[3][1], r"\qw");
+        assert_eq!(b[3][1], "");
     }
 
     #[test]
@@ -421,9 +428,9 @@ mod tests {
         let id = d.gates().last().unwrap().id();
         d.set_gate_latex(id, true);
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{2}", r"\qw", r"\control{}"]);
-        assert_eq!([&b[0][2], &b[1][2], &b[2][2]], [r"\swap{2}", r"\qw", r"\targX{}"]);
-        assert_eq!([&b[0][3], &b[1][3], &b[2][3]], [r"\qw", r"\gate{\phi}", r"\ctrl{-1}"]);
+        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{2}", "", r"\control{}"]);
+        assert_eq!([&b[0][2], &b[1][2], &b[2][2]], [r"\swap{2}", "", r"\targX{}"]);
+        assert_eq!([&b[0][3], &b[1][3], &b[2][3]], ["", r"\gate{\phi}", r"\ctrl{-1}"]);
     }
 
     #[test]
@@ -445,10 +452,10 @@ mod tests {
         let b = body(&export_quantikz(&d).unwrap());
         assert_eq!(b[2][1], r"\gate[2]{\text{R\_\{ZZ\}}}");
         assert_eq!(b[3][1], "");
-        assert_eq!(b[4][1], r"\qw");
+        assert_eq!(b[4][1], "");
         assert_eq!(b[0][2], r"\gate[3]{\text{U}}");
         assert_eq!((b[1][2].as_str(), b[2][2].as_str()), ("", ""));
-        assert_eq!(b[3][2], r"\qw");
+        assert_eq!(b[3][2], "");
     }
 
     #[test]
@@ -498,8 +505,8 @@ mod tests {
         d.set_classical_output(off, false);
         let _ = second;
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[0], row(&["", r"\meter{}", r"\meter{}", r"\cw"]));
-        assert_eq!(b[1], row(&["", r"\meter{}", r"\qw", r"\qw"]));
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\meter{}\setwiretype{c}", ""]));
+        assert_eq!(b[1], row(&["", r"\meter{}", "", ""]));
     }
 
     #[test]
@@ -510,7 +517,7 @@ mod tests {
         d.place(GateType::Measurement, 2, vec![0], "").unwrap();
         d.set_classical_output(first, false);
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[0], row(&["", r"\meter{}", r"\qw", r"\meter{}", r"\cw"]));
+        assert_eq!(b[0], row(&["", r"\meter{}", "", r"\meter{}", r"\setwiretype{c}"]));
     }
 
     #[test]
@@ -520,8 +527,10 @@ mod tests {
         d.set_wire_classical(1, true);
         d.place(GateType::CNOT, 1, vec![0, 2], "").unwrap();
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[1], row(&["", r"\cw", r"\cw"]));
-        assert_eq!(b[0], row(&["", r"\ctrl{2}", r"\qw"]));
+        assert_eq!(b[1], row(&["", "", ""]));
+        assert_eq!(b[0], row(&["", r"\ctrl{2}", ""]));
+        let out = export_quantikz(&d).unwrap();
+        assert!(out.contains(r"\begin{quantikz}[wire types={q,c,q}]"));
     }
 
     #[test]
@@ -531,8 +540,9 @@ mod tests {
         d.place(GateType::Measurement, 0, vec![0], "").unwrap();
         d.place(GateType::SingleQubit, 3, vec![1], "X").unwrap();
         let b = body(&export_quantikz(&d).unwrap());
-        // Columns 0..=3 remain, so the classical stretch begins after the meter.
-        assert_eq!(b[0], row(&["", r"\meter{}", r"\cw", r"\cw", r"\cw", r"\cw"]));
+        // Columns 0..=3 remain, the meter stays and the classical switch sits in the next cell.
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\setwiretype{c}", "", "", ""]));
+        assert_eq!(b[1], row(&["", "", "", "", r"\gate{\text{X}}", ""]));
     }
 
     #[test]
