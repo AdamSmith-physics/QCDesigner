@@ -214,6 +214,43 @@ impl GateSelectorView {
         Self::dots_glyph(color, vec![dot], box_top + gate_selector::BOX_BORDER_WIDTH / 2.0, Some(small_box.into_any_element()))
     }
 
+    /// A compact spanning-box icon, visually distinct from the single-wire U preset.
+    fn block_glyph(color: Hsla) -> AnyElement {
+        let size = gate_selector::BOX_SIZE;
+        let center = size / 2.0;
+        let wire = |top| div()
+            .absolute()
+            .left_0()
+            .top(px(top))
+            .w(px(size))
+            .h(px(gate_selector::BOX_BORDER_WIDTH))
+            .bg(color);
+        div()
+            .relative()
+            .w(px(size))
+            .h(px(size))
+            .child(wire(8.0))
+            .child(wire(30.0))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(center - 10.0))
+                    .top(px(12.0))
+                    .w(px(20.0))
+                    .h(px(14.0))
+                    .rounded(px(2.0))
+                    .border(px(gate_selector::BOX_BORDER_WIDTH))
+                    .border_color(color)
+                    .bg(gate_button::BUTTON_BG)
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .child("U"),
+            )
+            .into_any_element()
+    }
+
     /// Dots on the box's centre line joined by a connector down to `connector_end`,
     /// with an optional element (such as a small box) drawn over it.
     fn dots_glyph(color: Hsla, controls: Vec<Circle>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
@@ -324,7 +361,7 @@ impl Render for GateSelectorView {
                                 cx,
                             ))
                             .child(self.palette_entry(
-                                &BLOCK_PRESET, |_| "U".into_any_element(), block_reason,
+                                &BLOCK_PRESET, Self::block_glyph, block_reason,
                                 has_pending && block_reason.is_none(), cx,
                             )),
                     )

@@ -1,6 +1,6 @@
 # QCDesigner development roadmap
 
-**Active milestone: general multi-qubit blocks.** RXX, RYY, and RZZ interaction rotations are complete in task 043. The editor builds, saves, and exports circuits, supports undo and redo, and offers the standard single-qubit palette plus CNOT (with several controls and targets), SWAP, CZ, and controlled phase. Next, add labeled multi-qubit blocks (row 10).
+**Active milestone: wire labels and initial states.** General multi-qubit blocks and RXX, RYY, and RZZ interaction rotations are complete (tasks 045 and 043). The editor builds, saves, and exports circuits, supports undo and redo, and offers the standard single-qubit palette plus CNOT (with several controls and targets), SWAP, CZ, controlled phase, and labeled blocks. Add plain-text and math labels per wire, including initial states (row 11).
 
 Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
 
