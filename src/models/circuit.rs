@@ -327,6 +327,44 @@ impl Circuit {
         })
     }
 
+    pub fn block_unavailable_reason(&self) -> Option<&'static str> {
+        let cell = self.editor.pending()?;
+        self.document.block_partner(cell).is_none().then_some(gate_selector::BLOCK_UNAVAILABLE)
+    }
+
+    pub fn block_wire_choices(&self) -> Option<Vec<bool>> {
+        let gate = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit)?;
+        let span = gate.span();
+        let mut start = 0;
+        let mut end = self.document.rows() - 1;
+        for other in self.document.gates().filter(|other| other.id() != gate.id() && other.column() == gate.column()) {
+            let other_span = other.span();
+            if other_span.end() < span.start() {
+                start = start.max(other_span.end() + 1);
+            } else if other_span.start() > span.end() {
+                end = end.min(other_span.start() - 1);
+            }
+        }
+        let mut available = vec![false; self.document.rows()];
+        available[start..=end].fill(true);
+        Some(available)
+    }
+
+    pub fn pick_selected_block_wire(&mut self, wire: usize) {
+        let Some(gate) = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit) else { return };
+        let mut operands = gate.operands().to_vec();
+        if operands.contains(&wire) {
+            if operands.len() <= 2 { self.operand_notice = Some("A block must connect at least two wires.".into()); return; }
+            operands.retain(|&w| w != wire);
+        } else {
+            let Some(choices) = self.block_wire_choices() else { return };
+            if wire >= choices.len() || !choices[wire] { self.operand_notice = Some(Self::operand_error_text(PlacementError::Occupied)); return; }
+            operands.push(wire);
+            operands.sort_unstable();
+        }
+        self.set_selected_operands(operands, 0);
+    }
+
     pub fn operand_notice(&self) -> Option<&SharedString> {
         self.operand_notice.as_ref()
     }
@@ -451,7 +489,7 @@ impl Circuit {
     }
 
     pub fn set_selected_connection_style(&mut self, style: ConnectionStyle) {
-        let Some(id) = self.selected_gate().filter(|gate| gate.operation().is_interaction_rotation()).map(Gate::id) else { return };
+        let Some(id) = self.selected_gate().filter(|gate| gate.operation().has_connection_style()).map(Gate::id) else { return };
         let before = self.document.clone();
         self.document.set_connection_style(id, style);
         if self.document != before {
@@ -646,6 +684,34 @@ mod tests {
             }
             circuit.document.remove(id);
         }
+    }
+
+    #[test]
+    fn block_wire_changes_preserve_identity_validate_atomically_and_undo() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(5, 2).unwrap();
+        let id = circuit.document.place(GateType::MultiQubit, 0, vec![0, 2], "U").unwrap();
+        let blocker = circuit.document.place(GateType::SingleQubit, 0, vec![4], "H").unwrap();
+        circuit.select_gate(id);
+        let choices = circuit.block_wire_choices().unwrap();
+        assert!(choices[3]);
+        assert!(!choices[4]);
+        assert_round_trip(&mut circuit, |c| c.pick_selected_block_wire(3));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().id(), id);
+        assert_eq!(circuit.selected_gate().unwrap().operands(), [0, 2, 3]);
+        let before = circuit.document.clone();
+        circuit.pick_selected_block_wire(4);
+        assert!(circuit.operand_notice().is_some());
+        assert_eq!(circuit.document, before);
+        circuit.document.remove(blocker);
+        assert_round_trip(&mut circuit, |c| c.pick_selected_block_wire(2));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().operands(), [0, 3]);
+        assert_round_trip(&mut circuit, |c| c.set_selected_connection_style(ConnectionStyle::ConnectionMarkers));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().connection_style(), ConnectionStyle::ConnectionMarkers);
     }
 
     fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {

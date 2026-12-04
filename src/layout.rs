@@ -473,7 +473,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
             .map(|gate| {
                 let width = box_width(settings, label_of(gate.id()));
-                if gate.operation().is_interaction_rotation() { width + 2.0 * box_connection_padding(settings) } else { width }
+                if gate.operation().has_connection_style() { width + 2.0 * box_connection_padding(settings) } else { width }
             })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
@@ -487,7 +487,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
     for gate in &gates {
         let column = columns[gate.column()];
         let top = *gate.span().start() as f32 * pitch;
-        let shape = if gate.operation().is_interaction_rotation() {
+        let shape = if gate.operation().has_connection_style() {
             let geometry = box_connection_geometry(settings, gate.operands(), gate.span(), gate.connection_style(), label_of(gate.id()));
             let shell_width = geometry.bounds.width;
             let geometry = geometry.translate(column.x + (column.width - shell_width) / 2.0, top);

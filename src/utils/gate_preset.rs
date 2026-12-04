@@ -75,6 +75,11 @@ pub const CONTROLLED_PHASE_PRESET: GatePreset = GatePreset {
     tooltip: "Controlled phase",
 };
 
+pub const BLOCK_PRESET: GatePreset = GatePreset {
+    id: "palette-block", operation: GateType::MultiQubit, label: "U",
+    render_latex: false, subscript: None, tooltip: "Labeled block across connected wires",
+};
+
 pub const INTERACTION_PRESETS: [GatePreset; 3] = [
     GatePreset { id: "palette-rxx", operation: GateType::RXX, label: r"R_{XX}(\theta)", render_latex: true, subscript: Some("XX"), tooltip: "Rotation about XX" },
     GatePreset { id: "palette-ryy", operation: GateType::RYY, label: r"R_{YY}(\theta)", render_latex: true, subscript: Some("YY"), tooltip: "Rotation about YY" },

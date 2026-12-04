@@ -575,6 +575,28 @@ mod tests {
     }
 
     #[test]
+    fn multi_qubit_block_svg_supports_skipped_wires_and_both_connection_styles() {
+        let _guard = lock_ids();
+        for style in [ConnectionStyle::WireBreaks, ConnectionStyle::ConnectionMarkers] {
+            let mut document = CircuitDocument::new(4, 1).unwrap();
+            let id = document.place(GateType::MultiQubit, 0, vec![0, 2], "U").unwrap();
+            document.set_connection_style(id, style);
+            let labels = HashMap::from([(id, Label::Text {
+                family: "system-ui".into(),
+                lines: vec![TextLine { text: "U".into(), width: 12.0, baseline: 14.0 }],
+                line_height: 20.0,
+            })]);
+            let svg = write_svg(&document, &labels).unwrap();
+            assert!(svg.contains("U"));
+            match style {
+                ConnectionStyle::WireBreaks => assert_eq!(svg.matches("stroke=\"black\"").count(), 6),
+                ConnectionStyle::ConnectionMarkers => assert_eq!(svg.matches("fill=\"black\"/>").count(), 4),
+            }
+            assert!(Document::parse(&svg).is_ok());
+        }
+    }
+
+    #[test]
     fn wire_breaks_use_global_rows_for_nonzero_span_starts() {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(5, 3).unwrap();

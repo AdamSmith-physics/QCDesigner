@@ -342,6 +342,39 @@ impl GateSettingsView {
              }))
      }
 
+     fn render_block_operands(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) -> impl IntoElement {
+         let circuit = self.circuit.read(cx);
+         let gate = circuit.selected_gate().unwrap();
+         let gate_id = gate.id();
+         let mut selected = vec![false; circuit.document().rows()];
+         for &wire in gate.operands() { selected[wire] = true; }
+         let available = circuit.block_wire_choices().unwrap();
+         let selected_count = selected.iter().filter(|&&x| x).count();
+         let style = gate.connection_style();
+         let buttons = selected.iter().enumerate().map(|(wire, &is_selected)| {
+             let reason = if is_selected && selected_count <= 2 {
+                 Some(SharedString::from("A block must connect at least two wires."))
+             } else if !is_selected && !available[wire] {
+                 Some(SharedString::from("That would cross another gate in this column. Move or delete it first."))
+             } else { None };
+             Button::new(("block-wire", wire)).label(wire.to_string()).selected(is_selected)
+                 .disabled(reason.is_some()).when_some(reason, |button, reason| button.tooltip(reason))
+                 .on_click(cx.listener(move |this, _, _, cx| {
+                     this.circuit.update(cx, |circuit, cx| { if circuit.is_selected(gate_id) { circuit.pick_selected_block_wire(wire); cx.notify(); } });
+                     cx.stop_propagation();
+                 }))
+         }).collect::<Vec<_>>();
+         v_flex().w_full().gap_2()
+             .child("Connected wires")
+             .child(div().w_full().min_w_0().flex().child(ButtonGroup::new("block-wires").small().compact().outline().flex_none().children(buttons)).overflow_x_scrollbar())
+             .child("Style")
+             .child(ButtonGroup::new("block-style").small().compact().outline().children([("Wire breaks", ConnectionStyle::WireBreaks), ("Connection markers", ConnectionStyle::ConnectionMarkers)].map(|(name, option)| Button::new(name).label(name).selected(style == option).on_click(cx.listener(move |this, _, _, cx| {
+                 this.circuit.update(cx, |circuit, cx| { if circuit.is_selected(gate_id) { circuit.set_selected_connection_style(option); cx.notify(); } }); cx.stop_propagation();
+             })))))
+             .child(self.render_label_controls(gate.render_latex, cx))
+             .children(notice.map(|text| div().w_full().text_sm().text_color(red()).child(text)))
+     }
+
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.
      fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
          v_flex()
@@ -410,6 +443,7 @@ impl Render for GateSettingsView {
                 .child(self.render_pair_operands(notice, cx))
                 .child(self.render_label_controls(render_latex, cx))
                 .into_any_element(),
+            GateType::MultiQubit => self.render_block_operands(notice, cx).into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 

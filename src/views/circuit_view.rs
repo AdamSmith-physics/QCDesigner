@@ -116,7 +116,7 @@ impl Render for CircuitView {
                                 is_selected,
                                 on_click,
                             ),
-                            GateType::RXX | GateType::RYY | GateType::RZZ => box_connection_button(
+                            operation if operation.has_connection_style() => box_connection_button(
                                 render_settings,
                                 gate,
                                 circuit.latex_label(gate_id),

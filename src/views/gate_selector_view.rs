@@ -9,7 +9,7 @@ use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Seg
 use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -257,6 +257,7 @@ impl Render for GateSelectorView {
         let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
+        let block_reason = circuit.block_unavailable_reason();
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -321,6 +322,10 @@ impl Render for GateSelectorView {
                                 phase_reason,
                                 has_pending && phase_reason.is_none(),
                                 cx,
+                            ))
+                            .child(self.palette_entry(
+                                &BLOCK_PRESET, |_| "U".into_any_element(), block_reason,
+                                has_pending && block_reason.is_none(), cx,
                             )),
                     )
             )
