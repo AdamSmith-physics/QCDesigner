@@ -24,6 +24,9 @@ pub struct CircuitSettingsView {
     selected_wire: usize,
     wire_latex: bool,
     wire_synced: Option<(usize, String, bool)>,
+    /// Set by a wire-label click; consumed by the next render of this view,
+    /// which only runs once the view is mounted in the visible tab.
+    pending_wire_focus: bool,
 
      // Subscriptions
      _subscriptions: Vec<Subscription>,
@@ -161,8 +164,9 @@ impl CircuitSettingsView {
         cx.notify();
     }
 
-    pub(crate) fn focus_wire_label_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wire_label_input.update(cx, |input, cx| input.focus(window, cx));
+    pub(crate) fn request_wire_label_focus(&mut self, cx: &mut Context<Self>) {
+        self.pending_wire_focus = true;
+        cx.notify();
     }
 
     pub(crate) fn commit_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -324,7 +328,13 @@ impl Focusable for CircuitSettingsView {
 // --- Render ---
 
 impl Render for CircuitSettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_wire_focus) {
+            // Rendering means this view is mounted; focus once its elements
+            // are in the dispatch tree, then never again until re-requested.
+            let input = self.wire_label_input.clone();
+            window.on_next_frame(move |window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+        }
         let notice = self.circuit.read(cx).resize_notice().cloned();
 
         v_flex()

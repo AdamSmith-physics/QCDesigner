@@ -65,10 +65,7 @@ impl RootView {
             let Some(wire) = wire else { return; };
             this.active_tab_ix = 1;
             settings_for_wire_edit.update(cx, |settings, cx| settings.select_wire_for_edit(wire, window, cx));
-            let settings = settings_for_wire_edit.clone();
-            window.on_next_frame(move |window, cx| {
-                settings.update(cx, |settings, cx| settings.focus_wire_label_input(window, cx));
-            });
+            settings_for_wire_edit.update(cx, |settings, cx| settings.request_wire_label_focus(cx));
             cx.notify();
         }).detach();
 
