@@ -379,6 +379,48 @@ impl RootView {
         }).detach();
     }
 
+    fn export_latex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        let source = match crate::quantikz_export::export_quantikz(self.circuit.read(cx).document()) {
+            Ok(source) => source,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export LaTeX: {error}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        let directory = std::env::current_dir().unwrap_or_default();
+        self.file_action_pending = true;
+        let root = cx.entity().downgrade();
+        let selection = cx.prompt_for_new_path(&directory, Some("circuit.tex"));
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |cx| {
+            let error = match selection.await {
+                Ok(Ok(Some(path))) => executor.spawn(async move { crate::svg_export::save_svg(&path, &source) })
+                    .await.err().map(|error| error.to_string()),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(_) => Some("The save dialog closed unexpectedly.".into()),
+            };
+            let _ = cx.update(|window, cx| {
+                if let Some(root) = root.upgrade() {
+                    root.update(cx, |this, _| this.file_action_pending = false);
+                }
+                if let Some(error) = error {
+                    window.push_notification(
+                        Notification::new().message(format!("Could not save LaTeX: {error}")),
+                        cx,
+                    );
+                }
+            });
+        }).detach();
+    }
+
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let project_path = self.project_path.as_ref().map(|path| {
             SharedString::from(path.to_string_lossy().into_owned())
@@ -443,6 +485,16 @@ impl RootView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.export_svg(window, cx);
+                            }))
+                      )
+                    .child(
+                        Button::new("export latex")
+                            .small()
+                            .label(constants::titlebar::EXPORT_LATEX_LABEL)
+                            .with_variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.export_latex(window, cx);
                             }))
                       )
               )
