@@ -170,7 +170,7 @@ impl CircuitDocument {
     }
 
     pub(crate) fn set_connection_style(&mut self, id: GateId, style: ConnectionStyle) {
-        if let Some(gate) = self.gate_mut(id).filter(|gate| gate.operation().is_interaction_rotation()) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| gate.operation().has_connection_style()) {
             gate.connection_style = style;
         }
     }
@@ -215,6 +215,10 @@ impl CircuitDocument {
     pub fn pair_partner(&self, operation: &GateType, cell: Coordinate) -> Option<usize> {
         debug_assert!(operation.is_wire_pair());
         self.adjacent_partner(operation, cell, 0)
+    }
+
+    pub fn block_partner(&self, cell: Coordinate) -> Option<usize> {
+        self.adjacent_partner(&GateType::MultiQubit, cell, 0)
     }
 
     fn adjacent_partner(&self, operation: &GateType, cell: Coordinate, control_count: usize) -> Option<usize> {
@@ -424,6 +428,20 @@ mod tests {
         assert_eq!(doc.pair_partner(&GateType::Swap, cell(0, 1)), None);
         let single = CircuitDocument::new(1, 1).unwrap();
         assert_eq!(single.pair_partner(&GateType::Swap, cell(0, 0)), None);
+    }
+
+    #[test]
+    fn block_uses_nearest_free_adjacent_wire_and_reserves_skipped_span_rows() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(5, 2).unwrap();
+        doc.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
+        assert_eq!(doc.block_partner(cell(0, 0)), None);
+        let id = doc.place(GateType::MultiQubit, 1, vec![0, 2, 4], "U").unwrap();
+        assert_eq!(doc.gate_at(cell(1, 1)).unwrap().id(), id);
+        assert_eq!(doc.gate_at(cell(3, 1)).unwrap().id(), id);
+        assert_eq!(doc.place(GateType::SingleQubit, 1, vec![3], "X"), Err(PlacementError::Occupied));
+        assert_eq!(doc.set_operands(id, vec![0], 0), Err(PlacementError::WrongOperandCount));
+        assert_eq!(doc.set_operands(id, vec![0, 3, 4], 0), Ok(()));
     }
 
     #[test]

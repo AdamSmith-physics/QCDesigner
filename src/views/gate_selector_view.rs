@@ -9,7 +9,7 @@ use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Seg
 use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -214,6 +214,45 @@ impl GateSelectorView {
         Self::dots_glyph(color, vec![dot], box_top + gate_selector::BOX_BORDER_WIDTH / 2.0, Some(small_box.into_any_element()))
     }
 
+    /// A compact spanning-box icon, visually distinct from the single-wire U preset.
+    fn block_glyph(color: Hsla) -> AnyElement {
+        let size = gate_selector::BOX_SIZE - 2.0 * gate_selector::BOX_BORDER_WIDTH;
+        let center = size / 2.0;
+        let wire = |left, top| div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(4.0))
+            .h(px(gate_selector::BOX_BORDER_WIDTH))
+            .bg(color);
+        div()
+            .relative()
+            .w(px(size))
+            .h(px(size))
+            .child(wire(center - 14.0, center - 8.0))
+            .child(wire(center + 10.0, center - 8.0))
+            .child(wire(center - 14.0, center + 8.0))
+            .child(wire(center + 10.0, center + 8.0))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(center - 10.0))
+                    .top(px(center - 15.0))
+                    .w(px(20.0))
+                    .h(px(30.0))
+                    .rounded(px(2.0))
+                    .border(px(gate_selector::BOX_BORDER_WIDTH))
+                    .border_color(color)
+                    .bg(gate_button::BUTTON_BG)
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .child("U"),
+            )
+            .into_any_element()
+    }
+
     /// Dots on the box's centre line joined by a connector down to `connector_end`,
     /// with an optional element (such as a small box) drawn over it.
     fn dots_glyph(color: Hsla, controls: Vec<Circle>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
@@ -257,6 +296,7 @@ impl Render for GateSelectorView {
         let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
+        let block_reason = circuit.block_unavailable_reason();
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -321,6 +361,10 @@ impl Render for GateSelectorView {
                                 phase_reason,
                                 has_pending && phase_reason.is_none(),
                                 cx,
+                            ))
+                            .child(self.palette_entry(
+                                &BLOCK_PRESET, Self::block_glyph, block_reason,
+                                has_pending && block_reason.is_none(), cx,
                             )),
                     )
             )

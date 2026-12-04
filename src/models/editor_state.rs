@@ -56,6 +56,7 @@ impl EditorState {
         let operands = match &operation {
             GateType::CNOT => vec![cell.row, document.cnot_target(cell)?],
             op if op.is_wire_pair() => vec![cell.row, document.pair_partner(op, cell)?],
+            GateType::MultiQubit => vec![cell.row, document.block_partner(cell)?],
             _ => vec![cell.row],
         };
         let id = document.place(operation, cell.column, operands, label).ok()?;
@@ -271,5 +272,16 @@ mod tests {
         assert_eq!(state.pending(), Some(cell(0, 0)));
         let next = state.place_at_pending(&mut single, GateType::SingleQubit, "H").unwrap();
         assert_eq!(raw(next), raw(id) + 1);
+    }
+
+    #[test]
+    fn placing_block_at_first_wire_chooses_free_wire_below() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(3, 2).unwrap();
+        let mut state = EditorState::default();
+        state.click_empty_cell(cell(0, 0));
+        let id = state.place_at_pending(&mut doc, GateType::MultiQubit, "U").unwrap();
+        assert_eq!(doc.gate(id).unwrap().operands(), [0, 1]);
+        assert_eq!(state.selected(), Some(id));
     }
 }

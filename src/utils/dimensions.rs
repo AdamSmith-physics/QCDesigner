@@ -38,7 +38,9 @@ pub mod render_settings {
     pub const ROW_GAP_INCREMENT: f32 = 1.0;
 
     pub const COLUMN_GAP_MAX: f32 = 20.0;
-    pub const COLUMN_GAP_MIN: f32 = 1.0;
+    pub const COLUMN_GAP_MIN: f32 = 6.0;
+    /// Older projects may retain gaps below the current editing minimum.
+    pub const COLUMN_GAP_LEGACY_MIN: f32 = 1.0;
     pub const COLUMN_GAP_INCREMENT: f32 = 1.0;
 }
 

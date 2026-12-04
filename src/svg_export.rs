@@ -366,20 +366,18 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             }
         }
     }
-    for (row, y) in layout.wire_ys.iter().copied().enumerate() {
-        let mut gaps = wire_gaps[row].clone();
-        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut cursor = left;
-        for (gap_start, gap_end) in gaps {
-            let gap_start = gap_start.max(left);
-            let gap_end = gap_end.min(right);
-            if gap_start > cursor {
-                writeln!(svg, r#"<path d="M{cursor} {y}H{gap_start}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
-            }
-            cursor = cursor.max(gap_end);
+    let active_rows: Vec<_> = wire_gaps.iter().enumerate().filter_map(|(row, gaps)| (!gaps.is_empty()).then_some(row)).collect();
+    let mut occupied = vec![Vec::new(); wire_gaps.len()];
+    for (rect, _) in &layout.hit_regions {
+        let first = active_rows.partition_point(|&row| layout.wire_ys[row] < rect.y);
+        let last = active_rows.partition_point(|&row| layout.wire_ys[row] <= rect.y + rect.height);
+        for &row in &active_rows[first..last] {
+            occupied[row].push((rect.x, rect.x + rect.width));
         }
-        if cursor < right {
-            writeln!(svg, r#"<path d="M{cursor} {y}H{right}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+    }
+    for (row, y) in layout.wire_ys.iter().copied().enumerate() {
+        for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
+            writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
         }
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
@@ -531,7 +529,7 @@ mod tests {
                 let mut document = CircuitDocument::default();
                 document.render_settings.set_gate_size(10.0);
                 document.render_settings.set_row_gap(1.0);
-                document.render_settings.set_column_gap(1.0);
+                document.render_settings.column_gap = 1.0;
                 document.render_settings.set_line_thickness(5.0);
                 document.render_settings.set_corner_radius(50.0);
                 document.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
@@ -571,6 +569,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn multi_qubit_block_svg_supports_skipped_wires_and_both_connection_styles() {
+        let _guard = lock_ids();
+        for style in [ConnectionStyle::WireBreaks, ConnectionStyle::ConnectionMarkers] {
+            let mut document = CircuitDocument::new(4, 1).unwrap();
+            let id = document.place(GateType::MultiQubit, 0, vec![0, 2], "U").unwrap();
+            document.set_connection_style(id, style);
+            let labels = HashMap::from([(id, Label::Text {
+                family: "system-ui".into(),
+                lines: vec![TextLine { text: "U".into(), width: 12.0, baseline: 14.0 }],
+                line_height: 20.0,
+            })]);
+            let svg = write_svg(&document, &labels).unwrap();
+            assert!(svg.contains("U"));
+            match style {
+                ConnectionStyle::WireBreaks => assert_eq!(svg.matches("stroke=\"black\"").count(), 6),
+                ConnectionStyle::ConnectionMarkers => assert_eq!(svg.matches("fill=\"black\"/>").count(), 4),
+            }
+            assert!(Document::parse(&svg).is_ok());
         }
     }
 

@@ -54,6 +54,10 @@ impl GateType {
         matches!(self, Self::RXX | Self::RYY | Self::RZZ)
     }
 
+    pub fn has_connection_style(&self) -> bool {
+        self.is_interaction_rotation() || matches!(self, Self::MultiQubit)
+    }
+
     pub fn accepts_operand_count(&self, count: usize) -> bool {
         match self {
             Self::SingleQubit | Self::Measurement | Self::Reset => count == 1,

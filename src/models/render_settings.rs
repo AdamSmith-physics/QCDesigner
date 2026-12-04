@@ -116,7 +116,7 @@ impl RenderSettings {
 
     pub fn increase_column_gap(&mut self) {
         if self.column_gap + dimensions::COLUMN_GAP_INCREMENT <= dimensions::COLUMN_GAP_MAX {
-            self.column_gap = self.column_gap + dimensions::COLUMN_GAP_INCREMENT;
+            self.column_gap = (self.column_gap + dimensions::COLUMN_GAP_INCREMENT).max(dimensions::COLUMN_GAP_MIN);
         }
     }
 
@@ -137,5 +137,27 @@ impl Default for RenderSettings {
             defaults::ROW_GAP,
             defaults::COLUMN_GAP,
         )
+    }
+}
+#[cfg(test)]
+mod column_gap_tests {
+    use super::*;
+
+    #[test]
+    fn edits_enforce_minimum_and_legacy_steps_are_predictable() {
+        let mut settings = RenderSettings::default();
+        assert_eq!(settings.column_gap, 8.0);
+        settings.set_column_gap(5.0);
+        assert_eq!(settings.column_gap, 8.0);
+        settings.set_column_gap(6.0);
+        settings.decrease_column_gap();
+        assert_eq!(settings.column_gap, 6.0);
+        for legacy in 1..=5 {
+            settings.column_gap = legacy as f32;
+            settings.decrease_column_gap();
+            assert_eq!(settings.column_gap, legacy as f32);
+            settings.increase_column_gap();
+            assert_eq!(settings.column_gap, 6.0);
+        }
     }
 }
