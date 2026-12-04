@@ -36,6 +36,7 @@ pub mod gate_selector {
     pub const SWAP_GLYPH_HALF_EXTENT: f32 = 3.8;
     pub const CZ_UNAVAILABLE: &str = "CZ needs a free wire directly above or below";
     pub const CONTROLLED_PHASE_UNAVAILABLE: &str = "Controlled phase needs a free wire directly above or below";
+    pub const INTERACTION_UNAVAILABLE: &str = "Interaction rotation needs a free wire directly above or below";
     /// Palette CZ glyph, in the 40 px box's coordinates: dots at these y values.
     pub const CZ_GLYPH_TOP_Y: f32 = 11.0;
     pub const CZ_GLYPH_BOTTOM_Y: f32 = 29.0;

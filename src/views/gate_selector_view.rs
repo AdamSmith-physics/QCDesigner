@@ -9,7 +9,7 @@ use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Seg
 use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -80,7 +80,7 @@ impl GateSelectorView {
 
     fn text_glyph(preset: &'static GatePreset) -> impl FnOnce(Hsla) -> AnyElement {
         move |_| match preset.subscript {
-            // R with the axis as a subscript, like the drawn R_x.
+            // Compact palette notation, like R_x or R_XX.
             Some(axis) => h_flex()
                 .items_end()
                 .child("R")
@@ -88,7 +88,7 @@ impl GateSelectorView {
                     div()
                         .text_size(px(gate_selector::SUBSCRIPT_FONT_SIZE))
                         .pb(px(2.0))
-                        .child(axis.to_string()),
+                        .child(axis),
                 )
                 .into_any_element(),
             None => preset.label.into_any_element(),
@@ -256,6 +256,7 @@ impl Render for GateSelectorView {
         let swap_reason = circuit.swap_unavailable_reason();
         let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
+        let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
         let hint = if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -286,6 +287,13 @@ impl Render for GateSelectorView {
                             .flex_wrap()
                             .gap_1()
                             .children(self.entries(&ROTATION_PRESETS, has_pending, cx))
+                            .children(INTERACTION_PRESETS.iter().map(|preset| self.palette_entry(
+                                preset,
+                                Self::text_glyph(preset),
+                                interaction_reason,
+                                has_pending && interaction_reason.is_none(),
+                                cx,
+                            )))
                             .child(self.palette_entry(
                                 &CNOT_PRESET,
                                 Self::cnot_glyph,

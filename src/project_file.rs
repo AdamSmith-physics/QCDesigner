@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{GateType, SwapStyle, dimensions::render_settings as limits},
+    utils::{ConnectionStyle, GateType, SwapStyle, dimensions::render_settings as limits},
 };
 
 const LEGACY_VERSION: u32 = 1;
@@ -19,7 +19,8 @@ const SWAP_VERSION: u32 = 3;
 /// types with a generic parse error; a new version makes them say the version
 /// is unsupported, as for SWAP.
 const CZ_VERSION: u32 = 4;
-const VERSION: u32 = CZ_VERSION;
+const INTERACTION_VERSION: u32 = 5;
+const VERSION: u32 = INTERACTION_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -42,6 +43,9 @@ struct ProjectGate {
     /// SWAP display style. Absent means Cross.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swap_style: Option<SwapStyle>,
+    /// Connection treatment for an interaction-rotation box. Missing defaults to WireBreaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection_style: Option<ConnectionStyle>,
 }
 
 impl Project {
@@ -62,6 +66,7 @@ impl Project {
                     label: gate.label.clone(),
                     render_latex: gate.render_latex,
                     swap_style: (*gate.operation() == GateType::Swap).then(|| gate.swap_style()),
+                    connection_style: gate.operation().is_interaction_rotation().then(|| gate.connection_style()),
                 })
                 .collect(),
         }
@@ -118,7 +123,7 @@ impl Project {
             ensure!(
                 matches!(
                     gate.operation,
-                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase
+                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ
                 ),
                 "Unsupported gate type for gate {}: {}",
                 index + 1,
@@ -135,6 +140,10 @@ impl Project {
                 gate.operation.display_name(),
                 index + 1
             );
+            ensure!(
+                !matches!(gate.operation, GateType::RXX | GateType::RYY | GateType::RZZ) || self.version >= INTERACTION_VERSION,
+                "{} for gate {} needs project version {INTERACTION_VERSION}", gate.operation.display_name(), index + 1
+            );
             // SWAP and CZ carry no label or LaTeX flag.
             let has_label = !matches!(gate.operation, GateType::Swap | GateType::CZ);
             let is_swap = gate.operation == GateType::Swap;
@@ -143,7 +152,13 @@ impl Project {
                 "Unexpected swap_style for gate {}",
                 index + 1
             );
+            ensure!(
+                gate.operation.is_interaction_rotation() || gate.connection_style.is_none(),
+                "Unexpected connection_style for gate {}",
+                index + 1
+            );
             let swap_style = gate.swap_style.unwrap_or_default();
+            let connection_style = gate.connection_style.unwrap_or_default();
             let placement = match (self.version, &gate.operation, gate.control_count) {
                 (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
@@ -171,6 +186,7 @@ impl Project {
             })?;
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
+            document.set_connection_style(id, connection_style);
         }
         Ok(document)
     }
@@ -253,7 +269,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 4);
+        assert_eq!(stored["version"], 5);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -268,7 +284,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 4);
+        assert_eq!(stored["version"], 5);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -297,7 +313,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 4);
+        assert_eq!(stored["version"], 5);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -336,6 +352,37 @@ mod tests {
     }
 
     #[test]
+    fn interaction_rotation_projects_require_version_five_and_round_trip() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("interactions.qcd");
+        let mut document = CircuitDocument::default();
+        for (column, operation) in [GateType::RXX, GateType::RYY, GateType::RZZ].into_iter().enumerate() {
+            let id = document.place(operation, column, vec![2, 0], r"R_{XX}(\theta)").unwrap();
+            document.set_gate_latex(id, true);
+            if column == 1 {
+                document.set_connection_style(id, ConnectionStyle::ConnectionMarkers);
+            }
+        }
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 5);
+        assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
+        assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
+        assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+        let mut without_style = stored.clone();
+        without_style["gates"][0].as_object_mut().unwrap().remove("connection_style");
+        std::fs::write(&path, serde_json::to_vec(&without_style).unwrap()).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(reopened.gates().next().unwrap().connection_style(), ConnectionStyle::WireBreaks);
+        let mut old = stored;
+        old["version"] = serde_json::json!(4);
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(Project::read(&path).unwrap_err().to_string().contains("needs project version 5"));
+    }
+
+    #[test]
     fn swap_style_persists_and_defaults_to_cross() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
@@ -347,7 +394,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 4);
+        assert_eq!(stored["version"], 5);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -415,7 +462,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(5),
+                serde_json::json!(6),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),

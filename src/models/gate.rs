@@ -1,4 +1,4 @@
-use crate::utils::{GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub struct Gate {
     pub render_latex: bool,
     /// Display style; only meaningful for a SWAP.
     pub(super) swap_style: SwapStyle,
+    pub(super) connection_style: ConnectionStyle,
 }
 
 impl Gate {
@@ -40,6 +41,10 @@ impl Gate {
         self.swap_style
     }
 
+    pub fn connection_style(&self) -> ConnectionStyle {
+        self.connection_style
+    }
+
     pub fn operands(&self) -> &[usize] {
         &self.operands
     }
@@ -49,7 +54,7 @@ impl Gate {
         self.operands.split_at(self.control_count)
     }
 
-    /// The two wires of a SWAP, CZ or controlled phase, in storage order. Order
+    /// The two wires of a SWAP, CZ, controlled phase or interaction rotation, in storage order. Order
     /// carries no meaning for SWAP and CZ; for a controlled phase it is
     /// `[control, target]`.
     pub fn pair_wires(&self) -> [usize; 2] {

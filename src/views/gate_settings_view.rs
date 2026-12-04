@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -238,6 +238,7 @@ impl GateSettingsView {
          let gate_id = gate.id();
          let wires = gate.pair_wires();
          let is_swap = *gate.operation() == GateType::Swap;
+         let is_interaction = gate.operation().is_interaction_rotation();
          let rows = circuit.document().rows();
          let style = gate.swap_style();
          // Only a SWAP has a style.
@@ -258,6 +259,30 @@ impl GateSettingsView {
                                  this.circuit.update(cx, |circuit, cx| {
                                      if circuit.is_selected(gate_id) {
                                          circuit.set_selected_swap_style(option);
+                                         cx.notify();
+                                     }
+                                 });
+                                 cx.stop_propagation();
+                             }))
+                     })),
+             ));
+         let connection_style_picker = is_interaction.then(|| v_flex()
+             .w_full()
+             .gap_1()
+             .child("Style")
+             .child(
+                 ButtonGroup::new("connection-style")
+                     .small()
+                     .compact()
+                     .outline()
+                     .children([("Wire breaks", ConnectionStyle::WireBreaks), ("Connection markers", ConnectionStyle::ConnectionMarkers)].map(|(name, option)| {
+                         Button::new(name)
+                             .label(name)
+                             .selected(gate.connection_style() == option)
+                             .on_click(cx.listener(move |this, _, _, cx| {
+                                 this.circuit.update(cx, |circuit, cx| {
+                                     if circuit.is_selected(gate_id) {
+                                         circuit.set_selected_connection_style(option);
                                          cx.notify();
                                      }
                                  });
@@ -310,6 +335,7 @@ impl GateSettingsView {
              .w_full()
              .gap_2()
              .children(style_picker)
+             .children(connection_style_picker)
              .children(groups)
              .children(notice.map(|text| {
                  div().w_full().text_sm().text_color(red()).child(text)
@@ -378,7 +404,7 @@ impl Render for GateSettingsView {
         let properties = match operation {
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
             GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
-            GateType::ControlledPhase => v_flex()
+            GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ => v_flex()
                 .w_full()
                 .gap_2()
                 .child(self.render_pair_operands(notice, cx))

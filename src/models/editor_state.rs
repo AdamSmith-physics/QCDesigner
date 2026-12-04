@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn placing_cz_and_controlled_phase_uses_pending_wire_first_and_nearest_free_partner() {
         let _guard = lock_ids();
-        for operation in [GateType::CZ, GateType::ControlledPhase] {
+        for operation in [GateType::CZ, GateType::ControlledPhase, GateType::RXX, GateType::RYY, GateType::RZZ] {
             let mut doc = CircuitDocument::default();
             let mut state = EditorState::default();
             state.click_empty_cell(cell(2, 1));

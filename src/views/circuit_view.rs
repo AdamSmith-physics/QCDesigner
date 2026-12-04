@@ -2,7 +2,7 @@ use gpui_kit::*;
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
-use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
 
@@ -110,6 +110,13 @@ impl Render for CircuitView {
                             GateType::Swap => swap_button(render_settings, gate, is_selected, on_click),
                             GateType::CZ => cz_button(render_settings, gate, is_selected, on_click),
                             GateType::ControlledPhase => controlled_phase_button(
+                                render_settings,
+                                gate,
+                                circuit.latex_label(gate_id),
+                                is_selected,
+                                on_click,
+                            ),
+                            GateType::RXX | GateType::RYY | GateType::RZZ => box_connection_button(
                                 render_settings,
                                 gate,
                                 circuit.latex_label(gate_id),
