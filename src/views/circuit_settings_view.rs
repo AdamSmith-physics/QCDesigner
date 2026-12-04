@@ -1,7 +1,8 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction}, v_flex,
+    Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
+use gpui_kit::component::Selectable;
 use crate::{models::Circuit};
 use crate::utils::dimensions;
 
@@ -19,6 +20,10 @@ pub struct CircuitSettingsView {
     corner_radius_input: Entity<InputState>,
     row_gap_input: Entity<InputState>,
     column_gap_input: Entity<InputState>,
+    wire_label_input: Entity<InputState>,
+    selected_wire: usize,
+    wire_latex: bool,
+    wire_synced: Option<(usize, String, bool)>,
 
      // Subscriptions
      _subscriptions: Vec<Subscription>,
@@ -26,11 +31,13 @@ pub struct CircuitSettingsView {
 
 impl CircuitSettingsView {
     pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&circuit, |_,_entity, cx| {
+        cx.observe_in(&circuit, window, |this, _entity, window, cx| {
+            this.update_wire_label(window, cx);
             cx.notify()
         }).detach();
 
         let render_settings = circuit.read(cx).document().render_settings;
+        let initial_wire_label = circuit.read(cx).document().wire_label(0).cloned().unwrap_or_default();
 
         let num_qubits_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -80,7 +87,10 @@ impl CircuitSettingsView {
             state
         });
 
+        let wire_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Wire label").default_value(initial_wire_label.text.clone()));
+
         let _subscriptions = vec![
+            cx.subscribe_in(&wire_label_input, window, Self::on_wire_label_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_input_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_number_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_input_event),
@@ -103,6 +113,10 @@ impl CircuitSettingsView {
             corner_radius_input: corner_radius_input,
             row_gap_input: row_gap_input,
             column_gap_input: column_gap_input,
+            wire_label_input,
+            selected_wire: 0,
+            wire_latex: initial_wire_label.render_latex,
+            wire_synced: Some((0, initial_wire_label.text, initial_wire_label.render_latex)),
             _subscriptions: _subscriptions,
         }
     }
@@ -138,6 +152,28 @@ impl CircuitSettingsView {
                 input.set_value(self.circuit.read(cx).document().render_settings.column_gap.to_string(), window, cx);
             }
         });
+    }
+
+    fn on_wire_label_event(&mut self, state: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) { return; }
+        if state == &self.wire_label_input {
+            let text = state.read(cx).value();
+            let wire = self.wire_synced.as_ref().map(|value| value.0).unwrap_or(self.selected_wire);
+            self.circuit.update(cx, |circuit, cx| { circuit.set_wire_label(wire, text.to_string(), self.wire_latex); circuit.commit_edit(); cx.notify(); });
+            self.update_wire_label(window, cx);
+        }
+    }
+
+    fn update_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.circuit.read(cx).document().rows();
+        if rows == 0 { return; }
+        self.selected_wire = self.selected_wire.min(rows - 1);
+        let label = self.circuit.read(cx).document().wire_label(self.selected_wire).cloned().unwrap_or_default();
+        let next = (self.selected_wire, label.text, label.render_latex);
+        if self.wire_synced.as_ref() == Some(&next) { return; }
+        self.wire_synced = Some(next.clone());
+        self.wire_latex = next.2;
+        self.wire_label_input.update(cx, |input, cx| input.set_value(next.1, window, cx));
     }
 
     /// Reacts to text changes and Enter key in the row-count input.
@@ -285,6 +321,13 @@ impl Render for CircuitSettingsView {
                 div().w_full().text_sm().text_color(red()).child(text)
             }))
             .child(Separator::horizontal().w_full().pt_2())
+            .child(h_flex().w_full().child("Wire labels"))
+            .child(h_flex().w_full().flex_wrap().gap_1().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
+                Button::new(("wire-label", wire)).label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
+            })))
+            .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
+            .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; let text = this.wire_label_input.read(cx).value(); this.circuit.update(cx, |c, cx| { c.set_wire_label(this.selected_wire, text.to_string(), *checked); c.commit_edit(); cx.notify(); }); this.update_wire_label(window, cx); cx.notify(); }))))
+            .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
                     .w_full()
@@ -348,6 +391,6 @@ impl Render for CircuitSettingsView {
                     .justify_center()
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.column_gap_input).small())
-            )
+            ).overflow_y_scrollbar()
     }
 }

@@ -1,9 +1,9 @@
 use gpui_kit::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
-use crate::components::{ ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
 
@@ -19,6 +19,7 @@ pub struct CircuitView {
     /// ScrollCenter so content doesn't collapse when the viewport is narrower.
     content_width: Option<Pixels>,
     label_style: TextStyle,
+    wire_math_labels: HashMap<usize, (String, Entity<LatexLabel>)>,
 }
 
 impl CircuitView {
@@ -33,6 +34,7 @@ impl CircuitView {
             scroll_handle: ScrollHandle::new(),
             content_width: None,
             label_style: TextStyle::default(),
+            wire_math_labels: HashMap::new(),
         }
     }
 
@@ -75,13 +77,26 @@ impl Render for CircuitView {
         };
        
         
+        let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
+        for (wire, label) in wire_labels.iter().enumerate() {
+            if !label.render_latex || label.text.is_empty() { continue; }
+            if self.wire_math_labels.get(&wire).is_some_and(|(source, _)| source == &label.text) { continue; }
+            let source = label.text.clone();
+            if let Some((_, entity)) = self.wire_math_labels.get(&wire) {
+                entity.update(cx, |math, cx| math.set_latex(source.clone(), cx));
+                self.wire_math_labels.insert(wire, (source, entity.clone()));
+            } else {
+                let entity = cx.new(|_| LatexLabel::new(source.clone(), crate::utils::constants::gate_button::LABEL_FONT_SIZE, crate::utils::constants::gate_button::BUTTON_FG));
+                self.wire_math_labels.insert(wire, (source, entity));
+            }
+        }
+        self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
         let circuit = self.circuit.read(cx);
         let document = circuit.document();
         let render_settings = document.render_settings;
         let num_rows = document.rows();
         let num_cols = document.columns();
         let pending = circuit.pending_cell();
-        
         let mut gap_rows = vec![false; num_rows];
         for gate in document.gates() {
             if gate.operation().has_connection_style() && gate.connection_style() == crate::utils::ConnectionStyle::WireBreaks {
@@ -226,12 +241,31 @@ impl Render for CircuitView {
         .absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0));
         
 
-        let content = div()
-            .flex().flex_row().items_start()
-            .px(px(render_settings.column_gap)) // Controls how much the wires stick out!
-            .child(wire_canvas)
-            .gap(px(render_settings.column_gap))
-            .children(col_divs);
+        let wire_labels = document.wire_labels();
+        let mut label_width: f32 = 0.0;
+        let mut wire_label_elements = Vec::new();
+        for (wire, label) in wire_labels.iter().enumerate() {
+            let mut element = div().w(px(0.0)).h(px(render_settings.gate_size));
+            if !label.text.is_empty() {
+                let size = if label.render_latex {
+                    self.wire_math_labels.get(&wire).and_then(|(_, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
+                } else {
+                    let shaped = window.text_system().shape_text(label.text.clone().into(), px(crate::utils::constants::gate_button::LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                    shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
+                }.unwrap_or(0.0);
+                label_width = label_width.max(size);
+                element = if label.render_latex {
+                    if let Some((_, math)) = self.wire_math_labels.get(&wire) { div().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element()) } else { div().h(px(render_settings.gate_size)) }
+                } else {
+                    div().h(px(render_settings.gate_size)).flex().items_center().justify_end().text_size(px(crate::utils::constants::gate_button::LABEL_FONT_SIZE)).child(label.text.clone())
+                };
+            }
+            wire_label_elements.push(element);
+        }
+        let gutter_gap = if label_width > 0.0 { 8.0 } else { 0.0 };
+        let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap)).w(px(label_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_elements);
+        let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
+        let content = div().flex().flex_row().items_start().child(wire_label_gutter).child(circuit_grid);
     
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     

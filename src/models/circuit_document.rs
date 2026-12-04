@@ -1,7 +1,14 @@
 use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Gate, RenderSettings};
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WireLabel {
+    pub text: String,
+    pub render_latex: bool,
+}
 
 /// Editable figure data, independent of windows, selection and rendering caches.
 #[derive(Clone, Debug, PartialEq)]
@@ -9,6 +16,7 @@ pub struct CircuitDocument {
     rows: usize,
     columns: usize,
     gates: Vec<Gate>,
+    wire_labels: Vec<WireLabel>,
     pub render_settings: RenderSettings,
 }
 
@@ -35,6 +43,7 @@ impl CircuitDocument {
             rows,
             columns,
             gates: Vec::new(),
+            wire_labels: vec![WireLabel::default(); rows],
             render_settings: RenderSettings::default(),
         })
     }
@@ -45,6 +54,19 @@ impl CircuitDocument {
 
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    pub fn wire_labels(&self) -> &[WireLabel] { &self.wire_labels }
+
+    pub fn wire_label(&self, wire: usize) -> Option<&WireLabel> { self.wire_labels.get(wire) }
+
+    pub(crate) fn set_wire_label(&mut self, wire: usize, label: WireLabel) -> bool {
+        let Some(current) = self.wire_labels.get_mut(wire) else { return false };
+        *current = label; true
+    }
+
+    pub(crate) fn load_wire_labels(&mut self, labels: Vec<WireLabel>) -> bool {
+        if labels.len() != self.rows { return false; } self.wire_labels = labels; true
     }
 
     pub fn columns(&self) -> usize {
@@ -58,6 +80,8 @@ impl CircuitDocument {
         {
             return false;
         }
+        if rows < self.rows && self.wire_labels[rows..].iter().any(|label| !label.text.is_empty()) { return false; }
+        self.wire_labels.resize_with(rows, WireLabel::default);
         self.rows = rows;
         true
     }

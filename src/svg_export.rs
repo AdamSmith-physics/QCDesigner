@@ -90,6 +90,25 @@ impl Label {
     }
 }
 
+impl Label {
+    fn write_right(&self, svg: &mut String, index: usize, right: f32, cy: f32) -> Result<()> {
+        let size = self.size();
+        match self {
+            Self::Text { family, lines, line_height } => {
+                let family = escape_xml(family);
+                let top = cy - size.height / 2.0;
+                for (line_index, line) in lines.iter().enumerate().filter(|(_, line)| line.width > 0.0) {
+                    let y = top + line_index as f32 * line_height + line.baseline;
+                    let text = escape_xml(&line.text);
+                    writeln!(svg, r#"<text x="{right}" y="{y}" text-anchor="end" font-family="{family}" font-size="{LABEL_FONT_SIZE}" xml:space="preserve" textLength="{}" lengthAdjust="spacingAndGlyphs">{text}</text>"#, line.width).unwrap();
+                }
+            }
+            Self::Math { svg: bytes, .. } => write_math(svg, bytes, index, right - size.width, cy - size.height / 2.0, size)?,
+        }
+        Ok(())
+    }
+}
+
 fn write_math(
     svg: &mut String,
     bytes: &[u8],
@@ -228,7 +247,19 @@ pub fn circuit_svg(
         };
         labels.insert(gate.id(), label);
     }
-    write_svg(document, &labels)
+    let mut wire_labels = HashMap::new();
+    for (wire, label) in document.wire_labels().iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
+        let rendered = if label.render_latex {
+            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, LABEL_FONT_SIZE)
+                .map_err(|error| anyhow::anyhow!("LaTeX label on wire {}: {error}", wire + 1))?;
+            Label::Math { size: LabelSize { width: compiled.width_pt, height: compiled.height_pt }, svg: Arc::from(compiled.svg_bytes) }
+        } else {
+            let lines = window.text_system().shape_text(label.text.clone().into(), font_size, &[style.to_run(label.text.len())], None, None)?;
+            Label::Text { family: family.clone(), lines: lines.iter().map(|line| { let metrics = &line.unwrapped_layout; TextLine { text: line.text.to_string(), width: f32::from(metrics.width), baseline: f32::from((line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent) } }).collect(), line_height: f32::from(line_height) }
+        };
+        wire_labels.insert(wire, rendered);
+    }
+    write_svg_labeled(document, &labels, &wire_labels)
 }
 
 /// A gate box: SVG centres the border on the path, so inset the path to keep
@@ -257,7 +288,12 @@ fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
     }
 }
 
+#[cfg(test)]
 fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Result<String> {
+    write_svg_labeled(document, labels, &HashMap::new())
+}
+
+fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>, wire_labels: &HashMap<usize, Label>) -> Result<String> {
     let sizes = labels
         .iter()
         .map(|(&id, label)| (id, label.size()))
@@ -277,7 +313,10 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
         }
         _ => layout.wire_x,
     };
-    let mut view_x = left;
+    let has_wire_labels = !wire_labels.is_empty();
+    let label_right = left - 8.0;
+    let wire_label_width = wire_labels.values().map(Label::size).map(|size| size.width).fold(0.0, f32::max);
+    let mut view_x = if has_wire_labels { label_right - wire_label_width } else { left };
     let mut view_y = 0.0_f32;
     let mut view_right = right;
     let mut view_bottom = layout.height;
@@ -290,6 +329,11 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
                 view_bottom = view_bottom.max(dot.center.y + dot.radius);
             }
         };
+    }
+    for (&wire, label) in wire_labels {
+        let cy = layout.wire_ys[wire];
+        view_y = view_y.min(cy - label.size().height / 2.0);
+        view_bottom = view_bottom.max(cy + label.size().height / 2.0);
     }
     for gate in &layout.gates {
         match &gate.shape {
@@ -485,6 +529,9 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             }
         }
     }
+    for (&wire, label) in wire_labels {
+        label.write_right(&mut svg, usize::MAX / 2 + wire, label_right, layout.wire_ys[wire])?;
+    }
     svg.push_str("</svg>\n");
     Ok(svg)
 }
@@ -494,6 +541,26 @@ mod tests {
     use super::*;
     use crate::{models::test_support::lock_ids, utils::{ConnectionStyle, latex_renderer::latex_to_svg}};
     use roxmltree::Document;
+
+    #[test]
+    fn wire_labels_render_in_svg_with_math_and_label_only_figures() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(2, 1).unwrap();
+        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false });
+        document.set_wire_label(1, crate::models::WireLabel { text: r"\frac{0}{1}".into(), render_latex: true });
+        let math = crate::utils::latex_renderer::latex_to_svg(r"\frac{0}{1}", LABEL_FONT_SIZE).unwrap();
+        let wire_labels = HashMap::from([
+            (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
+            (1, Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),
+        ]);
+        let svg = write_svg_labeled(&document, &HashMap::new(), &wire_labels).unwrap();
+        assert!(svg.contains("text-anchor=\"end\""));
+        assert!(svg.contains(">input</text>"));
+        assert!(svg.contains("<path"));
+        let parsed = Document::parse(&svg).unwrap();
+        assert_eq!(parsed.root_element().tag_name().name(), "svg");
+        assert!(svg.contains("viewBox=\"-"));
+    }
 
     #[test]
     fn reopening_a_bell_project_preserves_the_svg() {

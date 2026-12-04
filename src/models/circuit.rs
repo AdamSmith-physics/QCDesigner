@@ -2,7 +2,7 @@ use gpui_kit::{App, AppContext, Entity, SharedString};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut, RangeInclusive};
 
-use super::circuit_document::CircuitDocument;
+use super::circuit_document::{CircuitDocument, WireLabel};
 use super::editor_state::EditorState;
 use super::history::History;
 use crate::components::LatexLabel;
@@ -560,15 +560,28 @@ impl Circuit {
         self.resize_notice.as_ref()
     }
 
+    pub fn set_wire_label(&mut self, wire: usize, text: String, render_latex: bool) -> bool {
+        let Some(old) = self.document.wire_label(wire) else { return false };
+        let next = WireLabel { text, render_latex };
+        if old == &next { return true; }
+        let before = self.document.clone();
+        self.document.set_wire_label(wire, next);
+        self.record(before);
+        true
+    }
+
     pub fn set_rows(&mut self, rows: i64) {
         let before = self.document.clone();
+        let removes_label = usize::try_from(rows).ok().is_some_and(|rows| rows < before.rows() && before.wire_labels()[rows..].iter().any(|label| !label.text.is_empty()));
         let applied = usize::try_from(rows)
             .is_ok_and(|rows| self.editor.set_rows(&mut self.document, rows));
         if applied && self.document != before {
             self.record(before);
         }
         self.resize_notice = (!applied).then(|| {
-            if rows < 1 {
+            if removes_label {
+                "Can't remove a labeled wire. Clear its label first.".into()
+            } else if rows < 1 {
                 "A circuit needs at least one qubit.".into()
             } else if rows > CircuitDocument::MAX_ROWS as i64 {
                 format!("A circuit can have at most {} qubits.", CircuitDocument::MAX_ROWS).into()
@@ -733,6 +746,20 @@ mod tests {
     }
 
     #[test]
+    fn labeled_wire_cannot_be_removed_until_cleared_and_resize_is_undoable() {
+        let mut circuit = Circuit::default();
+        assert!(circuit.set_wire_label(2, "ancilla".into(), false));
+        circuit.set_rows(2);
+        assert_eq!(circuit.document.rows(), 3);
+        assert!(circuit.resize_notice().unwrap().contains("Clear its label"));
+        circuit.set_wire_label(2, String::new(), false);
+        circuit.set_rows(2);
+        assert_eq!(circuit.document.rows(), 2);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.rows(), 3);
+    }
+
+    #[test]
     fn every_edit_kind_undoes_and_redoes_exactly() {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
@@ -747,6 +774,7 @@ mod tests {
         });
         circuit.select_gate(id);
         assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(true));
+        assert_round_trip(&mut circuit, |c| { c.set_wire_label(1, r"\frac{0}{1}".to_string(), true); });
         assert_round_trip(&mut circuit, |c| {
             c.apply_label("X");
         });
