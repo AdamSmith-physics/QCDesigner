@@ -22,3 +22,9 @@ Run cargo test --locked, cargo check --locked, and git diff --check. Cover mixed
 ## Risks and implementation notes
 
 Use measured metadata to keep canvas and SVG aligned. Keep UI caches outside the document and avoid compiling the same LaTeX every frame. Avoid stale labels on project load or history replay. Update the roadmap to identify measurement and classical wires as next.
+
+## Label editing follow-up
+
+- Render standalone LaTeX angled brackets and common bra/ket inputs such as `|0\rangle` and `\langle 0|` in the canvas and SVG. Preserve the stored source and keep other LaTeX behavior intact. Add regression cases that run the real converter and renderer.
+- Add a click target for each wire label at the wire start. Existing labels are clickable. Empty labels show a subtle add affordance on hover, including when all labels are blank. Keep editing affordances out of SVG and preserve published figure geometry.
+- Clicking a target brings up Circuit Settings, selects that wire, and focuses its label input. Commit the previous wire's draft before switching, and prevent the click from acting as a gate or background click. Verify clicking from the Gate tab and focusing after the settings view is mounted.

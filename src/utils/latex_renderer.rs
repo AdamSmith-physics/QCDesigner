@@ -94,6 +94,7 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
     // Step 1: Translate LaTeX syntax to Typst math syntax.
     // tex2typst is a best-effort converter; obscure LaTeX macros may fail here.
     let typst_math = tex2typst(latex).map_err(|e| e.to_string())?;
+    let typst_math = replace_typst_angle_symbols(&typst_math);
 
     // Step 2: Wrap the translated math in a minimal Typst document.
     //
@@ -158,6 +159,67 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
         width_pt,
         height_pt,
     })
+}
+
+
+/// tex2typst currently emits `angle.l` and `angle.r` for LaTeX's angle
+/// delimiters, but Typst does not expose those as modifiers in math. Replace
+/// only complete symbol tokens with Typst's current `chevron` symbols.
+fn replace_typst_angle_symbols(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous = None;
+    while index < source.len() {
+        let rest = &source[index..];
+        let ch = rest.chars().next().unwrap();
+        if in_string {
+            output.push(ch);
+            index += ch.len_utf8();
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            previous = Some(ch);
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            output.push(ch);
+            index += 1;
+            previous = Some(ch);
+            continue;
+        }
+        let replacement = [("angle.l", "chevron.l"), ("angle.r", "chevron.r")]
+            .into_iter()
+            .find(|(token, _)| {
+                rest.starts_with(token)
+                    && previous.is_none_or(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+                    && rest[token.len()..].chars().next().is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+            });
+        if let Some((token, value)) = replacement {
+            output.push_str(value);
+            index += token.len();
+            previous = value.chars().next_back();
+        } else {
+            output.push(ch);
+            index += ch.len_utf8();
+            previous = Some(ch);
+        }
+    }
+    // tex2typst wraps explicit \left...\right... delimiters in `lr(...)`.
+    // Typst's delimiter grouper rejects the bra `\left\langle x\right|`
+    // pairing as mismatched. Keep the glyphs and drop only that wrapper.
+    if let Some(body) = output.strip_prefix("lr(").and_then(|value| value.strip_suffix(')'))
+        && body.starts_with("chevron.l") && body.ends_with('|')
+    {
+        return body.to_owned();
+    }
+    output
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +455,27 @@ impl World for StubWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angle_brackets_and_bra_ket_notation_render() {
+        for input in [
+            r"\rangle",
+            r"\langle 0|",
+            r"|0\rangle",
+            r"\left|0\right\rangle",
+            r"\left\langle 0\right|",
+            r"\left\langle 0\right\rangle",
+        ] {
+            let rendered = latex_to_svg(input, 20.0).unwrap_or_else(|error| panic!("{input}: {error}"));
+            assert!(rendered.width_pt > 0.0 && rendered.height_pt > 0.0, "{input}");
+            assert!(String::from_utf8(rendered.svg_bytes).unwrap().contains("<path"), "{input}");
+        }
+        assert_eq!(replace_typst_angle_symbols("x angle.r + angle.l y"), "x chevron.r + chevron.l y");
+        assert_eq!(replace_typst_angle_symbols("myangle.right"), "myangle.right");
+        assert_eq!(replace_typst_angle_symbols("angle.r_alt + angle.l"), "angle.r_alt + chevron.l");
+        assert_eq!(replace_typst_angle_symbols("angle.l + angle.r"), "chevron.l + chevron.r");
+        assert_eq!(replace_typst_angle_symbols(r#"text("angle.r") angle.l"#), r#"text("angle.r") chevron.l"#);
+    }
 
     #[test]
     fn crops_to_ink_and_keeps_height() {

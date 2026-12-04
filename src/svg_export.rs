@@ -549,8 +549,8 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(2, 1).unwrap();
         document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false });
-        document.set_wire_label(1, crate::models::WireLabel { text: r"\frac{0}{1}".into(), render_latex: true });
-        let math = crate::utils::latex_renderer::latex_to_svg(r"\frac{0}{1}", LABEL_FONT_SIZE).unwrap();
+        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true });
+        let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE).unwrap();
         let wire_labels = HashMap::from([
             (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
             (1, Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),

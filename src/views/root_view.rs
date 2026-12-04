@@ -59,6 +59,19 @@ impl RootView {
             GateSettingsView::new(circuit.clone(), window, cx)
         });
 
+        let settings_for_wire_edit = circuit_settings_view.clone();
+        cx.observe_in(&circuit_view, window, move |this, view, window, cx| {
+            let wire = view.update(cx, |view, _| view.take_wire_edit_request());
+            let Some(wire) = wire else { return; };
+            this.active_tab_ix = 1;
+            settings_for_wire_edit.update(cx, |settings, cx| settings.select_wire_for_edit(wire, window, cx));
+            let settings = settings_for_wire_edit.clone();
+            window.on_next_frame(move |window, cx| {
+                settings.update(cx, |settings, cx| settings.focus_wire_label_input(window, cx));
+            });
+            cx.notify();
+        }).detach();
+
         // Show the Gate settings tab whenever a gate is selected (placement or
         // clicking a gate, including the one already selected).
         let mut last_epoch = circuit.read(cx).selection_epoch();

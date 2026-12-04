@@ -20,6 +20,8 @@ pub struct CircuitView {
     content_width: Option<Pixels>,
     label_style: TextStyle,
     wire_math_labels: HashMap<usize, (String, Entity<LatexLabel>)>,
+    wire_edit_request: Option<usize>,
+    wire_edit_click_pending: bool,
 }
 
 impl CircuitView {
@@ -35,7 +37,13 @@ impl CircuitView {
             content_width: None,
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
+            wire_edit_request: None,
+            wire_edit_click_pending: false,
         }
+    }
+
+    pub(crate) fn take_wire_edit_request(&mut self) -> Option<usize> {
+        self.wire_edit_request.take()
     }
 
     pub fn export_svg(&self, window: &Window, cx: &App) -> anyhow::Result<String> {
@@ -243,27 +251,50 @@ impl Render for CircuitView {
 
         let wire_labels = document.wire_labels();
         let mut label_width: f32 = 0.0;
-        let mut wire_label_elements = Vec::new();
-        for (wire, label) in wire_labels.iter().enumerate() {
-            let mut element = div().w(px(0.0)).h(px(render_settings.gate_size));
-            if !label.text.is_empty() {
-                let size = if label.render_latex {
-                    self.wire_math_labels.get(&wire).and_then(|(_, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
-                } else {
-                    let shaped = window.text_system().shape_text(label.text.clone().into(), px(crate::utils::constants::gate_button::LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
-                    shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
-                }.unwrap_or(0.0);
-                label_width = label_width.max(size);
-                element = if label.render_latex {
-                    if let Some((_, math)) = self.wire_math_labels.get(&wire) { div().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element()) } else { div().h(px(render_settings.gate_size)) }
-                } else {
-                    div().h(px(render_settings.gate_size)).flex().items_center().justify_end().text_size(px(crate::utils::constants::gate_button::LABEL_FONT_SIZE)).child(label.text.clone())
-                };
-            }
-            wire_label_elements.push(element);
+        for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
+            let width = if label.render_latex {
+                self.wire_math_labels.get(&wire).and_then(|(_, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
+            } else {
+                let shaped = window.text_system().shape_text(label.text.clone().into(), px(crate::utils::constants::gate_button::LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
+            }.unwrap_or(0.0);
+            label_width = label_width.max(width);
         }
+        let gutter_content_width = label_width.max(18.0);
         let gutter_gap = if label_width > 0.0 { 8.0 } else { 0.0 };
-        let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap)).w(px(label_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_elements);
+        let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
+            let on_edit = cx.listener(move |this, _, _, cx| {
+                this.wire_edit_request = Some(wire);
+                this.wire_edit_click_pending = true;
+                cx.notify();
+                cx.stop_propagation();
+            });
+            let label_content = if label.text.is_empty() {
+                div().w_full().h(px(render_settings.gate_size))
+            } else if label.render_latex {
+                if let Some((_, math)) = self.wire_math_labels.get(&wire) {
+                    div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element())
+                } else {
+                    div().w_full().h(px(render_settings.gate_size))
+                }
+            } else {
+                div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
+                    .text_size(px(crate::utils::constants::gate_button::LABEL_FONT_SIZE)).text_right().child(label.text.clone())
+            };
+            let affordance = if label.text.is_empty() {
+                div().absolute().top(px(0.0)).left(px(0.0)).right(px(0.0)).bottom(px(0.0))
+                    .flex().items_center().justify_center().text_color(rgb(0x777777)).opacity(0.0)
+                    .group_hover("wire-label-row", |style| style.opacity(0.65)).child("+")
+            } else {
+                div()
+            };
+            div().id(("wire-label-row", wire)).group("wire-label-row").relative()
+                .w(px(gutter_content_width)).h(px(render_settings.gate_size)).flex().items_center().justify_end()
+                .child(label_content).child(affordance)
+                .on_mouse_down(MouseButton::Left, on_edit)
+        });
+        let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
+            .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         let content = div().flex().flex_row().items_start().child(wire_label_gutter).child(circuit_grid);
     
@@ -275,7 +306,11 @@ impl Render for CircuitView {
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
             .on_click(cx.listener(|this, _, _, cx| {
-                this.deselect(cx);
+                if this.wire_edit_click_pending {
+                    this.wire_edit_click_pending = false;
+                } else {
+                    this.deselect(cx);
+                }
             }))
             .child( 
                 ScrollCenter::new(self.scroll_handle.clone(), measured_content)

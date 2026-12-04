@@ -154,6 +154,17 @@ impl CircuitSettingsView {
         });
     }
 
+    pub(crate) fn select_wire_for_edit(&mut self, wire: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_wire_label(window, cx);
+        self.selected_wire = wire;
+        self.update_wire_label(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn focus_wire_label_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wire_label_input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     pub(crate) fn commit_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((wire, baseline_text, baseline_latex)) = self.wire_synced.clone() else { return };
         let text = self.wire_label_input.read(cx).value().to_string();
