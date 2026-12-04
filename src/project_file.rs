@@ -21,7 +21,8 @@ const SWAP_VERSION: u32 = 3;
 const CZ_VERSION: u32 = 4;
 const INTERACTION_VERSION: u32 = 5;
 const BLOCK_VERSION: u32 = 6;
-const VERSION: u32 = BLOCK_VERSION;
+const WIRE_LABEL_VERSION: u32 = 7;
+const VERSION: u32 = WIRE_LABEL_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -30,6 +31,8 @@ pub(crate) struct Project {
     columns: usize,
     figure: RenderSettings,
     gates: Vec<ProjectGate>,
+    #[serde(default)]
+    wire_labels: Vec<crate::models::WireLabel>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +59,7 @@ impl Project {
             rows: document.rows(),
             columns: document.columns(),
             figure: document.render_settings,
+            wire_labels: document.wire_labels().to_vec(),
             gates: document
                 .gates()
                 .map(|gate| ProjectGate {
@@ -119,6 +123,9 @@ impl Project {
             );
         }
         document.render_settings = figure;
+        if self.version >= WIRE_LABEL_VERSION {
+            ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
+        }
 
         for (index, gate) in self.gates.into_iter().enumerate() {
             ensure!(
@@ -290,7 +297,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -305,7 +312,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -334,7 +341,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -388,7 +395,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
         assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -415,7 +422,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["operands"], serde_json::json!([0, 2, 4]));
         assert_eq!(stored["gates"][0]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -437,7 +444,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 6);
+        assert_eq!(stored["version"], 7);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -488,6 +495,25 @@ mod tests {
     }
 
     #[test]
+    fn wire_labels_round_trip_in_version_seven_and_validate_count() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wire-labels.qcd");
+        let mut document = CircuitDocument::new(2, 1).unwrap();
+        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false });
+        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true });
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 7);
+        assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+        let mut invalid = stored;
+        invalid["wire_labels"].as_array_mut().unwrap().pop();
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(Project::read(&path).unwrap_err().to_string().contains("Wire label count"));
+    }
+
+    #[test]
     fn rejects_invalid_projects() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
@@ -505,7 +531,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(7),
+                serde_json::json!(8),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),

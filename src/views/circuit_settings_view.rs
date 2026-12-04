@@ -1,7 +1,8 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction}, v_flex,
+    Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
+use gpui_kit::component::Selectable;
 use crate::{models::Circuit};
 use crate::utils::dimensions;
 
@@ -19,6 +20,13 @@ pub struct CircuitSettingsView {
     corner_radius_input: Entity<InputState>,
     row_gap_input: Entity<InputState>,
     column_gap_input: Entity<InputState>,
+    wire_label_input: Entity<InputState>,
+    selected_wire: usize,
+    wire_latex: bool,
+    wire_synced: Option<(usize, String, bool)>,
+    /// Set by a wire-label click; consumed by the next render of this view,
+    /// which only runs once the view is mounted in the visible tab.
+    pending_wire_focus: bool,
 
      // Subscriptions
      _subscriptions: Vec<Subscription>,
@@ -26,11 +34,13 @@ pub struct CircuitSettingsView {
 
 impl CircuitSettingsView {
     pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&circuit, |_,_entity, cx| {
+        cx.observe_in(&circuit, window, |this, _entity, window, cx| {
+            this.update_wire_label(window, cx);
             cx.notify()
         }).detach();
 
         let render_settings = circuit.read(cx).document().render_settings;
+        let initial_wire_label = circuit.read(cx).document().wire_label(0).cloned().unwrap_or_default();
 
         let num_qubits_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -80,7 +90,10 @@ impl CircuitSettingsView {
             state
         });
 
+        let wire_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Wire label").default_value(initial_wire_label.text.clone()));
+
         let _subscriptions = vec![
+            cx.subscribe_in(&wire_label_input, window, Self::on_wire_label_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_input_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_number_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_input_event),
@@ -103,6 +116,11 @@ impl CircuitSettingsView {
             corner_radius_input: corner_radius_input,
             row_gap_input: row_gap_input,
             column_gap_input: column_gap_input,
+            wire_label_input,
+            selected_wire: 0,
+            wire_latex: initial_wire_label.render_latex,
+            wire_synced: Some((0, initial_wire_label.text, initial_wire_label.render_latex)),
+            pending_wire_focus: false,
             _subscriptions: _subscriptions,
         }
     }
@@ -138,6 +156,56 @@ impl CircuitSettingsView {
                 input.set_value(self.circuit.read(cx).document().render_settings.column_gap.to_string(), window, cx);
             }
         });
+    }
+
+    pub(crate) fn select_wire_for_edit(&mut self, wire: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_wire_label(window, cx);
+        self.selected_wire = wire;
+        self.update_wire_label(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn request_wire_label_focus(&mut self, cx: &mut Context<Self>) {
+        self.pending_wire_focus = true;
+        cx.notify();
+    }
+
+    pub(crate) fn commit_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((wire, baseline_text, baseline_latex)) = self.wire_synced.clone() else { return };
+        let text = self.wire_label_input.read(cx).value().to_string();
+        let render_latex = self.wire_latex;
+        if text == baseline_text && render_latex == baseline_latex { return; }
+        let model_label = self.circuit.read(cx).document().wire_label(wire).cloned();
+        if model_label.as_ref().is_none_or(|label| label.text != baseline_text || label.render_latex != baseline_latex) {
+            self.update_wire_label(window, cx);
+            return;
+        }
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.set_wire_label(wire, text.clone(), render_latex);
+            circuit.commit_edit();
+            cx.notify();
+        });
+        self.wire_synced = Some((wire, text, render_latex));
+    }
+
+    fn on_wire_label_event(&mut self, state: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) { return; }
+        if state == &self.wire_label_input {
+            self.commit_wire_label(window, cx);
+            self.update_wire_label(window, cx);
+        }
+    }
+
+    fn update_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.circuit.read(cx).document().rows();
+        if rows == 0 { return; }
+        self.selected_wire = self.selected_wire.min(rows - 1);
+        let label = self.circuit.read(cx).document().wire_label(self.selected_wire).cloned().unwrap_or_default();
+        let next = (self.selected_wire, label.text, label.render_latex);
+        if self.wire_synced.as_ref() == Some(&next) { return; }
+        self.wire_synced = Some(next.clone());
+        self.wire_latex = next.2;
+        self.wire_label_input.update(cx, |input, cx| input.set_value(next.1, window, cx));
     }
 
     /// Reacts to text changes and Enter key in the row-count input.
@@ -261,7 +329,13 @@ impl Focusable for CircuitSettingsView {
 // --- Render ---
 
 impl Render for CircuitSettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_wire_focus) {
+            // Rendering means this view is mounted; focus once its elements
+            // are in the dispatch tree, then never again until re-requested.
+            let input = self.wire_label_input.clone();
+            window.on_next_frame(move |window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+        }
         let notice = self.circuit.read(cx).resize_notice().cloned();
 
         v_flex()
@@ -284,6 +358,13 @@ impl Render for CircuitSettingsView {
             .children(notice.map(|text| {
                 div().w_full().text_sm().text_color(red()).child(text)
             }))
+            .child(Separator::horizontal().w_full().pt_2())
+            .child(h_flex().w_full().child("Wire labels"))
+            .child(h_flex().w_full().flex_wrap().gap_1().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
+                Button::new(("wire-label", wire)).label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.commit_wire_label(window, cx); this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
+            })))
+            .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
+            .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
@@ -348,6 +429,6 @@ impl Render for CircuitSettingsView {
                     .justify_center()
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.column_gap_input).small())
-            )
+            ).overflow_y_scrollbar()
     }
 }

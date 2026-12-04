@@ -94,6 +94,7 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
     // Step 1: Translate LaTeX syntax to Typst math syntax.
     // tex2typst is a best-effort converter; obscure LaTeX macros may fail here.
     let typst_math = tex2typst(latex).map_err(|e| e.to_string())?;
+    let typst_math = replace_typst_angle_symbols(&typst_math);
 
     // Step 2: Wrap the translated math in a minimal Typst document.
     //
@@ -158,6 +159,163 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
         width_pt,
         height_pt,
     })
+}
+
+
+/// tex2typst currently emits `angle.l` and `angle.r` for LaTeX's angle
+/// delimiters, but Typst does not expose those as modifiers in math. Replace
+/// only complete symbol tokens with Typst's current `chevron` symbols.
+fn replace_typst_angle_symbols(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous = None;
+    while index < source.len() {
+        let rest = &source[index..];
+        let ch = rest.chars().next().unwrap();
+        if in_string {
+            output.push(ch);
+            index += ch.len_utf8();
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            previous = Some(ch);
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            output.push(ch);
+            index += 1;
+            previous = Some(ch);
+            continue;
+        }
+        let replacement = [("angle.l", "chevron.l"), ("angle.r", "chevron.r")]
+            .into_iter()
+            .find(|(token, _)| {
+                rest.starts_with(token)
+                    && previous.is_none_or(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+                    && rest[token.len()..].chars().next().is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+            });
+        if let Some((token, value)) = replacement {
+            output.push_str(value);
+            index += token.len();
+            previous = value.chars().next_back();
+        } else {
+            output.push(ch);
+            index += ch.len_utf8();
+            previous = Some(ch);
+        }
+    }
+    remove_mismatched_bra_lr_wrappers(&output)
+}
+
+/// Remove only `lr(...)` wrappers that contain the common mismatched bra
+/// pairing (left angle bracket followed by a right bar before any right angle
+/// bracket). Work recursively so composite and nested expressions retain all
+/// neighboring text and valid groups.
+fn remove_mismatched_bra_lr_wrappers(source: &str) -> String {
+    fn group_end(source: &str, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        for (offset, ch) in source[open..].char_indices() {
+            if quoted {
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                continue;
+            }
+            if ch == '"' { quoted = true; }
+            else if ch == '(' { depth += 1; }
+            else if ch == ')' {
+                depth -= 1;
+                if depth == 0 { return Some(open + offset); }
+            }
+        }
+        None
+    }
+
+    fn has_mismatched_bra(body: &str) -> bool {
+        let mut rest = body;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut pending_bra = false;
+        while !rest.is_empty() {
+            let ch = rest.chars().next().unwrap();
+            if quoted {
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+            if ch == '"' {
+                quoted = true;
+                rest = &rest[1..];
+            } else if rest.starts_with("chevron.l") {
+                pending_bra = true;
+                rest = &rest["chevron.l".len()..];
+            } else if rest.starts_with("chevron.r") {
+                pending_bra = false;
+                rest = &rest["chevron.r".len()..];
+            } else {
+                if ch == '|' && pending_bra { return true; }
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        false
+    }
+
+    fn visit(source: &str) -> String {
+        let mut output = String::with_capacity(source.len());
+        let mut index = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        while index < source.len() {
+            let rest = &source[index..];
+            let ch = rest.chars().next().unwrap();
+            if quoted {
+                output.push(ch);
+                index += ch.len_utf8();
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                continue;
+            }
+            if ch == '"' {
+                quoted = true;
+                output.push(ch);
+                index += 1;
+            } else if rest.starts_with("lr(") {
+                let open = index + 2;
+                let Some(end) = group_end(source, open) else {
+                    output.push(ch);
+                    index += ch.len_utf8();
+                    continue;
+                };
+                let body = visit(&source[open + 1..end]);
+                if has_mismatched_bra(&body) {
+                    output.push_str(&body);
+                } else {
+                    output.push_str("lr(");
+                    output.push_str(&body);
+                    output.push(')');
+                }
+                index = end + 1;
+            } else {
+                output.push(ch);
+                index += ch.len_utf8();
+            }
+        }
+        output
+    }
+
+    visit(source)
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +551,36 @@ impl World for StubWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angle_brackets_and_bra_ket_notation_render() {
+        for input in [
+            r"\rangle",
+            r"\langle 0|",
+            r"|0\rangle",
+            r"\left|0\right\rangle",
+            r"\left\langle 0\right|",
+            r"\left\langle 0\right\rangle",
+            r"\left\langle 0\right| + \left|1\right|",
+            r"\left(\left\langle 0\right|\right)",
+            r"\langle\psi|\phi\rangle",
+            r"\langle 0|\psi\rangle + \alpha|1\rangle",
+            r"x \rangle y",
+            r"\rangle + \langle",
+        ] {
+            let rendered = latex_to_svg(input, 20.0).unwrap_or_else(|error| panic!("{input}: {error}"));
+            assert!(rendered.width_pt > 0.0 && rendered.height_pt > 0.0, "{input}");
+            assert!(String::from_utf8(rendered.svg_bytes).unwrap().contains("<path"), "{input}");
+        }
+        assert_eq!(replace_typst_angle_symbols("x angle.r + angle.l y"), "x chevron.r + chevron.l y");
+        assert_eq!(replace_typst_angle_symbols("myangle.right"), "myangle.right");
+        assert_eq!(replace_typst_angle_symbols("angle.r_alt + angle.l"), "angle.r_alt + chevron.l");
+        assert_eq!(replace_typst_angle_symbols("angle.l + angle.r"), "chevron.l + chevron.r");
+        assert_eq!(replace_typst_angle_symbols(r#"text("angle.r") angle.l"#), r#"text("angle.r") chevron.l"#);
+        assert_eq!(replace_typst_angle_symbols("lr(chevron.l 0|) + lr(|1|)"), "chevron.l 0| + lr(|1|)");
+        assert_eq!(replace_typst_angle_symbols("lr((chevron.l 0|) + x)"), "(chevron.l 0|) + x");
+        assert_eq!(replace_typst_angle_symbols("lr(chevron.l 0 chevron.r)"), "lr(chevron.l 0 chevron.r)");
+    }
 
     #[test]
     fn crops_to_ink_and_keeps_height() {
