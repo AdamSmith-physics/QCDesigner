@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use std::{cell::RefCell, rc::Rc};
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
@@ -81,6 +82,8 @@ impl Render for CircuitView {
         let num_cols = document.columns();
         let pending = circuit.pending_cell();
         
+        let wire_gaps = Rc::new(RefCell::new(Vec::<(usize, f32, f32)>::new()));
+        let occupied = Rc::new(RefCell::new(Vec::<(usize, f32, f32)>::new()));
         let mut col_divs: Vec<AnyElement> = Vec::new();
         for col in 0..num_cols {
             let mut col_elems: Vec<AnyElement> = Vec::new();
@@ -105,7 +108,11 @@ impl Render for CircuitView {
                             cx.stop_propagation();
                         });
                         let is_selected = circuit.is_selected(gate_id);
-                        col_elems.push(match gate.operation() {
+                        let connected = gate.operation().has_connection_style();
+                        let operands = gate.operands().to_vec();
+                        let span = gate.span();
+                        let style = gate.connection_style();
+                        let element = match gate.operation() {
                             GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
                             GateType::Swap => swap_button(render_settings, gate, is_selected, on_click),
                             GateType::CZ => cz_button(render_settings, gate, is_selected, on_click),
@@ -130,7 +137,21 @@ impl Render for CircuitView {
                                 is_selected,
                                 on_click,
                             ),
-                        });
+                        };
+                        let gaps = wire_gaps.clone();
+                        let occupied = occupied.clone();
+                        col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
+                            let x = f32::from(bounds.origin.x);
+                            let right = x + f32::from(bounds.size.width);
+                            for row in span.clone() { occupied.borrow_mut().push((row, x, right)); }
+                            if connected {
+                                let geometry = layout::box_connection_geometry_of_width(&render_settings, &operands, span.clone(), style, f32::from(bounds.size.width));
+                                for pair in geometry.wire_breaks.chunks_exact(2) {
+                                    let row = *span.start() + ((pair[0].y + pair[0].height / 2.0 - render_settings.gate_size / 2.0) / layout::row_pitch(&render_settings)).round() as usize;
+                                    gaps.borrow_mut().push((row, x, right));
+                                }
+                            }
+                        }).into_any_element());
                     }
                     None => {
                         col_elems.push(add_gate_button(
@@ -174,13 +195,15 @@ impl Render for CircuitView {
                     let center = f32::from(bounds.origin.y)
                         + row as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0;
                     let (top, bottom) = pixel_snap::line_span(center, render_settings.line_thickness, scale);
-                    window.paint_quad(fill(
-                        Bounds {
-                            origin: point(bounds.origin.x, px(top / scale)),
-                            size:   size(bounds.size.width, px((bottom - top) / scale)),
-                        },
-                        black(),
-                    ));
+                    let left = f32::from(bounds.origin.x);
+                    let right = left + f32::from(bounds.size.width);
+                    let gaps: Vec<_> = wire_gaps.borrow().iter().filter(|(r, _, _)| *r == row).map(|(_, a, b)| (*a, *b)).collect();
+                    let obstacles: Vec<_> = occupied.borrow().iter().filter(|(r, _, _)| *r == row).map(|(_, a, b)| (*a, *b)).collect();
+                    for (start, end) in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps, &obstacles) {
+                        let x0 = pixel_snap::edge(start, scale) / scale;
+                        let x1 = pixel_snap::edge(end, scale) / scale;
+                        window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));
+                    }
                 }
             },
         )

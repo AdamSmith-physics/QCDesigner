@@ -19,12 +19,18 @@ use gpui_kit::*;
 pub struct MeasuredElement {
     inner:      Option<AnyElement>,
     on_measure: Option<Box<dyn FnOnce(Size<Pixels>, &mut Window, &mut App) + 'static>>,
+    on_bounds: Option<Box<dyn FnOnce(Bounds<Pixels>) + 'static>>,
 }
 
 impl MeasuredElement {
     pub fn new(child: impl IntoElement) -> Self {
-        Self { inner: Some(child.into_any_element()), on_measure: None }
+        Self { inner: Some(child.into_any_element()), on_measure: None, on_bounds: None }
      }
+
+    pub fn on_bounds(mut self, cb: impl FnOnce(Bounds<Pixels>) + 'static) -> Self {
+        self.on_bounds = Some(Box::new(cb));
+        self
+    }
 
     pub fn on_measure(
         mut self,
@@ -68,6 +74,7 @@ impl Element for MeasuredElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(cb) = self.on_bounds.take() { cb(bounds); }
         if let Some(cb) = self.on_measure.take() {
             cb(bounds.size, window, cx);
           }

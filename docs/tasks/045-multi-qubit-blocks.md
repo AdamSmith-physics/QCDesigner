@@ -22,3 +22,9 @@ Run cargo test --locked, cargo check --locked, and git diff --check. Cover place
 ## Risks and implementation notes
 
 Preserve the model validator as the authority. Existing shared box geometry already distinguishes operands from span. Use a shared predicate for operations with connection styles and keep the existing pair picker separate from the block picker. Hold the gate-ID lock in tests that allocate IDs.
+
+## Visual follow-up
+
+- Center the palette icon inside the button's content area. Shorten the wire stubs and leave clear space at all button edges.
+- Size spanning-box columns from the visible gate box, like single-qubit gates. Draw wire breaks outside the box without adding layout width. Keep breaks on the wire layer so adjacent boxes or symbols remain intact. Canvas and SVG should produce equivalent gaps, including with thick lines, tight spacing, and neighboring gates.
+- Confirm that adding a Block with the same visible width as a single-qubit gate leaves neighboring column centers in place. Verify both styles and note any native UI checks that could not be run.

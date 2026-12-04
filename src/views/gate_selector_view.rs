@@ -216,28 +216,28 @@ impl GateSelectorView {
 
     /// A compact spanning-box icon, visually distinct from the single-wire U preset.
     fn block_glyph(color: Hsla) -> AnyElement {
-        let size = gate_selector::BOX_SIZE;
+        let size = gate_selector::BOX_SIZE - 2.0 * gate_selector::BOX_BORDER_WIDTH;
         let center = size / 2.0;
         let wire = |left, top| div()
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(10.0))
+            .w(px(4.0))
             .h(px(gate_selector::BOX_BORDER_WIDTH))
             .bg(color);
         div()
             .relative()
             .w(px(size))
             .h(px(size))
-            .child(wire(0.0, 12.0))
-            .child(wire(30.0, 12.0))
-            .child(wire(0.0, 28.0))
-            .child(wire(30.0, 28.0))
+            .child(wire(center - 14.0, center - 8.0))
+            .child(wire(center + 10.0, center - 8.0))
+            .child(wire(center - 14.0, center + 8.0))
+            .child(wire(center + 10.0, center + 8.0))
             .child(
                 div()
                     .absolute()
                     .left(px(center - 10.0))
-                    .top(px(5.0))
+                    .top(px(center - 15.0))
                     .w(px(20.0))
                     .h(px(30.0))
                     .rounded(px(2.0))

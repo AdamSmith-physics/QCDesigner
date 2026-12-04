@@ -131,6 +131,28 @@ pub const fn box_connection_padding(settings: &RenderSettings) -> f32 {
     settings.line_thickness + 2.0
 }
 
+/// Split a wire around spanning boxes, limiting outside gaps to available space
+/// before another occupied element. This preserves neighboring symbol leads.
+pub fn wire_segments(left: f32, right: f32, pad: f32, boxes: &[(f32, f32)], occupied: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut gaps: Vec<_> = boxes.iter().map(|&(a, b)| {
+        let mut start = (a - pad).max(left);
+        let mut end = (b + pad).min(right);
+        for &(x0, x1) in occupied {
+            if x1 <= a { start = start.max(x1); }
+            if x0 >= b { end = end.min(x0); }
+        }
+        (start, end)
+    }).collect();
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut result = Vec::new();
+    let mut cursor = left;
+    for (start, end) in gaps.into_iter().chain(std::iter::once((right, right))) {
+        if start > cursor { result.push((cursor, start)); }
+        cursor = cursor.max(end);
+    }
+    result
+}
+
 fn box_connection_marker_radius(settings: &RenderSettings) -> f32 {
     (settings.line_thickness * 1.5)
         .max(3.0)
@@ -158,7 +180,7 @@ pub struct ConnectionMarker {
 /// Reusable geometry for a labeled box spanning connected wires.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoxConnectionGeometry {
-    /// Total reserved extent, including symmetric clearance outside the box.
+    /// Visible box extent used for layout and hit testing.
     pub bounds: Rect,
     pub gate_box: Rect,
     pub wire_breaks: Vec<Rect>,
@@ -175,7 +197,7 @@ impl BoxConnectionGeometry {
     }
 }
 
-/// Build box/connection geometry relative to the top-left of its full shell.
+/// Build box/connection geometry relative to the top-left of its visible box.
 pub fn box_connection_geometry(
     settings: &RenderSettings,
     operands: &[usize],
@@ -199,7 +221,7 @@ pub fn box_connection_geometry_of_width(
     let pitch = row_pitch(settings);
     let pad = box_connection_padding(settings);
     let height = span_height(settings, count);
-    let box_x = pad;
+    let box_x = 0.0;
     let box_rect = Rect { x: box_x, y: 0.0, width, height };
     let radius = box_connection_marker_radius(settings);
     let mut wire_breaks = Vec::new();
@@ -214,12 +236,12 @@ pub fn box_connection_geometry_of_width(
             }
         } else if style == ConnectionStyle::WireBreaks {
             let gap_height = settings.line_thickness + 2.0;
-            wire_breaks.push(Rect { x: 0.0, y: center_y - gap_height / 2.0, width: pad, height: gap_height });
+            wire_breaks.push(Rect { x: -pad, y: center_y - gap_height / 2.0, width: pad, height: gap_height });
             wire_breaks.push(Rect { x: box_x + width, y: center_y - gap_height / 2.0, width: pad, height: gap_height });
         }
     }
     BoxConnectionGeometry {
-        bounds: Rect { x: 0.0, y: 0.0, width: width + 2.0 * pad, height },
+        bounds: Rect { x: 0.0, y: 0.0, width, height },
         gate_box: box_rect,
         wire_breaks,
         markers,
@@ -472,8 +494,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             .iter()
             .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
             .map(|gate| {
-                let width = box_width(settings, label_of(gate.id()));
-                if gate.operation().has_connection_style() { width + 2.0 * box_connection_padding(settings) } else { width }
+                box_width(settings, label_of(gate.id()))
             })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
@@ -614,7 +635,15 @@ mod tests {
     }
 
     #[test]
-    fn connection_styles_keep_gap_and_marker_geometry_inside_reserved_extent() {
+    fn wire_breaks_stop_at_neighboring_elements() {
+        let boxes = [(21.0, 31.0)];
+        let occupied = [(10.0, 20.0), (21.0, 31.0), (32.0, 42.0)];
+        assert_eq!(wire_segments(0.0, 52.0, 7.0, &boxes, &occupied), vec![(0.0, 20.0), (32.0, 52.0)]);
+        assert_eq!(wire_segments(0.0, 52.0, 7.0, &[], &occupied), vec![(0.0, 52.0)]);
+    }
+
+    #[test]
+    fn connection_styles_keep_box_width_and_wire_gaps_outside_box() {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::default();
         doc.render_settings.set_gate_size(10.0);
@@ -637,18 +666,12 @@ mod tests {
         let right_column = &wire_breaks_layout.columns[2];
         assert!(wire_breaks.bounds.x >= left_column.x + left_column.width);
         assert!(wire_breaks.bounds.x + wire_breaks.bounds.width <= right_column.x);
-        let visible_box = |id| match &wire_breaks_layout.gates.iter().find(|g| g.id == id).unwrap().shape {
-            GateShape::Box(rect) => *rect,
-            _ => panic!("expected neighbor box"),
-        };
-        let left_box = visible_box(left_gate);
-        let right_box = visible_box(right_gate);
-        assert!(wire_breaks.wire_breaks.iter().all(|gap| {
-            gap.x + gap.width <= left_box.x || gap.x >= left_box.x + left_box.width
-        }));
-        assert!(wire_breaks.wire_breaks.iter().all(|gap| {
-            gap.x + gap.width <= right_box.x || gap.x >= right_box.x + right_box.width
-        }));
+        assert_eq!(wire_breaks.bounds, wire_breaks.gate_box);
+        assert_eq!(wire_breaks_layout.columns[1].width, wire_breaks.gate_box.width);
+        assert!(wire_breaks.wire_breaks[0].x < wire_breaks.gate_box.x);
+        assert!(wire_breaks.wire_breaks[1].x >= wire_breaks.gate_box.x + wire_breaks.gate_box.width);
+        // Raw desired gaps may reach neighbors; wire_segments clips them.
+        let _ = (left_gate, right_gate);
 
         doc.set_connection_style(id, ConnectionStyle::ConnectionMarkers);
         let marker_layout = layout(&doc, &sizes);

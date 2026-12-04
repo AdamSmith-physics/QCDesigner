@@ -367,19 +367,11 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
         }
     }
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
-        let mut gaps = wire_gaps[row].clone();
-        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut cursor = left;
-        for (gap_start, gap_end) in gaps {
-            let gap_start = gap_start.max(left);
-            let gap_end = gap_end.min(right);
-            if gap_start > cursor {
-                writeln!(svg, r#"<path d="M{cursor} {y}H{gap_start}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
-            }
-            cursor = cursor.max(gap_end);
-        }
-        if cursor < right {
-            writeln!(svg, r#"<path d="M{cursor} {y}H{right}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+        let occupied: Vec<_> = layout.hit_regions.iter().filter_map(|(rect, _)| {
+            if y >= rect.y && y <= rect.y + rect.height { Some((rect.x, rect.x + rect.width)) } else { None }
+        }).collect();
+        for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied) {
+            writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
         }
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
