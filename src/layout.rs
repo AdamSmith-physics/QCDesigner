@@ -140,13 +140,13 @@ pub fn wire_segments(left: f32, right: f32, pad: f32, boxes: &[(f32, f32)], occu
     starts.sort_by(f32::total_cmp);
     ends.sort_by(f32::total_cmp);
     let mut gaps: Vec<_> = boxes.iter().map(|&(a, b)| {
-        let mut start = (a - pad).max(left);
-        let mut end = (b + pad).min(right);
         let before = ends.partition_point(|&x| x <= a);
-        if before > 0 { start = start.max(ends[before - 1]); }
         let after = starts.partition_point(|&x| x < b);
-        if after < starts.len() { end = end.min(starts[after]); }
-        (start, end)
+        let previous = if before > 0 { ends[before - 1].max(left) } else { left };
+        let next = if after < starts.len() { starts[after].min(right) } else { right };
+        let left_cut = pad.min(((a - previous) / 3.0).max(0.0));
+        let right_cut = pad.min(((next - b) / 3.0).max(0.0));
+        (a - left_cut, b + right_cut)
     }).collect();
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut result = Vec::new();
@@ -643,8 +643,22 @@ mod tests {
     fn wire_breaks_stop_at_neighboring_elements() {
         let boxes = [(21.0, 31.0)];
         let occupied = [(10.0, 20.0), (21.0, 31.0), (32.0, 42.0)];
-        assert_eq!(wire_segments(0.0, 52.0, 7.0, &boxes, &occupied), vec![(0.0, 20.0), (32.0, 52.0)]);
+        let segments = wire_segments(0.0, 52.0, 7.0, &boxes, &occupied);
+        assert!((segments[0].1 - (21.0 - 1.0 / 3.0)).abs() < 0.0001);
+        assert!((segments[1].0 - (31.0 + 1.0 / 3.0)).abs() < 0.0001);
         assert_eq!(wire_segments(0.0, 52.0, 7.0, &[], &occupied), vec![(0.0, 52.0)]);
+    }
+
+    #[test]
+    fn opposing_breaks_and_diagram_ends_keep_wire_segments() {
+        let boxes = [(6.0, 16.0), (22.0, 32.0)];
+        let segments = wire_segments(0.0, 38.0, 7.0, &boxes, &boxes);
+        assert_eq!(segments, vec![(0.0, 4.0), (18.0, 20.0), (34.0, 38.0)]);
+        // Legacy spacing of one pixel still retains a third of the wire.
+        let boxes = [(1.0, 11.0), (12.0, 22.0)];
+        let segments = wire_segments(0.0, 23.0, 7.0, &boxes, &boxes);
+        assert!((segments[1].1 - segments[1].0 - 1.0 / 3.0).abs() < 0.0001);
+        assert!(segments[0].1 > 0.0 && segments[2].0 < 23.0);
     }
 
     #[test]
@@ -653,7 +667,7 @@ mod tests {
         let mut doc = CircuitDocument::default();
         doc.render_settings.set_gate_size(10.0);
         doc.render_settings.set_row_gap(1.0);
-        doc.render_settings.set_column_gap(1.0);
+        doc.render_settings.column_gap = 1.0;
         doc.render_settings.set_line_thickness(5.0);
         doc.render_settings.set_corner_radius(50.0);
         let id = doc.place(GateType::RXX, 1, vec![2, 0], "theta").unwrap();

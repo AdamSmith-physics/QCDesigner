@@ -529,7 +529,7 @@ mod tests {
                 let mut document = CircuitDocument::default();
                 document.render_settings.set_gate_size(10.0);
                 document.render_settings.set_row_gap(1.0);
-                document.render_settings.set_column_gap(1.0);
+                document.render_settings.column_gap = 1.0;
                 document.render_settings.set_line_thickness(5.0);
                 document.render_settings.set_corner_radius(50.0);
                 document.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();

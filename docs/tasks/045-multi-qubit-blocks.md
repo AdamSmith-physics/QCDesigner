@@ -28,3 +28,8 @@ Preserve the model validator as the authority. Existing shared box geometry alre
 - Center the palette icon inside the button's content area. Shorten the wire stubs and leave clear space at all button edges.
 - Size spanning-box columns from the visible gate box, like single-qubit gates. Draw wire breaks outside the box without adding layout width. Keep breaks on the wire layer so adjacent boxes or symbols remain intact. Canvas and SVG should produce equivalent gaps, including with thick lines, tight spacing, and neighboring gates.
 - Confirm that adding a Block with the same visible width as a single-qubit gate leaves neighboring column centers in place. Verify both styles and note any native UI checks that could not be run.
+
+## Minimum spacing follow-up
+
+- Require at least 6 logical pixels for edited column spacing; continue reading and preserving legacy values from 1 to 5. Increasing a legacy value steps to 6; decreasing it leaves it unchanged.
+- Limit each exterior break to one third of the free wire to its neighbor or diagram end, preserving a visible segment even when breaks face each other. Verify opposing breaks, end stubs, legacy project round trips and spacing controls.

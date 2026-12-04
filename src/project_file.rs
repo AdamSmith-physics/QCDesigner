@@ -109,7 +109,7 @@ impl Project {
             (
                 "column gap",
                 figure.column_gap,
-                limits::COLUMN_GAP_MIN,
+                limits::COLUMN_GAP_LEGACY_MIN,
                 limits::COLUMN_GAP_MAX,
             ),
         ] {
@@ -250,6 +250,24 @@ mod tests {
         let reopened = Project::read(&path).unwrap();
         assert_eq!(Project::capture(&reopened), expected);
         assert_eq!(reopened.gates().nth(1).unwrap().operands(), &[1, 0]);
+    }
+
+    #[test]
+    fn legacy_column_gaps_are_preserved_on_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy-gap.qcd");
+        for version in [1, 6] {
+            for gap in 1..=5 {
+                let mut project = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+                project["version"] = serde_json::json!(version);
+                project["figure"]["column_gap"] = serde_json::json!(gap);
+                std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+                let document = Project::read(&path).unwrap();
+                assert_eq!(document.render_settings.column_gap, gap as f32);
+                Project::capture(&document).write(&path).unwrap();
+                assert_eq!(Project::read(&path).unwrap().render_settings.column_gap, gap as f32);
+            }
+        }
     }
 
     #[test]
