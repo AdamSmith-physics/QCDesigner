@@ -200,7 +200,7 @@ pub fn circuit_svg(
     let mut labels = HashMap::new();
     for gate in document
         .gates()
-        .filter(|gate| !gate.operation().is_symbol() || *gate.operation() == GateType::ControlledPhase)
+        .filter(|gate| (!gate.operation().is_symbol() || *gate.operation() == GateType::ControlledPhase) && *gate.operation() != GateType::Measurement)
     {
         let label = if gate.render_latex {
             let (svg, width, height) = circuit
@@ -299,9 +299,20 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
         .map(|(&id, label)| (id, label.size()))
         .collect();
     let layout = layout(document, &sizes);
+    let gates_by_id: HashMap<GateId, &crate::models::Gate> = document.gates().map(|gate| (gate.id(), gate)).collect();
     let settings = document.render_settings;
     let gap = settings.column_gap;
     let stroke = settings.line_thickness;
+    let mut classical_from: Vec<Option<f32>> = document.wire_labels().iter().map(|wire| wire.classical.then_some(layout.wire_x.0)).collect();
+    for placed in &layout.gates {
+        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
+        if *gate.operation() == GateType::Measurement && gate.classical_output() {
+            if let (Some(&row), GateShape::Box(bounds)) = (gate.operands().first(), &placed.shape) {
+                let start = bounds.x + bounds.width;
+                classical_from[row] = Some(classical_from[row].map_or(start, |previous| previous.min(start)));
+            }
+        }
+    }
 
     let first = document.gates().map(|gate| gate.column()).min();
     let last = document.gates().map(|gate| gate.column()).max();
@@ -421,7 +432,20 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
     }
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
         for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
-            writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+            let transition = classical_from[row];
+            if let Some(transition) = transition {
+                if start < transition {
+                    let single_end = end.min(transition);
+                    if single_end > start { writeln!(svg, r#"<path d="M{start} {y}H{single_end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap(); }
+                }
+                let rail_start = start.max(transition);
+                if end > rail_start {
+                let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
+                writeln!(svg, r#"<path d="M{rail_start} {}H{end}" stroke="black" stroke-width="{rail_stroke}"/><path d="M{rail_start} {}H{end}" stroke="black" stroke-width="{rail_stroke}"/>"#, y - offset, y + offset).unwrap();
+                }
+            } else {
+                writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+            }
         }
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
@@ -432,9 +456,22 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 width,
                 height,
             }) => {
-                write_box(&mut svg, Rect { x, y, width, height }, &settings);
-                if let Some(label) = labels.get(&gate.id) {
-                    label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                let measurement = gates_by_id.get(&gate.id).is_some_and(|item| *item.operation() == GateType::Measurement);
+                if measurement {
+                    let metrics = crate::layout::measurement_box_metrics(&settings);
+                    let box_settings = RenderSettings { line_thickness: metrics.border, ..settings };
+                    write_box(&mut svg, Rect { x, y, width, height }, &box_settings);
+                    let s = metrics.content_size;
+                    let sw = metrics.border.min(s / 6.0).max(0.6);
+                    let mx = x + (width - s) / 2.0;
+                    let my = y + (height - s) / 2.0;
+                    let paths = crate::components::measurement_meter_paths(sw);
+                    writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24">{paths}</svg>"#).unwrap();
+                } else {
+                    write_box(&mut svg, Rect { x, y, width, height }, &settings);
+                    if let Some(label) = labels.get(&gate.id) {
+                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                    }
                 }
             }
             GateShape::ConnectedBox(geometry) => {
@@ -507,7 +544,9 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 // strand on a white break; the over strand comes last.
                 for cross in &g.crosses {
                     // Taller than the wire, so antialiasing leaves no halo.
-                    let half = stroke / 2.0 + SWAP_ERASE_MARGIN;
+                    let (rail_offset, rail_stroke) = crate::layout::classical_rail_geometry_for(g.bounds.width, stroke);
+                    let half = (stroke / 2.0 + SWAP_ERASE_MARGIN)
+                        .max(rail_offset + rail_stroke / 2.0 + SWAP_ERASE_MARGIN);
                     writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="white"/>"#, g.bounds.x, cross.center.y - half, g.bounds.width, 2.0 * half).unwrap();
                 }
                 for s in &g.strands {
@@ -548,8 +587,8 @@ mod tests {
     fn wire_labels_render_in_svg_with_math_and_label_only_figures() {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(2, 1).unwrap();
-        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false });
-        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true });
+        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false, classical: false });
+        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
         let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE).unwrap();
         let wire_labels = HashMap::from([
             (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
@@ -564,6 +603,43 @@ mod tests {
         let parsed = Document::parse(&svg).unwrap();
         assert_eq!(parsed.root_element().tag_name().name(), "svg");
         assert!(svg.contains("viewBox=\"-"));
+    }
+
+    #[test]
+    fn measurement_meter_exports_and_classical_transition_uses_first_enabled_meter() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(2, 4).unwrap();
+        document.render_settings.set_line_thickness(0.5);
+        document.place(GateType::Measurement, 1, vec![0], "M").unwrap();
+        let second = document.place(GateType::Measurement, 3, vec![0], "M").unwrap();
+        document.set_classical_output(second, false);
+        document.set_wire_classical(1, true);
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+        assert!(svg.contains("M3 19a9 9 0 0 1 18 0"));
+        let positions = layout(&document, &HashMap::new());
+        let measurement = document.gates().find(|gate| *gate.operation() == GateType::Measurement).unwrap();
+        let meter = positions.gates.iter().find(|placed| placed.id == measurement.id()).unwrap();
+        let GateShape::Box(bounds) = meter.shape else { panic!("measurement box expected") };
+        let transition = bounds.x + bounds.width;
+        assert!(svg.contains(&format!("M{transition}")), "double rail should start at the first enabled meter's right edge");
+        assert!(svg.contains("stroke-width=\"0.5\""), "thin classical rails use visible half-weight strokes");
+        assert!(svg.contains("<path d=\"M"), "wires should remain present around gates");
+    }
+
+    #[test]
+    fn minimum_measurement_box_keeps_meter_visible_with_maximum_border() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(1, 1).unwrap();
+        document.render_settings.set_gate_size(10.0);
+        document.render_settings.set_line_thickness(5.0);
+        document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+        let metrics = crate::layout::measurement_box_metrics(&document.render_settings);
+        assert!(metrics.content_size >= 1.0);
+        assert!(svg.contains("fill=\"white\""));
+        assert!(svg.contains(&format!("stroke-width=\"{}\"", metrics.border)));
+        assert!(svg.contains(&format!("width=\"{}\" height=\"{}\"", metrics.content_size, metrics.content_size)));
+        assert!(svg.contains("M12 19l5-7"));
     }
 
     #[test]
@@ -933,9 +1009,9 @@ mod tests {
         // Operand wires are blanked inside the 40 px element at x = 8.
         let rects: Vec<_> = root.children().filter(|n| n.has_tag_name("rect")).collect();
         assert_eq!(rects.len(), 2);
-        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("18"), Some("40")));
-        assert_eq!(rects[0].attribute("height"), Some("4"));
-        assert_eq!(rects[1].attribute("y"), Some("114"));
+        assert_eq!((rects[0].attribute("x"), rects[0].attribute("y"), rects[0].attribute("width")), (Some("8"), Some("16"), Some("40")));
+        assert_eq!(rects[0].attribute("height"), Some("8"));
+        assert_eq!(rects[1].attribute("y"), Some("112"));
         // 3 wires, then white/black pairs: the strand leaving the bottom wire is under.
         let paths: Vec<_> = root.children().filter(|n| n.has_tag_name("path")).skip(3).collect();
         let look: Vec<_> = paths.iter().map(|p| (p.attribute("stroke").unwrap(), p.attribute("stroke-width").unwrap())).collect();

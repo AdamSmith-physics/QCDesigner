@@ -8,6 +8,8 @@ use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
 pub struct WireLabel {
     pub text: String,
     pub render_latex: bool,
+    #[serde(default)]
+    pub classical: bool,
 }
 
 /// Editable figure data, independent of windows, selection and rendering caches.
@@ -174,6 +176,7 @@ impl CircuitDocument {
             render_latex: false,
             swap_style: SwapStyle::default(),
             connection_style: ConnectionStyle::default(),
+            classical_output: true,
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -197,6 +200,15 @@ impl CircuitDocument {
         if let Some(gate) = self.gate_mut(id).filter(|gate| gate.operation().has_connection_style()) {
             gate.connection_style = style;
         }
+    }
+
+    pub(crate) fn set_classical_output(&mut self, id: GateId, enabled: bool) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) { gate.classical_output = enabled; }
+    }
+
+    pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
+        let Some(label) = self.wire_labels.get_mut(wire) else { return false };
+        label.classical = classical; true
     }
 
     /// Replace a gate's ordered operands in place, keeping its ID, column and

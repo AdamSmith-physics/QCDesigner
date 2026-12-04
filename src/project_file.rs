@@ -22,7 +22,8 @@ const CZ_VERSION: u32 = 4;
 const INTERACTION_VERSION: u32 = 5;
 const BLOCK_VERSION: u32 = 6;
 const WIRE_LABEL_VERSION: u32 = 7;
-const VERSION: u32 = WIRE_LABEL_VERSION;
+const CLASSICAL_VERSION: u32 = 8;
+const VERSION: u32 = CLASSICAL_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -50,6 +51,8 @@ struct ProjectGate {
     /// Connection treatment for an interaction-rotation box. Missing defaults to WireBreaks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     connection_style: Option<ConnectionStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classical_output: Option<bool>,
 }
 
 impl Project {
@@ -72,6 +75,7 @@ impl Project {
                     render_latex: gate.render_latex,
                     swap_style: (*gate.operation() == GateType::Swap).then(|| gate.swap_style()),
                     connection_style: gate.operation().has_connection_style().then(|| gate.connection_style()),
+                    classical_output: (*gate.operation() == GateType::Measurement).then(|| gate.classical_output()),
                 })
                 .collect(),
         }
@@ -126,12 +130,13 @@ impl Project {
         if self.version >= WIRE_LABEL_VERSION {
             ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
         }
+        if self.version < CLASSICAL_VERSION { for wire in 0..document.rows() { document.set_wire_classical(wire, false); } }
 
         for (index, gate) in self.gates.into_iter().enumerate() {
             ensure!(
                 matches!(
                     gate.operation,
-                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit
+                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit | GateType::Measurement
                 ),
                 "Unsupported gate type for gate {}: {}",
                 index + 1,
@@ -154,6 +159,8 @@ impl Project {
             );
             ensure!(gate.operation != GateType::MultiQubit || self.version >= BLOCK_VERSION,
                 "Block for gate {} needs project version {BLOCK_VERSION}", index + 1);
+            ensure!(gate.operation != GateType::Measurement || self.version >= CLASSICAL_VERSION,
+                "Measurement for gate {} needs project version {CLASSICAL_VERSION}", index + 1);
             // SWAP and CZ carry no label or LaTeX flag.
             let has_label = !matches!(gate.operation, GateType::Swap | GateType::CZ);
             let is_swap = gate.operation == GateType::Swap;
@@ -167,8 +174,10 @@ impl Project {
                 "Unexpected connection_style for gate {}",
                 index + 1
             );
+            ensure!(gate.operation == GateType::Measurement || gate.classical_output.is_none(), "Unexpected classical_output for gate {}", index + 1);
             let swap_style = gate.swap_style.unwrap_or_default();
             let connection_style = gate.connection_style.unwrap_or_default();
+            let is_measurement = gate.operation == GateType::Measurement;
             let placement = match (self.version, &gate.operation, gate.control_count) {
                 (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
@@ -197,6 +206,7 @@ impl Project {
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
             document.set_connection_style(id, connection_style);
+            if is_measurement { document.set_classical_output(id, gate.classical_output.unwrap_or(true)); }
         }
         Ok(document)
     }
@@ -297,7 +307,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -312,7 +322,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -341,7 +351,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -395,7 +405,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
         assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -422,7 +432,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["operands"], serde_json::json!([0, 2, 4]));
         assert_eq!(stored["gates"][0]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -444,7 +454,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -495,22 +505,54 @@ mod tests {
     }
 
     #[test]
-    fn wire_labels_round_trip_in_version_seven_and_validate_count() {
+    fn wire_labels_and_styles_round_trip_in_version_eight_and_validate_count() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("wire-labels.qcd");
         let mut document = CircuitDocument::new(2, 1).unwrap();
-        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false });
-        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true });
+        document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false, classical: false });
+        document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
+        document.set_wire_classical(1, true);
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 7);
+        assert_eq!(stored["version"], 8);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+        let mut legacy = stored.clone();
+        legacy["version"] = serde_json::json!(7);
+        for wire in legacy["wire_labels"].as_array_mut().unwrap() { wire.as_object_mut().unwrap().remove("classical"); }
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(!Project::read(&path).unwrap().wire_label(1).unwrap().classical);
         let mut invalid = stored;
         invalid["wire_labels"].as_array_mut().unwrap().pop();
         std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
         assert!(Project::read(&path).unwrap_err().to_string().contains("Wire label count"));
+    }
+
+    #[test]
+    fn measurement_output_and_classical_wire_round_trip_and_validate_version() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("measurement.qcd");
+        let mut document = CircuitDocument::new(2, 2).unwrap();
+        let id = document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        document.set_classical_output(id, false);
+        document.set_wire_classical(1, true);
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], 8);
+        assert_eq!(stored["gates"][0]["classical_output"], false);
+        assert_eq!(stored["wire_labels"][1]["classical"], true);
+        assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
+        let mut old_version = stored.clone();
+        old_version["version"] = serde_json::json!(7);
+        std::fs::write(&path, serde_json::to_vec(&old_version).unwrap()).unwrap();
+        assert!(Project::read(&path).unwrap_err().to_string().contains("needs project version 8"));
+        let mut invalid = stored;
+        invalid["gates"][0]["classical_output"] = serde_json::json!("yes");
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(Project::read(&path).is_err());
     }
 
     #[test]
@@ -531,7 +573,7 @@ mod tests {
         for (field, value, reason) in [
             (
                 "version",
-                serde_json::json!(8),
+                serde_json::json!(9),
                 "Unsupported project version",
             ),
             ("rows", serde_json::json!(0), "Invalid grid dimensions"),

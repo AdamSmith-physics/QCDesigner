@@ -20,6 +20,7 @@ pub struct Gate {
     /// Display style; only meaningful for a SWAP.
     pub(super) swap_style: SwapStyle,
     pub(super) connection_style: ConnectionStyle,
+    pub(super) classical_output: bool,
 }
 
 impl Gate {
@@ -44,6 +45,8 @@ impl Gate {
     pub fn connection_style(&self) -> ConnectionStyle {
         self.connection_style
     }
+
+    pub fn classical_output(&self) -> bool { self.classical_output }
 
     pub fn operands(&self) -> &[usize] {
         &self.operands

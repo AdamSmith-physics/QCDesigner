@@ -115,6 +115,20 @@ pub fn row_pitch(settings: &RenderSettings) -> f32 {
     settings.gate_size + settings.row_gap
 }
 
+/// Double-wire rails fit within one gate-height; half-weight rails leave a
+/// visible center gap even at the maximum supported stroke.
+pub fn classical_rail_geometry(settings: &RenderSettings) -> (f32, f32) {
+    classical_rail_geometry_for(settings.gate_size, settings.line_thickness)
+}
+
+pub fn classical_rail_geometry_for(gate_size: f32, line_thickness: f32) -> (f32, f32) {
+    let stroke = line_thickness.min(gate_size / 4.0).max(0.5);
+    // Keep the rails close enough to read as one classical wire while
+    // preserving at least a logical pixel of clear space between them.
+    let offset = (stroke + 2.0) / 2.0;
+    (offset, stroke)
+}
+
 /// Height of an element spanning `rows` adjacent rows.
 pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
     rows as f32 * settings.gate_size + rows.saturating_sub(1) as f32 * settings.row_gap
@@ -124,6 +138,31 @@ pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
 /// padding and border, at least `gate_size`.
 pub fn box_width(settings: &RenderSettings, label: LabelSize) -> f32 {
     (label.width + 2.0 * (LABEL_PADDING + settings.line_thickness)).max(settings.gate_size)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasurementBoxMetrics {
+    pub width: f32,
+    pub content_size: f32,
+    pub border: f32,
+    pub padding: f32,
+}
+
+/// Compact measurement styling that keeps the meter visible even at the
+/// smallest supported gate size and thickest outline.
+pub fn measurement_box_metrics(settings: &RenderSettings) -> MeasurementBoxMetrics {
+    let border = settings.line_thickness.min(settings.gate_size * 0.08).max(0.5);
+    let padding = LABEL_PADDING.min(settings.gate_size * 0.08);
+    let content_size = (settings.gate_size * 0.58)
+        .max(6.0)
+        .min((settings.gate_size - 2.0 * (border + padding)).max(1.0));
+    let width = (content_size + 2.0 * (border + padding)).max(settings.gate_size);
+    MeasurementBoxMetrics { width, content_size, border, padding }
+}
+
+/// Width of the measurement box, including the same padding and border used by the canvas.
+pub fn measurement_box_width(settings: &RenderSettings) -> f32 {
+    measurement_box_metrics(settings).width
 }
 
 /// Horizontal room around a spanning box reserved for wire breaks and edge tabs.
@@ -499,7 +538,11 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             .iter()
             .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
             .map(|gate| {
-                box_width(settings, label_of(gate.id()))
+                if *gate.operation() == GateType::Measurement {
+                    measurement_box_width(settings)
+                } else {
+                    box_width(settings, label_of(gate.id()))
+                }
             })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
@@ -520,7 +563,11 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::ConnectedBox(geometry)
         } else if is_box(gate) {
-            let w = box_width(settings, label_of(gate.id()));
+            let w = if *gate.operation() == GateType::Measurement {
+                measurement_box_width(settings)
+            } else {
+                box_width(settings, label_of(gate.id()))
+            };
             let rect = Rect {
                 x: column.x + (column.width - w) / 2.0,
                 y: top,
@@ -582,6 +629,17 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classical_rails_keep_clear_spacing_at_supported_extremes() {
+        for (gate_size, thickness) in [(10.0, 5.0), (100.0, 0.5), (100.0, 10.0)] {
+            let settings = RenderSettings::new(gate_size, thickness, 4.0, 0.0, 8.0);
+            let (offset, rail) = classical_rail_geometry(&settings);
+            assert!(2.0 * offset > rail, "rail gap must remain visible: {gate_size}/{thickness}");
+            assert!(offset < gate_size / 4.0, "rails should remain compact: {gate_size}/{thickness}");
+            assert!(2.0 * offset + rail <= gate_size + f32::EPSILON);
+        }
+    }
     use crate::models::test_support::lock_ids;
 
     const EPS: f32 = 1e-4;
@@ -856,6 +914,23 @@ mod tests {
         assert_eq!(layout.wire_x, (0.0, layout.width));
         assert_eq!(layout.empty_cells.len(), 30);
         assert!(layout.gates.is_empty() && layout.hit_regions.is_empty());
+    }
+
+    #[test]
+    fn measurement_box_width_matches_canvas_meter_with_small_gate_settings() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(1, 1).unwrap();
+        doc.render_settings.set_gate_size(10.0);
+        doc.render_settings.set_line_thickness(5.0);
+        doc.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        let geometry = layout(&doc, &HashMap::new());
+        let GateShape::Box(bounds) = geometry.gates[0].shape else { panic!("measurement box expected") };
+        assert_eq!(bounds.width, measurement_box_width(&doc.render_settings));
+        assert!(bounds.width >= doc.render_settings.gate_size);
+        let metrics = measurement_box_metrics(&doc.render_settings);
+        assert!(metrics.border < doc.render_settings.line_thickness);
+        assert!(metrics.content_size >= 1.0);
+        assert!(metrics.padding + metrics.border < doc.render_settings.gate_size / 2.0);
     }
 
     #[test]
