@@ -529,8 +529,10 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
             }
         }
     }
-    for (&wire, label) in wire_labels {
-        label.write_right(&mut svg, usize::MAX / 2 + wire, label_right, layout.wire_ys[wire])?;
+    for wire in 0..document.rows() {
+        if let Some(label) = wire_labels.get(&wire) {
+            label.write_right(&mut svg, usize::MAX / 2 + wire, label_right, layout.wire_ys[wire])?;
+        }
     }
     svg.push_str("</svg>\n");
     Ok(svg)
@@ -555,7 +557,9 @@ mod tests {
         ]);
         let svg = write_svg_labeled(&document, &HashMap::new(), &wire_labels).unwrap();
         assert!(svg.contains("text-anchor=\"end\""));
-        assert!(svg.contains(">input</text>"));
+        let text_position = svg.find(">input</text>").unwrap();
+        let math_position = svg.find("<svg x=").unwrap();
+        assert!(text_position < math_position, "wire labels should render in row order");
         assert!(svg.contains("<path"));
         let parsed = Document::parse(&svg).unwrap();
         assert_eq!(parsed.root_element().tag_name().name(), "svg");

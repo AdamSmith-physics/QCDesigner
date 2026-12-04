@@ -151,6 +151,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
         self.file_action_pending = true;
 
         let root = cx.entity().downgrade();
@@ -206,6 +207,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
         self.file_action_pending = true;
 
         let root = cx.entity().downgrade();
@@ -329,6 +331,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
         let svg = match self.circuit_view.read(cx).export_svg(window, cx) {
             Ok(svg) => svg,
             Err(error) => {

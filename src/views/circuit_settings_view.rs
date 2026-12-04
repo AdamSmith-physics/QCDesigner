@@ -154,12 +154,28 @@ impl CircuitSettingsView {
         });
     }
 
+    pub(crate) fn commit_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((wire, baseline_text, baseline_latex)) = self.wire_synced.clone() else { return };
+        let text = self.wire_label_input.read(cx).value().to_string();
+        let render_latex = self.wire_latex;
+        if text == baseline_text && render_latex == baseline_latex { return; }
+        let model_label = self.circuit.read(cx).document().wire_label(wire).cloned();
+        if model_label.as_ref().is_none_or(|label| label.text != baseline_text || label.render_latex != baseline_latex) {
+            self.update_wire_label(window, cx);
+            return;
+        }
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.set_wire_label(wire, text.clone(), render_latex);
+            circuit.commit_edit();
+            cx.notify();
+        });
+        self.wire_synced = Some((wire, text, render_latex));
+    }
+
     fn on_wire_label_event(&mut self, state: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) { return; }
         if state == &self.wire_label_input {
-            let text = state.read(cx).value();
-            let wire = self.wire_synced.as_ref().map(|value| value.0).unwrap_or(self.selected_wire);
-            self.circuit.update(cx, |circuit, cx| { circuit.set_wire_label(wire, text.to_string(), self.wire_latex); circuit.commit_edit(); cx.notify(); });
+            self.commit_wire_label(window, cx);
             self.update_wire_label(window, cx);
         }
     }
@@ -323,10 +339,10 @@ impl Render for CircuitSettingsView {
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().child("Wire labels"))
             .child(h_flex().w_full().flex_wrap().gap_1().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
-                Button::new(("wire-label", wire)).label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
+                Button::new(("wire-label", wire)).label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.commit_wire_label(window, cx); this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
             })))
             .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
-            .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; let text = this.wire_label_input.read(cx).value(); this.circuit.update(cx, |c, cx| { c.set_wire_label(this.selected_wire, text.to_string(), *checked); c.commit_edit(); cx.notify(); }); this.update_wire_label(window, cx); cx.notify(); }))))
+            .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
