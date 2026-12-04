@@ -18,7 +18,7 @@ The editor already exports SVG (`src/svg_export.rs`, Export button in `src/views
   - Reset and anything else without a mapping: return an unsupported error that names it. Do not guess.
 - Wire labels: `\lstick{…}` in the first cell (plain text wrapped like gate labels, LaTeX as typed, including `|0\rangle`). Unlabeled wires have an empty first cell.
 - Empty cells stay empty and cells covered by a multi-wire gate or connector are handled as quantikz expects. Trailing empty columns are cropped as SVG export crops unused outer columns (follow its rule), keeping a final closing cell.
-- UI: add an "Export LaTeX" action next to the Export button in the title bar (or a small dropdown on it, matching the existing UI) that commits any wire label draft, builds the source and saves it to a `.tex` file through the same save dialog pattern as SVG export, with a notification naming an unsupported operation when translation fails. Also copy-to-clipboard is optional; leave it out unless trivial.
+- UI: the title bar has a single Export button (same icon, label and ghost style) that opens a dropdown menu of formats, "SVG" and "LaTeX (Quantikz)", defined by the `EXPORT_FORMATS` table in `src/views/root_view.rs` with labels in `src/utils/constants.rs` so a new format is a one-line addition. SVG runs the existing export; LaTeX commits any wire label draft, builds the source and saves it to a `.tex` file through the same save dialog pattern as SVG export, with a notification naming an unsupported operation when translation fails. Also copy-to-clipboard is optional; leave it out unless trivial.
 - Leave TikZ export, OpenQASM and measurement feedback (row 14) for other tasks. Do not change project files or any drawing code.
 
 ## Acceptance criteria
@@ -27,7 +27,7 @@ The editor already exports SVG (`src/svg_export.rs`, Export button in `src/views
 - [ ] Each gate family above exports to the intended quantikz command, including multiple controls and targets, SWAP, CZ, controlled phase, multi-wire blocks and rotations, and measurements with classical wires and wire labels such as `|0\rangle`.
 - [ ] LaTeX special characters in plain-text labels are escaped, LaTeX labels pass through unchanged, and empty labels do not break the table.
 - [ ] An unsupported feature returns a clear error naming it (and the UI shows it); supported circuits never produce an error except for the listed approximations: a multi-wire block that skips a wire, a CNOT with a single control strictly between targets on both sides, and Reset. These are deliberate (quantikz boxes cover consecutive wires, and `\ctrl` reaches in one direction only).
-- [ ] The UI action writes a `.tex` file, cancelling the dialog writes nothing, and no existing SVG, project or drawing behaviour changes.
+- [ ] The Export button opens a menu with SVG and LaTeX (Quantikz); SVG behaves as before, and the LaTeX choice writes a `.tex` file, cancelling the dialog writes nothing, and no existing SVG, project or drawing behaviour changes.
 
 ## Verification
 

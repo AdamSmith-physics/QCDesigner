@@ -7,6 +7,7 @@ use gpui_kit::component::{
     notification::Notification,
     h_flex, v_flex, 
     button::*, 
+    menu::{DropdownMenu as _, PopupMenuItem},
     tab::*,
     separator::Separator,
     label::Label,
@@ -22,6 +23,13 @@ use crate::project_file::Project;
 use anyhow::{Context as _, Result};
 
 // --- end of imports ---
+
+/// Export formats offered by the title bar's Export menu. Adding a format is
+/// one line: its label constant and the `RootView` method that runs the export.
+const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
+    (constants::titlebar::EXPORT_SVG_LABEL, RootView::export_svg),
+    (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
+];
 
 /// Top-level view: titlebar, main circuit canvas, gate selector, and settings panels.
 pub struct RootView {
@@ -476,27 +484,22 @@ impl RootView {
                                 Theme::change(app_settings.theme, None, cx);
                             })
                     )
-                    .child(
-                        Button::new("export") 
+                    .child({
+                        let root = cx.entity().downgrade();
+                        Button::new("export")
                             .small()
                             .icon(Icon::default().path("assets/share.svg"))
                             .label(constants::titlebar::EXPORT_LABEL)
                             .with_variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.export_svg(window, cx);
-                            }))
-                      )
-                    .child(
-                        Button::new("export latex")
-                            .small()
-                            .label(constants::titlebar::EXPORT_LATEX_LABEL)
-                            .with_variant(ButtonVariant::Ghost)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.export_latex(window, cx);
-                            }))
-                      )
+                            .dropdown_menu(move |menu, _, _| {
+                                EXPORT_FORMATS.iter().fold(menu, |menu, &(label, export)| {
+                                    let root = root.clone();
+                                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                        let _ = root.update(cx, |this, cx| export(this, window, cx));
+                                    }))
+                                })
+                            })
+                    })
               )
      }
 
