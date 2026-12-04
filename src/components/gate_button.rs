@@ -5,6 +5,8 @@ use crate::components::LatexLabel;
 use crate::models::{RenderSettings, Gate};
 use crate::utils::constants::gate_button as constants;
 use crate::utils::dimensions;
+use crate::components::SvgInlineElement;
+use std::sync::Arc;
 
 // --- gate_button ---
 //
@@ -43,7 +45,10 @@ pub fn gate_button(
                 .shadow(vec![constants::BOX_BORDER])
         })
         .cursor_pointer()
-        .child(gate_box_body(render_settings, gate, latex_label, is_selected, height))
+        .child(if *gate.operation() == crate::utils::GateType::Measurement {
+            let size = (render_settings.gate_size * 0.58).max(6.0);
+            gate_box_body_with_content(render_settings, gate, is_selected, height, measurement_meter(size, render_settings.line_thickness, constants::BUTTON_FG))
+        } else { gate_box_body(render_settings, gate, latex_label, is_selected, height) })
         .on_click(on_click)
         .into_any_element()
 }
@@ -56,6 +61,11 @@ pub(crate) fn gate_box_body(
     is_selected: bool,
     height: f32,
 ) -> AnyElement {
+    gate_box_body_with_content(render_settings, gate, is_selected, height,
+        if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() })
+}
+
+pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate: &Gate, is_selected: bool, height: f32, content: AnyElement) -> AnyElement {
     div()
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
@@ -69,6 +79,12 @@ pub(crate) fn gate_box_body(
         .border(px(render_settings.line_thickness))
         .border_color(if is_selected { constants::BUTTON_SELECTED } else { constants::BUTTON_FG })
         .bg(constants::BUTTON_BG)
-        .child(if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() })
+        .child(content)
         .into_any_element()
+}
+
+pub fn measurement_meter(size: f32, line_thickness: f32, color: impl Into<Hsla>) -> AnyElement {
+    let stroke = line_thickness.min(size / 6.0).max(0.6);
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0" fill="none" stroke="black" stroke-width="{stroke}"/><path d="M12 19l5-7" stroke="black" stroke-width="{stroke}"/><path d="M3 19h18" stroke="black" stroke-width="{stroke}"/></svg>"#);
+    SvgInlineElement::new("measurement-meter", Arc::from(svg.into_bytes()), px(size), px(size), color).into_any_element()
 }

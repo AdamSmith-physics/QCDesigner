@@ -1,6 +1,6 @@
 # QCDesigner development roadmap
 
-**Active milestone: measurement and classical wires.** Wire labels and initial states are complete in task 047. General multi-qubit blocks and RXX, RYY, and RZZ interaction rotations are complete (tasks 045 and 043). The editor builds, saves, and exports circuits, supports undo and redo, and offers the standard single-qubit palette plus CNOT (with several controls and targets), SWAP, CZ, controlled phase, and labeled blocks.
+**Active milestone: measurement and classical wires.** Wire labels and initial states are complete in task 047. General multi-qubit blocks and RXX, RYY, and RZZ interaction rotations are complete (tasks 045 and 043). Once measurement and classical-wire editing lands, Quantikz export is next.
 
 Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
 
@@ -31,7 +31,7 @@ Each row is one issue. Deliver each new gate family with its inspector, canvas d
 | 10 (done: interaction rotations in task 043; general blocks in task 045) | Interaction rotations and general blocks | RXX, RYY, and RZZ have editable angles. Labeled blocks span any connected set of two or more wires, with skipped wires allowed. |
 | 11 (done: task 047) | Wire labels and initial states | Allow plain-text and math labels per wire, including initial states. Account for their measured width on the canvas and in exports. |
 | 12 (active) | Measurement and classical wires | Draw measurement symbols and whole classical wires. Allow a wire to become classical after a measurement while preserving its earlier appearance. |
-| 13 | Quantikz export | Generate an editable LaTeX quantikz environment for the supported gates, wire labels, and measurements. Compile representative output. [Quantikz package](https://ctan.org/pkg/quantikz) |
+| 13 (next) | Quantikz export | Generate an editable LaTeX quantikz environment for the supported gates, wire labels, and measurements. Compile representative output. [Quantikz package](https://ctan.org/pkg/quantikz) |
 | 14 | Measurement feedback | Represent an explicit measurement result and a later operation conditioned on it. Show the relationship in the inspector, canvas, SVG, and Quantikz. |
 
 **Theming.** All editor UI follows light and dark mode, while the circuit canvas keeps a white figure background ([#25](https://github.com/AdamSmith-physics/QCDesigner/issues/25)). New UI should use theme colours rather than hard-coded ones.

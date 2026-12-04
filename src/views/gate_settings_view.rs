@@ -430,11 +430,17 @@ impl Render for GateSettingsView {
                  .child("Please select a gate!");
         };
         let render_latex = selected_gate.render_latex;
+        let classical_output = selected_gate.classical_output();
         let operation = selected_gate.operation().clone();
         let selected_id = selected_gate.id();
         let notice = circuit.operand_notice().cloned();
 
         let properties = match operation {
+            GateType::Measurement => v_flex().w_full().gap_2()
+                .child(h_flex().w_full().justify_between().child("Classical output")
+                    .child(Switch::new("classical-output-switch").small().checked(classical_output)
+                        .on_click(cx.listener(|this, checked: &bool, _window, cx| { let checked = *checked; this.circuit.update(cx, |c, cx| { c.set_selected_classical_output(checked); cx.notify(); }); }))))
+                .into_any_element(),
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
             GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
             GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ => v_flex()

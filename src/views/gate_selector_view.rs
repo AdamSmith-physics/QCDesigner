@@ -4,12 +4,12 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     h_flex, v_flex,
 };
-use crate::components::{paint_cnot, paint_swap};
+use crate::components::{paint_cnot, paint_swap, measurement_meter};
 use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
 use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET};
+use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET};
 use crate::utils::constants::{self, gate_button, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -19,6 +19,9 @@ pub struct GateSelectorView {
 }
 
 impl GateSelectorView {
+    fn measurement_glyph(color: Hsla) -> AnyElement {
+        measurement_meter(gate_selector::BOX_SIZE * 0.62, gate_selector::BOX_BORDER_WIDTH, color)
+    }
     pub fn new(circuit: Entity<Circuit>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&circuit, |_,_entity, cx| {
             cx.notify()
@@ -322,6 +325,7 @@ impl Render for GateSelectorView {
                     .gap_1()
                     .child(hint)
                     .child(h_flex().flex_wrap().gap_1().children(self.entries(&FIXED_PRESETS, has_pending, cx)))
+                    .child(self.palette_entry(&MEASUREMENT_PRESET, Self::measurement_glyph, None, has_pending, cx))
                     .child(
                         h_flex()
                             .flex_wrap()

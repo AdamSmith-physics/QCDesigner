@@ -497,6 +497,17 @@ impl Circuit {
         }
     }
 
+    pub fn set_selected_classical_output(&mut self, enabled: bool) {
+        let Some(id) = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement).map(Gate::id) else { return };
+        let before = self.document.clone(); self.document.set_classical_output(id, enabled);
+        if self.document != before { self.record(before); }
+    }
+
+    pub fn set_wire_classical(&mut self, wire: usize, enabled: bool) {
+        let before = self.document.clone(); self.document.set_wire_classical(wire, enabled);
+        if self.document != before { self.record(before); }
+    }
+
     pub fn swap_selected_operands(&mut self) {
         if let Some(gate) = self.selected_gate().filter(|gate| {
             *gate.operation() == GateType::CNOT && gate.operands().len() == 2
@@ -562,7 +573,8 @@ impl Circuit {
 
     pub fn set_wire_label(&mut self, wire: usize, text: String, render_latex: bool) -> bool {
         let Some(old) = self.document.wire_label(wire) else { return false };
-        let next = WireLabel { text, render_latex };
+        let classical = self.document.wire_label(wire).is_some_and(|label| label.classical);
+        let next = WireLabel { text, render_latex, classical };
         if old == &next { return true; }
         let before = self.document.clone();
         self.document.set_wire_label(wire, next);
@@ -725,6 +737,29 @@ mod tests {
         assert_round_trip(&mut circuit, |c| c.set_selected_connection_style(ConnectionStyle::ConnectionMarkers));
         assert!(circuit.restore(false));
         assert_eq!(circuit.selected_gate().unwrap().connection_style(), ConnectionStyle::ConnectionMarkers);
+    }
+
+    #[test]
+    fn measurement_output_and_classical_wire_edits_undo_and_redo() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        let id = circuit.document.gates().next().unwrap().id();
+        circuit.select_gate(id);
+        assert!(circuit.selected_gate().unwrap().classical_output());
+        let before = circuit.document.clone();
+        circuit.set_selected_classical_output(false);
+        let after = circuit.document.clone();
+        assert!(!circuit.selected_gate().unwrap().classical_output());
+        assert!(circuit.restore(true)); assert_eq!(circuit.document, before);
+        assert!(circuit.restore(false)); assert_eq!(circuit.document, after);
+        assert!(circuit.restore(true));
+        let before = circuit.document.clone();
+        circuit.set_wire_classical(1, true);
+        let after = circuit.document.clone();
+        assert!(circuit.document.wire_label(1).unwrap().classical);
+        assert!(circuit.restore(true)); assert_eq!(circuit.document, before);
+        assert!(circuit.restore(false)); assert_eq!(circuit.document, after);
     }
 
     fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {
