@@ -120,6 +120,7 @@ impl CircuitSettingsView {
             selected_wire: 0,
             wire_latex: initial_wire_label.render_latex,
             wire_synced: Some((0, initial_wire_label.text, initial_wire_label.render_latex)),
+            pending_wire_focus: false,
             _subscriptions: _subscriptions,
         }
     }
