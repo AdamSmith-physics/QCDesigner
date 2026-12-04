@@ -211,15 +211,111 @@ fn replace_typst_angle_symbols(source: &str) -> String {
             previous = Some(ch);
         }
     }
-    // tex2typst wraps explicit \left...\right... delimiters in `lr(...)`.
-    // Typst's delimiter grouper rejects the bra `\left\langle x\right|`
-    // pairing as mismatched. Keep the glyphs and drop only that wrapper.
-    if let Some(body) = output.strip_prefix("lr(").and_then(|value| value.strip_suffix(')'))
-        && body.starts_with("chevron.l") && body.ends_with('|')
-    {
-        return body.to_owned();
+    remove_mismatched_bra_lr_wrappers(&output)
+}
+
+/// Remove only `lr(...)` wrappers that contain the common mismatched bra
+/// pairing (left angle bracket followed by a right bar before any right angle
+/// bracket). Work recursively so composite and nested expressions retain all
+/// neighboring text and valid groups.
+fn remove_mismatched_bra_lr_wrappers(source: &str) -> String {
+    fn group_end(source: &str, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        for (offset, ch) in source[open..].char_indices() {
+            if quoted {
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                continue;
+            }
+            if ch == '"' { quoted = true; }
+            else if ch == '(' { depth += 1; }
+            else if ch == ')' {
+                depth -= 1;
+                if depth == 0 { return Some(open + offset); }
+            }
+        }
+        None
     }
-    output
+
+    fn has_mismatched_bra(body: &str) -> bool {
+        let mut rest = body;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut pending_bra = false;
+        while !rest.is_empty() {
+            let ch = rest.chars().next().unwrap();
+            if quoted {
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+            if ch == '"' {
+                quoted = true;
+                rest = &rest[1..];
+            } else if rest.starts_with("chevron.l") {
+                pending_bra = true;
+                rest = &rest["chevron.l".len()..];
+            } else if rest.starts_with("chevron.r") {
+                pending_bra = false;
+                rest = &rest["chevron.r".len()..];
+            } else {
+                if ch == '|' && pending_bra { return true; }
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        false
+    }
+
+    fn visit(source: &str) -> String {
+        let mut output = String::with_capacity(source.len());
+        let mut index = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        while index < source.len() {
+            let rest = &source[index..];
+            let ch = rest.chars().next().unwrap();
+            if quoted {
+                output.push(ch);
+                index += ch.len_utf8();
+                if escaped { escaped = false; }
+                else if ch == '\\' { escaped = true; }
+                else if ch == '"' { quoted = false; }
+                continue;
+            }
+            if ch == '"' {
+                quoted = true;
+                output.push(ch);
+                index += 1;
+            } else if rest.starts_with("lr(") {
+                let open = index + 2;
+                let Some(end) = group_end(source, open) else {
+                    output.push(ch);
+                    index += ch.len_utf8();
+                    continue;
+                };
+                let body = visit(&source[open + 1..end]);
+                if has_mismatched_bra(&body) {
+                    output.push_str(&body);
+                } else {
+                    output.push_str("lr(");
+                    output.push_str(&body);
+                    output.push(')');
+                }
+                index = end + 1;
+            } else {
+                output.push(ch);
+                index += ch.len_utf8();
+            }
+        }
+        output
+    }
+
+    visit(source)
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +561,12 @@ mod tests {
             r"\left|0\right\rangle",
             r"\left\langle 0\right|",
             r"\left\langle 0\right\rangle",
+            r"\left\langle 0\right| + \left|1\right|",
+            r"\left(\left\langle 0\right|\right)",
+            r"\langle\psi|\phi\rangle",
+            r"\langle 0|\psi\rangle + \alpha|1\rangle",
+            r"x \rangle y",
+            r"\rangle + \langle",
         ] {
             let rendered = latex_to_svg(input, 20.0).unwrap_or_else(|error| panic!("{input}: {error}"));
             assert!(rendered.width_pt > 0.0 && rendered.height_pt > 0.0, "{input}");
@@ -475,6 +577,9 @@ mod tests {
         assert_eq!(replace_typst_angle_symbols("angle.r_alt + angle.l"), "angle.r_alt + chevron.l");
         assert_eq!(replace_typst_angle_symbols("angle.l + angle.r"), "chevron.l + chevron.r");
         assert_eq!(replace_typst_angle_symbols(r#"text("angle.r") angle.l"#), r#"text("angle.r") chevron.l"#);
+        assert_eq!(replace_typst_angle_symbols("lr(chevron.l 0|) + lr(|1|)"), "chevron.l 0| + lr(|1|)");
+        assert_eq!(replace_typst_angle_symbols("lr((chevron.l 0|) + x)"), "(chevron.l 0|) + x");
+        assert_eq!(replace_typst_angle_symbols("lr(chevron.l 0 chevron.r)"), "lr(chevron.l 0 chevron.r)");
     }
 
     #[test]

@@ -21,7 +21,6 @@ pub struct CircuitView {
     label_style: TextStyle,
     wire_math_labels: HashMap<usize, (String, Entity<LatexLabel>)>,
     wire_edit_request: Option<usize>,
-    wire_edit_click_pending: bool,
 }
 
 impl CircuitView {
@@ -38,7 +37,6 @@ impl CircuitView {
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
             wire_edit_request: None,
-            wire_edit_click_pending: false,
         }
     }
 
@@ -265,7 +263,6 @@ impl Render for CircuitView {
         let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
             let on_edit = cx.listener(move |this, _, _, cx| {
                 this.wire_edit_request = Some(wire);
-                this.wire_edit_click_pending = true;
                 cx.notify();
                 cx.stop_propagation();
             });
@@ -281,17 +278,19 @@ impl Render for CircuitView {
                 div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
                     .text_size(px(crate::utils::constants::gate_button::LABEL_FONT_SIZE)).text_right().child(label.text.clone())
             };
-            let affordance = if label.text.is_empty() {
-                div().absolute().top(px(0.0)).left(px(0.0)).right(px(0.0)).bottom(px(0.0))
-                    .flex().items_center().justify_center().text_color(rgb(0x777777)).opacity(0.0)
-                    .group_hover("wire-label-row", |style| style.opacity(0.65)).child("+")
-            } else {
-                div()
-            };
-            div().id(("wire-label-row", wire)).group("wire-label-row").relative()
+            // A plain div: no button background or border, so nothing is drawn
+            // over the wires. Its click stops propagation so the background
+            // deselect handler does not also fire.
+            let empty = label.text.is_empty();
+            let mut row = div().id(("wire-label-row", wire)).group("wire-label-row").relative()
                 .w(px(gutter_content_width)).h(px(render_settings.gate_size)).flex().items_center().justify_end()
-                .child(label_content).child(affordance)
-                .on_mouse_down(MouseButton::Left, on_edit)
+                .cursor_pointer().on_click(on_edit).child(label_content);
+            if empty {
+                row = row.child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
+                    .flex().items_center().justify_center().text_size(px(12.0)).text_color(rgb(0x777777)).opacity(0.0)
+                    .group_hover("wire-label-row", |style| style.opacity(0.65)).child("+"));
+            }
+            row
         });
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
@@ -306,11 +305,7 @@ impl Render for CircuitView {
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.wire_edit_click_pending {
-                    this.wire_edit_click_pending = false;
-                } else {
-                    this.deselect(cx);
-                }
+                this.deselect(cx);
             }))
             .child( 
                 ScrollCenter::new(self.scroll_handle.clone(), measured_content)
