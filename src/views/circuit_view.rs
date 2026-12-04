@@ -82,8 +82,17 @@ impl Render for CircuitView {
         let num_cols = document.columns();
         let pending = circuit.pending_cell();
         
-        let wire_gaps = Rc::new(RefCell::new(Vec::<(usize, f32, f32)>::new()));
-        let occupied = Rc::new(RefCell::new(Vec::<(usize, f32, f32)>::new()));
+        let mut gap_rows = vec![false; num_rows];
+        for gate in document.gates() {
+            if gate.operation().has_connection_style() && gate.connection_style() == crate::utils::ConnectionStyle::WireBreaks {
+                for row in gate.span() {
+                    if !gate.operands().contains(&row) { gap_rows[row] = true; }
+                }
+            }
+        }
+        let gap_rows = Rc::new(gap_rows);
+        let wire_gaps = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
+        let occupied = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let mut col_divs: Vec<AnyElement> = Vec::new();
         for col in 0..num_cols {
             let mut col_elems: Vec<AnyElement> = Vec::new();
@@ -138,17 +147,24 @@ impl Render for CircuitView {
                                 on_click,
                             ),
                         };
+                        if !span.clone().any(|row| gap_rows[row]) {
+                            col_elems.push(element);
+                            continue;
+                        }
                         let gaps = wire_gaps.clone();
                         let occupied = occupied.clone();
+                        let gap_rows = gap_rows.clone();
                         col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
                             let x = f32::from(bounds.origin.x);
                             let right = x + f32::from(bounds.size.width);
-                            for row in span.clone() { occupied.borrow_mut().push((row, x, right)); }
+                            for row in span.clone() {
+                                if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
+                            }
                             if connected {
                                 let geometry = layout::box_connection_geometry_of_width(&render_settings, &operands, span.clone(), style, f32::from(bounds.size.width));
                                 for pair in geometry.wire_breaks.chunks_exact(2) {
                                     let row = *span.start() + ((pair[0].y + pair[0].height / 2.0 - render_settings.gate_size / 2.0) / layout::row_pitch(&render_settings)).round() as usize;
-                                    gaps.borrow_mut().push((row, x, right));
+                                    gaps.borrow_mut()[row].push((x, right));
                                 }
                             }
                         }).into_any_element());
@@ -197,9 +213,9 @@ impl Render for CircuitView {
                     let (top, bottom) = pixel_snap::line_span(center, render_settings.line_thickness, scale);
                     let left = f32::from(bounds.origin.x);
                     let right = left + f32::from(bounds.size.width);
-                    let gaps: Vec<_> = wire_gaps.borrow().iter().filter(|(r, _, _)| *r == row).map(|(_, a, b)| (*a, *b)).collect();
-                    let obstacles: Vec<_> = occupied.borrow().iter().filter(|(r, _, _)| *r == row).map(|(_, a, b)| (*a, *b)).collect();
-                    for (start, end) in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps, &obstacles) {
+                    let gaps = wire_gaps.borrow();
+                    let obstacles = occupied.borrow();
+                    for (start, end) in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps[row], &obstacles[row]) {
                         let x0 = pixel_snap::edge(start, scale) / scale;
                         let x1 = pixel_snap::edge(end, scale) / scale;
                         window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));

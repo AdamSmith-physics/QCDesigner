@@ -134,13 +134,18 @@ pub const fn box_connection_padding(settings: &RenderSettings) -> f32 {
 /// Split a wire around spanning boxes, limiting outside gaps to available space
 /// before another occupied element. This preserves neighboring symbol leads.
 pub fn wire_segments(left: f32, right: f32, pad: f32, boxes: &[(f32, f32)], occupied: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    if boxes.is_empty() { return vec![(left, right)]; }
+    let mut starts: Vec<_> = occupied.iter().map(|&(start, _)| start).collect();
+    let mut ends: Vec<_> = occupied.iter().map(|&(_, end)| end).collect();
+    starts.sort_by(f32::total_cmp);
+    ends.sort_by(f32::total_cmp);
     let mut gaps: Vec<_> = boxes.iter().map(|&(a, b)| {
         let mut start = (a - pad).max(left);
         let mut end = (b + pad).min(right);
-        for &(x0, x1) in occupied {
-            if x1 <= a { start = start.max(x1); }
-            if x0 >= b { end = end.min(x0); }
-        }
+        let before = ends.partition_point(|&x| x <= a);
+        if before > 0 { start = start.max(ends[before - 1]); }
+        let after = starts.partition_point(|&x| x < b);
+        if after < starts.len() { end = end.min(starts[after]); }
         (start, end)
     }).collect();
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0));

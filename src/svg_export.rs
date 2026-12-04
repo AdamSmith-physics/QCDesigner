@@ -366,11 +366,17 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
             }
         }
     }
+    let active_rows: Vec<_> = wire_gaps.iter().enumerate().filter_map(|(row, gaps)| (!gaps.is_empty()).then_some(row)).collect();
+    let mut occupied = vec![Vec::new(); wire_gaps.len()];
+    for (rect, _) in &layout.hit_regions {
+        let first = active_rows.partition_point(|&row| layout.wire_ys[row] < rect.y);
+        let last = active_rows.partition_point(|&row| layout.wire_ys[row] <= rect.y + rect.height);
+        for &row in &active_rows[first..last] {
+            occupied[row].push((rect.x, rect.x + rect.width));
+        }
+    }
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
-        let occupied: Vec<_> = layout.hit_regions.iter().filter_map(|(rect, _)| {
-            if y >= rect.y && y <= rect.y + rect.height { Some((rect.x, rect.x + rect.width)) } else { None }
-        }).collect();
-        for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied) {
+        for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
             writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
         }
     }
