@@ -1,0 +1,589 @@
+//! Serialize a circuit as an editable LaTeX `quantikz` environment.
+//!
+//! The exporter works from the window-free [`CircuitDocument`] and needs no
+//! text measurement. Quantikz conventions used here:
+//!
+//! * Every cell already has a quantum wire, so empty cells stay empty (the
+//!   current manual has no `\qw`/`\cw`). A final trailing cell closes the wire.
+//! * A wire that is classical from the start is declared with the environment
+//!   option `wire types={c,q,..}`. After a measurement with classical output,
+//!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
+//!   command already in that cell), so the wire entering it is classical.
+//! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
+//!   negative up). The cells crossed in between keep their ordinary wire.
+//! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
+//!
+//! Deliberate approximations (also noted in the output header):
+//! * SWAP always uses the standard `\swap`/`\targX` form, whatever the editor's
+//!   swap style.
+//! * Block connection styles (wire breaks or markers) are not reproduced; quantikz
+//!   draws a plain box over the spanned wires.
+
+use std::fmt;
+
+use crate::{
+    models::{CircuitDocument, Gate},
+    utils::{ConnectionStyle, GateType, SwapStyle},
+};
+
+/// A gate or feature with no faithful Quantikz translation. Columns and wires
+/// are counted from 1, as users see them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuantikzError {
+    pub feature: String,
+    pub column: usize,
+    pub wire: usize,
+    pub reason: String,
+}
+
+impl fmt::Display for QuantikzError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at column {}, wire {} {}", self.feature, self.column, self.wire, self.reason)
+    }
+}
+
+impl std::error::Error for QuantikzError {}
+
+/// Escape plain text for use inside `\text{..}`.
+fn escape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str(r"\textbackslash{}"),
+            '&' | '%' | '$' | '#' | '_' | '{' | '}' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '~' => out.push_str(r"\textasciitilde{}"),
+            '^' => out.push_str(r"\textasciicircum{}"),
+            '\n' | '\r' | '\t' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Math-mode content for a label: LaTeX as typed, plain text in `\text`.
+fn label_math(text: &str, latex: bool) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else if latex {
+        trimmed.replace(['\n', '\r'], " ")
+    } else {
+        format!(r"\text{{{}}}", escape_text(trimmed))
+    }
+}
+
+fn unsupported(gate: &Gate, wire: usize, reason: &str) -> QuantikzError {
+    QuantikzError {
+        feature: gate.operation().display_name().to_string(),
+        column: gate.column() + 1,
+        wire: wire + 1,
+        reason: reason.to_string(),
+    }
+}
+
+/// How each control of a multi-wire connector is drawn: `Some(offset)` for
+/// `\ctrl{offset}`, `None` for a bare `\control{}` that joins nothing.
+///
+/// Quantikz draws a connector line only from a `\ctrl`, and a `\ctrl` reaches in
+/// one direction. Every gap between neighbouring operands must be covered by
+/// some control; this picks directions for the controls and the shortest total
+/// reach. `None` overall means no assignment covers the span (for example a lone
+/// control between two targets).
+fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(usize, Option<isize>)>> {
+    let mut sorted = operands.to_vec();
+    sorted.sort_unstable();
+    let links = sorted.len() - 1;
+    let mut controls: Vec<usize> = control_wires.to_vec();
+    controls.sort_unstable();
+    let positions: Vec<usize> = controls.iter().map(|wire| sorted.iter().position(|w| w == wire).unwrap()).collect();
+
+    let mut best: Option<((usize, usize), Vec<(usize, Option<isize>)>)> = None;
+    for mask in 0..(1u32 << controls.len()) {
+        let down = |k: usize| mask & (1 << k) != 0;
+        // Links each control must reach: `reach[k]` neighbour links in its direction.
+        let mut reach = vec![0usize; controls.len()];
+        let mut covered = vec![false; links];
+        for (k, &p) in positions.iter().enumerate() {
+            if down(k) && p < links {
+                reach[k] = 1;
+                covered[p] = true;
+            } else if !down(k) && p > 0 {
+                reach[k] = 1;
+                covered[p - 1] = true;
+            }
+        }
+        let mut valid = true;
+        for link in 0..links {
+            if covered[link] {
+                continue;
+            }
+            // Nearest control reaching down past this link, or up past it.
+            let from_above = (0..controls.len()).filter(|&k| down(k) && positions[k] <= link).max_by_key(|&k| positions[k]);
+            let from_below = (0..controls.len()).filter(|&k| !down(k) && positions[k] > link).min_by_key(|&k| positions[k]);
+            let choice = match (from_above, from_below) {
+                (Some(a), Some(b)) if link + 1 - positions[a] <= positions[b] - link => Some((a, link + 1 - positions[a])),
+                (_, Some(b)) => Some((b, positions[b] - link)),
+                (Some(a), None) => Some((a, link + 1 - positions[a])),
+                (None, None) => None,
+            };
+            let Some((k, needed)) = choice else { valid = false; break };
+            reach[k] = reach[k].max(needed);
+        }
+        if !valid {
+            continue;
+        }
+        let mut cost = 0;
+        let bare = reach.iter().filter(|&&r| r == 0).count();
+        let drawn: Vec<(usize, Option<isize>)> = controls.iter().enumerate().map(|(k, &wire)| {
+            let p = positions[k];
+            if reach[k] == 0 {
+                return (wire, None);
+            }
+            let end = if down(k) { sorted[p + reach[k]] } else { sorted[p - reach[k]] };
+            let offset = end as isize - wire as isize;
+            cost += offset.unsigned_abs();
+            (wire, Some(offset))
+        }).collect();
+        // Prefer fewer bare controls, then the shortest total reach.
+        if best.as_ref().is_none_or(|(c, _)| (bare, cost) < *c) {
+            best = Some(((bare, cost), drawn));
+        }
+    }
+    best.map(|(_, drawn)| drawn)
+}
+
+/// First column in which each wire is classical, if any: from the start for a
+/// classical wire, otherwise just after its first measurement that has a
+/// classical output. The wire entering the cell at that column is classical.
+fn classical_start(document: &CircuitDocument, wire: usize) -> Option<usize> {
+    if document.wire_label(wire).is_some_and(|label| label.classical) {
+        return Some(0);
+    }
+    document
+        .gates()
+        .filter(|gate| *gate.operation() == GateType::Measurement && gate.classical_output() && gate.operands() == [wire])
+        .map(|gate| gate.column() + 1)
+        .min()
+}
+
+/// Build the `quantikz` source for `document`, or name what cannot be translated.
+pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzError> {
+    let rows = document.rows();
+    // Crop unused outer columns as SVG export does; keep interior gaps.
+    let first = document.gates().map(Gate::column).min().unwrap_or(0);
+    let last = document.gates().map(Gate::column).max().unwrap_or(0);
+    let columns = last - first + 1;
+    // Column 0 is the wire label; the final column closes the wire.
+    let mut cells: Vec<Vec<Option<String>>> = vec![vec![None; columns + 2]; rows];
+    let mut notes: Vec<&str> = Vec::new();
+
+    let mut gates: Vec<&Gate> = document.gates().collect();
+    gates.sort_by_key(|gate| (gate.column(), *gate.span().start()));
+    for gate in gates {
+        let column = gate.column() - first + 1;
+        let operands = gate.operands();
+        let top = *gate.span().start();
+        let bottom = *gate.span().end();
+        let label = label_math(&gate.label, gate.render_latex);
+        let mut put = |row: usize, text: String| cells[row][column] = Some(text);
+        match gate.operation() {
+            GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
+            GateType::Measurement => put(operands[0], r"\meter{}".into()),
+            GateType::CNOT => {
+                let (controls, targets) = gate.cnot_wires();
+                let Some(drawn) = control_offsets(operands, controls) else {
+                    return Err(unsupported(gate, controls[0], "has a control between its targets with no second control to join them, which quantikz cannot draw"));
+                };
+                for (wire, offset) in drawn {
+                    put(wire, match offset {
+                        Some(offset) => format!(r"\ctrl{{{offset}}}"),
+                        None => r"\control{}".into(),
+                    });
+                }
+                for &wire in targets {
+                    put(wire, r"\targ{}".into());
+                }
+            }
+            GateType::CZ => {
+                put(top, format!(r"\ctrl{{{}}}", bottom - top));
+                put(bottom, r"\control{}".into());
+            }
+            GateType::Swap => {
+                if gate.swap_style() != SwapStyle::default() {
+                    notes.push("% SWAP gates use the standard crossing form; the editor's alternative swap style has no quantikz equivalent.");
+                }
+                put(top, format!(r"\swap{{{}}}", bottom - top));
+                put(bottom, r"\targX{}".into());
+            }
+            GateType::ControlledPhase => {
+                let [control, target] = gate.pair_wires();
+                put(control, format!(r"\ctrl{{{}}}", target as isize - control as isize));
+                put(target, format!(r"\gate{{{label}}}"));
+            }
+            GateType::TwoQubit | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit => {
+                let mut sorted = operands.to_vec();
+                sorted.sort_unstable();
+                if let Some(skipped) = (top..=bottom).find(|wire| !sorted.contains(wire)) {
+                    return Err(unsupported(gate, skipped, "skips this wire, but quantikz boxes cover only consecutive wires"));
+                }
+                if gate.connection_style() != ConnectionStyle::default() {
+                    notes.push("% Block connection markers are not reproduced; blocks are plain boxes over their wires.");
+                }
+                put(top, format!(r"\gate[{}]{{{label}}}", bottom - top + 1));
+                for row in top + 1..=bottom {
+                    put(row, String::new());
+                }
+            }
+            GateType::Reset | GateType::Toffoli => {
+                return Err(unsupported(gate, top, "has no quantikz translation"));
+            }
+        }
+    }
+
+    // Classical wires: declared up front when classical from the start,
+    // otherwise `\setwiretype{c}` in the cell after the first classical meter.
+    // A meter is never cropped away, so its following cell always exists.
+    let mut wire_types = Vec::with_capacity(rows);
+    for (wire, row) in cells.iter_mut().enumerate() {
+        match classical_start(document, wire) {
+            Some(0) => wire_types.push('c'),
+            Some(start) => {
+                wire_types.push('q');
+                let cell = row[start - first + 1].get_or_insert_with(String::new);
+                cell.push_str(r"\setwiretype{c}");
+            }
+            None => wire_types.push('q'),
+        }
+        let label = document.wire_label(wire).map(|l| label_math(&l.text, l.render_latex)).unwrap_or_default();
+        row[0] = Some(if label.is_empty() { String::new() } else { format!(r"\lstick{{{label}}}") });
+    }
+
+    let widths: Vec<usize> = (0..columns + 2)
+        .map(|c| cells.iter().map(|row| row[c].as_deref().unwrap_or("").chars().count()).max().unwrap_or(0))
+        .collect();
+    let mut out = String::new();
+    out.push_str("% Generated by QCDesigner. Requires \\usepackage{quantikz} (and amsmath for \\text).\n");
+    notes.sort_unstable();
+    notes.dedup();
+    for note in notes {
+        out.push_str(note);
+        out.push('\n');
+    }
+    if wire_types.contains(&'c') {
+        let types: Vec<String> = wire_types.iter().map(char::to_string).collect();
+        out.push_str(&format!("\\begin{{quantikz}}[wire types={{{}}}]\n", types.join(",")));
+    } else {
+        out.push_str("\\begin{quantikz}\n");
+    }
+    for (index, row) in cells.iter().enumerate() {
+        let mut line = String::from("  ");
+        for (c, cell) in row.iter().enumerate() {
+            let cell = cell.as_deref().unwrap_or("");
+            if c > 0 {
+                line.push_str(" & ");
+            }
+            line.push_str(cell);
+            if c + 1 < row.len() {
+                line.extend(std::iter::repeat_n(' ', widths[c] - cell.chars().count()));
+            }
+        }
+        if index + 1 < rows {
+            line.push_str(r" \\");
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.push_str("\\end{quantikz}\n");
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{WireLabel, test_support::lock_ids};
+
+    /// Cells of each body row, trimmed, without the `\\` row end.
+    fn body(source: &str) -> Vec<Vec<String>> {
+        let lines: Vec<&str> = source.lines().collect();
+        let begin = lines.iter().position(|l| l.starts_with("\\begin")).unwrap();
+        let end = lines.iter().position(|l| l.starts_with("\\end")).unwrap();
+        lines[begin + 1..end]
+            .iter()
+            .map(|line| {
+                let line = line.strip_prefix("  ").unwrap().trim_end().trim_end_matches(r"\\").trim_end();
+                let line = format!("{line} ");
+                line.split(" & ").map(|cell| cell.trim().to_string()).collect()
+            })
+            .collect()
+    }
+
+    fn doc(rows: usize, columns: usize) -> CircuitDocument {
+        CircuitDocument::new(rows, columns).unwrap()
+    }
+
+    fn row(cells: &[&str]) -> Vec<String> {
+        cells.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn bell_circuit() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 4);
+        d.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
+        d.place(GateType::CNOT, 2, vec![0, 1], "").unwrap();
+        let out = export_quantikz(&d).unwrap();
+        assert!(out.contains("\\begin{quantikz}") && out.trim_end().ends_with("\\end{quantikz}"));
+        assert!(out.contains("QCDesigner") && out.contains("quantikz"));
+        assert_eq!(body(&out), vec![
+            row(&["", r"\gate{\text{H}}", r"\ctrl{1}", ""]),
+            row(&["", "", r"\targ{}", ""]),
+        ]);
+        // Only the first row ends in \\.
+        let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
+        assert!(lines[0].ends_with(r"\\") && !lines[1].ends_with(r"\\"));
+    }
+
+    #[test]
+    fn empty_circuit_has_one_empty_column() {
+        let d = doc(2, 5);
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", "", ""]), row(&["", "", ""])]);
+    }
+
+    #[test]
+    fn crops_outer_columns_but_keeps_interior_gaps() {
+        let _guard = lock_ids();
+        let mut d = doc(1, 8);
+        d.place(GateType::SingleQubit, 2, vec![0], "A").unwrap();
+        d.place(GateType::SingleQubit, 5, vec![0], "B").unwrap();
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![row(&["", r"\gate{\text{A}}", "", "", r"\gate{\text{B}}", ""])]);
+    }
+
+    #[test]
+    fn controls_and_targets_use_relative_offsets_across_other_wires() {
+        let _guard = lock_ids();
+        let mut d = doc(5, 2);
+        // Control on 0, target on 3, wires 1 and 2 crossed.
+        d.place_cnot(0, vec![0, 3], 1, "").unwrap();
+        // Control below target.
+        d.place_cnot(1, vec![4, 2], 1, "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][1], r"\ctrl{3}");
+        assert_eq!(b[1][1], "");
+        assert_eq!(b[2][1], "");
+        assert_eq!(b[3][1], r"\targ{}");
+        assert_eq!(b[4][1], "");
+        assert_eq!(b[4][2], r"\ctrl{-2}");
+        assert_eq!(b[2][2], r"\targ{}");
+    }
+
+    #[test]
+    fn toffoli_style_and_multiple_targets() {
+        let _guard = lock_ids();
+        let mut d = doc(4, 3);
+        d.place_cnot(0, vec![0, 1, 2], 2, "").unwrap();
+        d.place_cnot(1, vec![0, 1, 2, 3], 1, "").unwrap();
+        // Controls above and below a target.
+        d.place_cnot(2, vec![0, 1, 2], 2, "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{1}", r"\ctrl{1}", r"\targ{}"]);
+        // One control, three targets: the control reaches the farthest target.
+        assert_eq!([&b[0][2], &b[1][2], &b[2][2], &b[3][2]], [r"\ctrl{3}", r"\targ{}", r"\targ{}", r"\targ{}"]);
+        assert_eq!(b[3][1], "");
+    }
+
+    #[test]
+    fn control_between_targets_needs_a_second_control() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 1);
+        d.place_cnot(0, vec![1, 0, 2], 1, "").unwrap();
+        let err = export_quantikz(&d).unwrap_err();
+        assert_eq!((err.feature.as_str(), err.column, err.wire), ("CNOT", 1, 2));
+        // With controls on both outer wires and a target between, each reaches in.
+        let mut d = doc(3, 1);
+        d.place_cnot(0, vec![0, 2, 1], 2, "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{1}", r"\targ{}", r"\ctrl{-1}"]);
+    }
+
+    #[test]
+    fn two_controls_with_targets_on_both_sides_and_adjacent_targets() {
+        let _guard = lock_ids();
+        // Targets 0 and 1, control 2: the gap between the two targets still needs a line.
+        let mut d = doc(3, 1);
+        d.place_cnot(0, vec![2, 0, 1], 1, "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\targ{}", r"\targ{}", r"\ctrl{-2}"]);
+    }
+
+    #[test]
+    fn cz_swap_and_controlled_phase() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 3);
+        d.place(GateType::CZ, 0, vec![0, 2], "").unwrap();
+        d.place(GateType::Swap, 1, vec![2, 0], "").unwrap();
+        d.place(GateType::ControlledPhase, 2, vec![2, 1], "\\phi").unwrap();
+        let id = d.gates().last().unwrap().id();
+        d.set_gate_latex(id, true);
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!([&b[0][1], &b[1][1], &b[2][1]], [r"\ctrl{2}", "", r"\control{}"]);
+        assert_eq!([&b[0][2], &b[1][2], &b[2][2]], [r"\swap{2}", "", r"\targX{}"]);
+        assert_eq!([&b[0][3], &b[1][3], &b[2][3]], ["", r"\gate{\phi}", r"\ctrl{-1}"]);
+    }
+
+    #[test]
+    fn swap_style_is_noted_not_an_error() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 1);
+        let id = d.place(GateType::Swap, 0, vec![0, 1], "").unwrap();
+        d.set_swap_style(id, SwapStyle::Crossing);
+        let out = export_quantikz(&d).unwrap();
+        assert!(out.contains("% SWAP"));
+    }
+
+    #[test]
+    fn blocks_and_rotations_cover_consecutive_wires() {
+        let _guard = lock_ids();
+        let mut d = doc(5, 2);
+        d.place(GateType::RZZ, 0, vec![3, 2], "R_{ZZ}").unwrap();
+        d.place(GateType::MultiQubit, 1, vec![0, 2, 1], "U").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[2][1], r"\gate[2]{\text{R\_\{ZZ\}}}");
+        assert_eq!(b[3][1], "");
+        assert_eq!(b[4][1], "");
+        assert_eq!(b[0][2], r"\gate[3]{\text{U}}");
+        assert_eq!((b[1][2].as_str(), b[2][2].as_str()), ("", ""));
+        assert_eq!(b[3][2], "");
+    }
+
+    #[test]
+    fn block_with_skipped_wire_is_unsupported() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 2);
+        d.place(GateType::MultiQubit, 1, vec![0, 2], "U").unwrap();
+        let err = export_quantikz(&d).unwrap_err();
+        assert_eq!((err.feature.as_str(), err.column, err.wire), ("Multi-qubit gate", 2, 2));
+        assert!(err.to_string().contains("Multi-qubit gate at column 2, wire 2"));
+    }
+
+    #[test]
+    fn escaping_latex_labels_and_empty_labels() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 1);
+        d.place(GateType::SingleQubit, 0, vec![0], r"50% & a_b #1 $x$ {y} ~^\").unwrap();
+        let math = d.place(GateType::SingleQubit, 0, vec![1], r"R_x(\pi/2)").unwrap();
+        d.set_gate_latex(math, true);
+        d.place(GateType::SingleQubit, 0, vec![2], "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][1], r"\gate{\text{50\% \& a\_b \#1 \$x\$ \{y\} \textasciitilde{}\textasciicircum{}\textbackslash{}}}");
+        assert_eq!(b[1][1], r"\gate{R_x(\pi/2)}");
+        assert_eq!(b[2][1], r"\gate{}");
+    }
+
+    #[test]
+    fn wire_labels() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 1);
+        d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
+        d.set_wire_label(1, WireLabel { text: "q_1".into(), render_latex: false, classical: false });
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][0], r"\lstick{|0\rangle}");
+        assert_eq!(b[1][0], r"\lstick{\text{q\_1}}");
+        assert_eq!(b[2][0], "");
+    }
+
+    #[test]
+    fn measurement_starts_classical_wire_after_the_meter() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 4);
+        d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        let second = d.place(GateType::Measurement, 2, vec![0], "").unwrap();
+        d.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        let off = d.gates().last().unwrap().id();
+        d.set_classical_output(off, false);
+        let _ = second;
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\meter{}\setwiretype{c}", ""]));
+        assert_eq!(b[1], row(&["", r"\meter{}", "", ""]));
+    }
+
+    #[test]
+    fn disabled_first_measurement_defers_to_the_next() {
+        let _guard = lock_ids();
+        let mut d = doc(1, 3);
+        let first = d.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        d.place(GateType::Measurement, 2, vec![0], "").unwrap();
+        d.set_classical_output(first, false);
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0], row(&["", r"\meter{}", "", r"\meter{}", r"\setwiretype{c}"]));
+    }
+
+    #[test]
+    fn classical_wire_from_the_start_and_crossed_stretches() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 3);
+        d.set_wire_classical(1, true);
+        d.place(GateType::CNOT, 1, vec![0, 2], "").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[1], row(&["", "", ""]));
+        assert_eq!(b[0], row(&["", r"\ctrl{2}", ""]));
+        let out = export_quantikz(&d).unwrap();
+        assert!(out.contains(r"\begin{quantikz}[wire types={q,c,q}]"));
+    }
+
+    #[test]
+    fn cropping_keeps_classical_state_from_hidden_columns() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 6);
+        d.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        d.place(GateType::SingleQubit, 3, vec![1], "X").unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        // Columns 0..=3 remain, the meter stays and the classical switch sits in the next cell.
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\setwiretype{c}", "", "", ""]));
+        assert_eq!(b[1], row(&["", "", "", "", r"\gate{\text{X}}", ""]));
+    }
+
+    #[test]
+    fn reset_is_unsupported() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 3);
+        d.place(GateType::Reset, 2, vec![1], "").unwrap();
+        let err = export_quantikz(&d).unwrap_err();
+        assert_eq!((err.feature.as_str(), err.column, err.wire), ("Reset", 3, 2));
+    }
+
+    /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
+    #[test]
+    fn compiles_with_pdflatex_when_available() {
+        let _guard = lock_ids();
+        let kpse = std::process::Command::new("kpsewhich").arg("quantikz.sty").output();
+        let has_sty = kpse.is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
+        let pdflatex = ["pdflatex", "/Library/TeX/texbin/pdflatex"]
+            .into_iter()
+            .find(|p| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+        let (true, Some(pdflatex)) = (has_sty, pdflatex) else {
+            eprintln!("skipping: pdflatex or quantikz.sty not available");
+            return;
+        };
+        let mut d = doc(4, 6);
+        d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
+        d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        d.place_cnot(1, vec![0, 1, 2], 2, "").unwrap();
+        d.place(GateType::Swap, 2, vec![0, 3], "").unwrap();
+        d.place(GateType::CZ, 3, vec![1, 2], "").unwrap();
+        d.place(GateType::MultiQubit, 4, vec![0, 1], "U").unwrap();
+        d.place(GateType::Measurement, 5, vec![2], "").unwrap();
+        let source = export_quantikz(&d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
+        std::fs::write(dir.path().join("c.tex"), tex).unwrap();
+        let status = std::process::Command::new(pdflatex)
+            .args(["-interaction=nonstopmode", "-halt-on-error", "c.tex"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stdout));
+    }
+}

@@ -3,6 +3,8 @@ use gpui_kit::{Hsla, px, Point, BoxShadow};
 pub mod titlebar {
     pub const TITLE_PLACEHOLDER: &str = "Circuit Title";
     pub const EXPORT_LABEL: &str = "Export";
+    pub const EXPORT_SVG_LABEL: &str = "SVG";
+    pub const EXPORT_LATEX_LABEL: &str = "LaTeX (Quantikz)";
 }
 
 
