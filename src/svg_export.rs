@@ -185,7 +185,7 @@ pub fn circuit_svg(
     cx: &App,
 ) -> Result<String> {
     let document = circuit.document();
-    let font_size = px(document.render_settings.gate_label_font_size);
+    let font_size = px(document.render_settings.gate_label_font_size());
     let line_height = crate::components::label_line_height(style, font_size, window);
     // Browsers expose the platform default under the CSS system-ui family.
     let family = if style.font_family == ".SystemUIFont" {
@@ -457,7 +457,8 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 let measurement = gates_by_id.get(&gate.id).is_some_and(|item| *item.operation() == GateType::Measurement);
                 if measurement {
                     let metrics = crate::layout::measurement_box_metrics(&settings);
-                    let box_settings = RenderSettings { line_thickness: metrics.border, ..settings };
+                    let mut box_settings = settings;
+                    box_settings.line_thickness = metrics.border;
                     write_box(&mut svg, Rect { x, y, width, height }, &box_settings);
                     let s = metrics.content_size;
                     let sw = metrics.border.min(s / 6.0).max(0.6);
@@ -468,19 +469,17 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 } else {
                     write_box(&mut svg, Rect { x, y, width, height }, &settings);
                     if let Some(label) = labels.get(&gate.id) {
-                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0, settings.gate_label_font_size)?;
+                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0, settings.gate_label_font_size())?;
                     }
                 }
             }
             GateShape::ConnectedBox(geometry) => {
-                let connection_settings = RenderSettings {
-                    corner_radius: crate::layout::box_connection_corner_radius(&settings),
-                    ..settings
-                };
+                let mut connection_settings = settings;
+                connection_settings.corner_radius = crate::layout::box_connection_corner_radius(&settings);
                 write_box(&mut svg, geometry.gate_box, &connection_settings);
                 if let Some(label) = labels.get(&gate.id) {
                     let b = geometry.gate_box;
-                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size)?;
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size())?;
                 }
                 if !geometry.markers.is_empty() {
                     let clip_id = format!("box-connection-clip-{index}");
@@ -534,7 +533,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 write_dots_and_connector(&mut svg, &symbol, stroke);
                 write_box(&mut svg, b, &settings);
                 if let Some(label) = labels.get(&gate.id) {
-                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size)?;
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size())?;
                 }
             }
             GateShape::Swap(g) if g.style == SwapStyle::Crossing => {
@@ -625,6 +624,10 @@ mod tests {
             circuit.set_gate_label_font_size(36.0, cx);
             let (reused_math, _, _) = circuit.latex_label(math_id).read(cx).compiled_svg().unwrap();
             assert!(Arc::ptr_eq(&math, &reused_math));
+
+            // Whole-value replacement through the geometry editor preserves the font.
+            *circuit.render_settings_mut() = RenderSettings::default();
+            assert_eq!(circuit.document().render_settings.gate_label_font_size(), 36.0);
             assert!(circuit.undo(cx));
             assert_eq!(circuit_svg(&circuit, &style, window, cx).unwrap(), initial);
             assert!(circuit.redo(cx));

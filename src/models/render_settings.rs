@@ -9,7 +9,7 @@ use crate::utils::dimensions::render_settings as dimensions;
 pub struct RenderSettings {
     pub gate_size: f32,
     #[serde(default = "default_gate_label_font_size")]
-    pub gate_label_font_size: f32,
+    gate_label_font_size: f32,
     pub line_thickness: f32,
     pub corner_radius: f32,
     pub row_gap: f32,
@@ -53,7 +53,11 @@ impl RenderSettings {
         }
     }
 
-    pub fn set_gate_label_font_size(&mut self, value: f32) {
+    pub fn gate_label_font_size(&self) -> f32 {
+        self.gate_label_font_size
+    }
+
+    pub(super) fn set_gate_label_font_size(&mut self, value: f32) {
         if (dimensions::GATE_LABEL_FONT_SIZE_MIN..=dimensions::GATE_LABEL_FONT_SIZE_MAX).contains(&value) {
             self.gate_label_font_size = value;
         }

@@ -27,8 +27,8 @@ pub struct Circuit {
     open_label_edit: Option<GateId>,
 }
 
-/// Mutable access to the render settings. Dropping it records one undo step if
-/// any setting changed.
+/// Mutable access to figure geometry. Dropping it records one undo step for
+/// changes. Font-size changes go through Circuit so the label cache is refreshed.
 pub struct RenderSettingsEdit<'a> {
     circuit: &'a mut Circuit,
     before: Option<CircuitDocument>,
@@ -50,10 +50,13 @@ impl DerefMut for RenderSettingsEdit<'_> {
 
 impl Drop for RenderSettingsEdit<'_> {
     fn drop(&mut self) {
-        if let Some(before) = self.before.take()
-            && before.render_settings != self.circuit.document.render_settings
-        {
-            self.circuit.record(before);
+        if let Some(before) = self.before.take() {
+            let settings = &mut self.circuit.document.render_settings;
+            // An edit can replace the whole value through DerefMut.
+            settings.set_gate_label_font_size(before.render_settings.gate_label_font_size());
+            if before.render_settings != *settings {
+                self.circuit.record(before);
+            }
         }
     }
 }
@@ -136,7 +139,7 @@ impl Circuit {
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
         self.labels = document
             .gates()
-            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size, cx)))
+            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), cx)))
             .collect();
         self.document = document;
         self.editor.clear();
@@ -196,7 +199,7 @@ impl Circuit {
     /// gates that remain, refresh their text and create any that are missing.
     fn sync_labels(&mut self, cx: &mut App) {
         let mut labels = std::mem::take(&mut self.labels);
-        let font_size = self.document.render_settings.gate_label_font_size;
+        let font_size = self.document.render_settings.gate_label_font_size();
         self.labels = self
             .document
             .gates()
@@ -229,9 +232,12 @@ impl Circuit {
     }
 
     pub fn set_gate_label_font_size(&mut self, size: f32, cx: &mut App) {
-        let previous = self.document.render_settings.gate_label_font_size;
-        self.render_settings_mut().set_gate_label_font_size(size);
-        if previous != self.document.render_settings.gate_label_font_size {
+        let mut settings = self.document.render_settings;
+        settings.set_gate_label_font_size(size);
+        if settings != self.document.render_settings {
+            let before = self.document.clone();
+            self.document.render_settings = settings;
+            self.record(before);
             self.sync_labels(cx);
         }
     }
@@ -249,7 +255,7 @@ impl Circuit {
     pub fn place_at_pending(&mut self, preset: &GatePreset, cx: &mut App) {
         if let Some(id) = self.place_pending_preset(preset) {
             let gate = self.document.gate(id).unwrap();
-            let font_size = self.document.render_settings.gate_label_font_size;
+            let font_size = self.document.render_settings.gate_label_font_size();
             self.labels.insert(id, Self::label_entity(gate, font_size, cx));
         }
     }
@@ -580,7 +586,7 @@ impl Circuit {
     pub fn set_selected_render_latex(&mut self, enabled: bool, cx: &mut App) {
         if let Some(id) = self.apply_render_latex(enabled) {
             let gate = self.document.gate(id).unwrap();
-            let size = Self::label_font_size(gate, self.document.render_settings.gate_label_font_size);
+            let size = Self::label_font_size(gate, self.document.render_settings.gate_label_font_size());
             self.labels[&id].update(cx, |label, cx| label.set_source(gate.label.clone(), size, cx));
         }
     }
@@ -845,7 +851,6 @@ mod tests {
         assert_round_trip(&mut circuit, |c| c.remove_gate(id));
         assert_round_trip(&mut circuit, |c| c.set_rows(5));
         assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_gate_size(50.0));
-        assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_gate_label_font_size(26.0));
         assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_line_thickness(3.0));
         assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_corner_radius(7.0));
         assert_round_trip(&mut circuit, |c| c.render_settings_mut().set_row_gap(12.0));

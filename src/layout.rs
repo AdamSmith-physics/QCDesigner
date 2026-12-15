@@ -528,7 +528,7 @@ pub fn has_gate_label(gate: &Gate) -> bool {
 /// the original layout of existing projects.
 pub fn fit_gate_labels(document: &CircuitDocument, mut label_height: impl FnMut(&Gate) -> f32) -> RenderSettings {
     let mut settings = document.render_settings;
-    if settings.gate_label_font_size > GATE_LABEL_FONT_SIZE {
+    if settings.gate_label_font_size() > GATE_LABEL_FONT_SIZE {
         let insets = 2.0 * (LABEL_PADDING + settings.line_thickness);
         for gate in document.gates().filter(|gate| has_gate_label(gate) && !gate.label.is_empty()) {
             let height = label_height(gate);

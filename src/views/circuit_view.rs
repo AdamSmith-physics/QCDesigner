@@ -99,7 +99,7 @@ impl Render for CircuitView {
         self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
         let circuit = self.circuit.read(cx);
         let document = circuit.document();
-        let font_size = px(document.render_settings.gate_label_font_size);
+        let font_size = px(document.render_settings.gate_label_font_size());
         let line_height = crate::components::label_line_height(&self.label_style, font_size, window);
         let render_settings = layout::fit_gate_labels(document, |gate| {
             if gate.render_latex {

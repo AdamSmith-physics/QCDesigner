@@ -217,7 +217,8 @@ mod tests {
         use crate::layout::cz_symbol;
         for scale in [1.0, 2.0] {
             for line_thickness in [0.5, 1.0, 1.5, 2.0, 5.0] {
-                let settings = RenderSettings { line_thickness, ..Default::default() };
+                let mut settings = RenderSettings::default();
+                settings.line_thickness = line_thickness;
                 let gate = cz_symbol(&settings, [2, 0]);
                 let p = cnot_parts((8.0, 0.0), &gate, scale);
                 let wire = |row: usize| line_span(row as f32 * row_pitch(&settings) + 20.0, line_thickness, scale);
@@ -240,7 +241,8 @@ mod tests {
         use crate::layout::{LabelSize, controlled_phase_symbol};
         for scale in [1.0, 2.0] {
             for line_thickness in [0.5, 1.0, 2.0, 5.0] {
-                let settings = RenderSettings { line_thickness, ..Default::default() };
+                let mut settings = RenderSettings::default();
+                settings.line_thickness = line_thickness;
                 for wires in [[0, 2], [2, 0], [0, 1], [1, 0]] {
                     let g = controlled_phase_symbol(&settings, wires, LabelSize { width: 30.0, height: 16.0 });
                     let p = cnot_parts((8.0, 0.0), &g.symbol, scale);
@@ -276,7 +278,9 @@ mod tests {
                 let mut sizes = Vec::new();
                 for line_thickness in [1.0, 1.5, 2.0, 2.5] {
                     for canvas_y in [0.0, 17.0, 16.5] {
-                        let settings = RenderSettings { gate_size, line_thickness, ..Default::default() };
+                        let mut settings = RenderSettings::default();
+                        settings.gate_size = gate_size;
+                        settings.line_thickness = line_thickness;
                         let wire = |row: usize| {
                             let center = canvas_y + row as f32 * row_pitch(&settings) + gate_size / 2.0;
                             line_span(center, line_thickness, scale)

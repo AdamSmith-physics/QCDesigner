@@ -91,7 +91,7 @@ pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate:
     div()
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
-        .text_size(px(render_settings.gate_label_font_size))
+        .text_size(px(render_settings.gate_label_font_size()))
         .flex()
         .justify_center()
         .items_center()

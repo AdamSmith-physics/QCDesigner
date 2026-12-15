@@ -62,7 +62,7 @@ impl CircuitSettingsView {
         let gate_label_font_size_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .placeholder("Float")
-                .default_value(render_settings.gate_label_font_size.to_string());
+                .default_value(render_settings.gate_label_font_size().to_string());
             state.set_step(None, window, cx);
             state
         });
@@ -160,7 +160,7 @@ impl CircuitSettingsView {
             } else if state == &self.gate_size_input {
                 input.set_value(self.circuit.read(cx).document().render_settings.gate_size.to_string(), window, cx);
             } else if state == &self.gate_label_font_size_input {
-                input.set_value(self.circuit.read(cx).document().render_settings.gate_label_font_size.to_string(), window, cx);
+                input.set_value(self.circuit.read(cx).document().render_settings.gate_label_font_size().to_string(), window, cx);
             } else if state == &self.line_thickness_input {
                 input.set_value(self.circuit.read(cx).document().render_settings.line_thickness.to_string(), window, cx);
             } else if state == &self.corner_radius_input {
@@ -300,7 +300,7 @@ impl CircuitSettingsView {
                 self.circuit.update(cx, |circuit, cx| {
                     if state == &self.gate_label_font_size_input {
                         let step = dimensions::render_settings::GATE_LABEL_FONT_SIZE_INCREMENT;
-                        let current = circuit.document().render_settings.gate_label_font_size;
+                        let current = circuit.document().render_settings.gate_label_font_size();
                         let size = match step_action {
                             StepAction::Decrement => current - step,
                             StepAction::Increment => current + step,
