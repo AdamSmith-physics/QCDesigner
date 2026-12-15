@@ -1,5 +1,4 @@
 use gpui_kit::*;
-use gpui_kit::component::ActiveTheme;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
@@ -334,8 +333,6 @@ impl Render for CircuitView {
             .flex()
             .flex_row()
             .items_start()
-            .p(dimensions::PADDING)
-            .bg(BUTTON_BG)
             .text_color(BUTTON_FG)
             .child(wire_label_gutter)
             .child(circuit_grid);
@@ -344,7 +341,7 @@ impl Render for CircuitView {
     
         // --- Root element ---
         div().id("circuit-canvas").flex_1().min_w(px(0.0)).flex().flex_col()
-            .bg(cx.theme().muted)
+            .bg(BUTTON_BG)
             // Clicking anywhere in the circuit view that isn't already
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.

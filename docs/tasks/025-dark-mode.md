@@ -6,17 +6,17 @@ Make the existing title-bar theme toggle apply throughout the editor while keepi
 
 ## Scope
 
-Audit hard-coded colours across the title bar, palette, inspector, settings, tabs, inputs, and the area surrounding the circuit canvas. Use the active GPUI theme for editor chrome and preserve fixed figure colours.
+Audit hard-coded colours across the title bar, palette, inspector, settings, tabs, and inputs. Use the active GPUI theme for editor chrome and preserve fixed figure colours across the entire circuit panel.
 
 ## Acceptance criteria
 
-- [ ] The existing theme toggle updates the title bar, palette, inspector, settings, tabs, inputs, and surrounding circuit area.
-- [ ] The canvas keeps a white background and black figure foreground in either theme, including labels and circuit strokes.
+- [ ] The existing theme toggle updates the title bar, palette, inspector, settings, tabs, and inputs.
+- [ ] The white canvas fills the circuit panel in either theme, including the space around the figure. Labels and circuit strokes stay black, and the circuit remains centred and scrollable.
 - [ ] Selection, disabled states, and controls remain visible in both themes, and exported figure colours are independent of the editor theme.
 
 ## Verification
 
-Run `cargo test --locked` and `git diff --check main...HEAD` in the task worktree. Toggle the theme with gates on the canvas, check the inspector, settings, and palette states, and compare SVG output across modes.
+Run `cargo test --locked` and `git diff --check main...HEAD` in the task worktree. Toggle the theme with gates on the canvas, check the inspector, settings, and palette states, and compare SVG output across modes. Resize the circuit panel and verify that the white background fills it, the circuit stays centred when it fits, and larger circuits scroll.
 
 ## Risks and implementation notes
 
