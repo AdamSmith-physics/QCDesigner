@@ -413,6 +413,8 @@ impl Circuit {
             }
             PlacementError::RepeatedOperand => "Control and target must be on different wires.".into(),
             PlacementError::OutsideGrid => "That wire is outside the circuit.".into(),
+            PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
+            PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
             PlacementError::Occupied => {
                 "That would cross another gate in this column. Move or delete it first.".into()
             }
@@ -533,6 +535,7 @@ impl Circuit {
         let gate = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement)?;
         self.document.check_result_wire(gate.id(), Some(wire)).err().map(|error| match error {
             PlacementError::Occupied => "Another gate is in the way in this column.".into(),
+            PlacementError::NotClassicalWire => "Not a classical wire. Switch it to classical in the wire settings.".into(),
             _ => Self::operand_error_text(error),
         })
     }
@@ -551,7 +554,15 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
+    /// Why wire `wire` cannot be switched to `enabled`, if it cannot.
+    pub fn wire_classical_disabled_reason(&self, wire: usize, enabled: bool) -> Option<SharedString> {
+        self.document.wire_classical_blocker(wire, enabled).map(Into::into)
+    }
+
+    /// Switch wire `wire` classical or not. Refused (no change, no history)
+    /// while the change would conflict with gates or measurement routing.
     pub fn set_wire_classical(&mut self, wire: usize, enabled: bool) {
+        if self.document.wire_classical_blocker(wire, enabled).is_some() { return; }
         let before = self.document.clone(); self.document.set_wire_classical(wire, enabled);
         if self.document != before { self.record(before); }
     }
@@ -821,6 +832,32 @@ mod tests {
     }
 
     #[test]
+    fn wire_classical_switch_is_refused_while_gates_or_routing_use_the_wire() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        circuit.document.place(GateType::SingleQubit, 0, vec![1], "U").unwrap();
+        let measured = circuit.document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(circuit.document.set_wire_classical(2, true));
+        assert!(circuit.document.set_result_wire(measured, Some(2)).is_ok());
+        let before = circuit.document.clone();
+        let steps = circuit.history.undo_len();
+
+        circuit.set_wire_classical(1, true);
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
+        assert!(circuit.wire_classical_disabled_reason(1, true).is_some());
+
+        circuit.set_wire_classical(2, false);
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
+        assert_eq!(
+            circuit.wire_classical_disabled_reason(2, false).as_deref(),
+            Some("A measurement sends its result to this wire.")
+        );
+    }
+
+    #[test]
     fn measurement_result_wire_edits_are_atomic_and_undoable() {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
@@ -828,6 +865,7 @@ mod tests {
         let measured = circuit.document.place(GateType::Measurement, 0, vec![1], "").unwrap();
         circuit.document.place(GateType::Measurement, 0, vec![3], "").unwrap();
         circuit.document.place(GateType::SingleQubit, 1, vec![0], "U").unwrap();
+        assert!(circuit.document.set_wire_classical(2, true));
         circuit.select_gate(measured);
 
         assert_round_trip(&mut circuit, |c| c.set_selected_result_wire(Some(2)));
