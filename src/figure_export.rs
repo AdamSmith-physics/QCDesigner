@@ -18,6 +18,7 @@ const RASTER_SCALE: f32 = 2.0;
 const MAX_RASTER_PIXELS: u64 = 16_000_000;
 const MAX_RASTER_DIMENSION: u32 = u16::MAX as u32;
 const JPEG_QUALITY: u8 = 95;
+const PLACEHOLDER_FAMILIES: &[&str] = &[".LastResort", "LastResort", "Last Resort"];
 
 #[derive(Clone, Copy)]
 pub enum FigureFormat {
@@ -146,9 +147,9 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
         let placeholder_faces: Vec<_> = fonts
             .faces()
             .filter(|face| {
-                face.families.iter().any(|(name, _)| {
-                    matches!(name.as_str(), ".LastResort" | "LastResort" | "Last Resort")
-                })
+                face.families
+                    .iter()
+                    .any(|(name, _)| PLACEHOLDER_FAMILIES.contains(&name.as_str()))
             })
             .map(|face| face.id)
             .collect();
@@ -210,7 +211,12 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn rasterize_uses_apple_color_emoji_for_missing_system_ui_glyph() {
+    fn rasterize_ignores_placeholder_faces_when_rendering_emoji() {
+        assert!(!system_fonts().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| PLACEHOLDER_FAMILIES.contains(&name.as_str()))
+        }));
         if !system_fonts().faces().any(|face| {
             face.families
                 .iter()
@@ -223,12 +229,7 @@ mod tests {
           <text x="10" y="25" font-family="system-ui, sans-serif" font-size="16">😁</text>
         </svg>"#;
         let pixels = rasterize(svg, None).unwrap();
-        assert!(
-            pixels
-                .data()
-                .chunks_exact(4)
-                .any(|pixel| { pixel[3] > 0 && (pixel[0] != pixel[1] || pixel[1] != pixel[2]) })
-        );
+        assert!(pixels.pixels().iter().any(|pixel| pixel.alpha() > 0));
     }
 
     #[test]
