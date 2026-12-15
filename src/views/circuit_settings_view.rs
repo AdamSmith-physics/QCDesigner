@@ -16,6 +16,7 @@ pub struct CircuitSettingsView {
     // Input Entities
     num_qubits_input: Entity<InputState>,
     gate_size_input: Entity<InputState>,
+    gate_label_font_size_input: Entity<InputState>,
     line_thickness_input: Entity<InputState>,
     corner_radius_input: Entity<InputState>,
     row_gap_input: Entity<InputState>,
@@ -54,6 +55,14 @@ impl CircuitSettingsView {
             let mut state = InputState::new(window, cx)
                 .placeholder("Float")
                 .default_value(render_settings.gate_size.to_string());
+            state.set_step(None, window, cx);
+            state
+        });
+
+        let gate_label_font_size_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder("Float")
+                .default_value(render_settings.gate_label_font_size.to_string());
             state.set_step(None, window, cx);
             state
         });
@@ -98,6 +107,8 @@ impl CircuitSettingsView {
             cx.subscribe_in(&num_qubits_input, window, Self::on_number_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_number_input_event),
+            cx.subscribe_in(&gate_label_font_size_input, window, Self::on_input_event),
+            cx.subscribe_in(&gate_label_font_size_input, window, Self::on_number_input_event),
             cx.subscribe_in(&line_thickness_input, window, Self::on_input_event),
             cx.subscribe_in(&line_thickness_input, window, Self::on_number_input_event),
             cx.subscribe_in(&corner_radius_input, window, Self::on_input_event),
@@ -112,6 +123,7 @@ impl CircuitSettingsView {
             circuit: circuit,
             num_qubits_input: num_qubits_input,
             gate_size_input: gate_size_input,
+            gate_label_font_size_input,
             line_thickness_input: line_thickness_input,
             corner_radius_input: corner_radius_input,
             row_gap_input: row_gap_input,
@@ -129,6 +141,7 @@ impl CircuitSettingsView {
         for input in [
             self.num_qubits_input.clone(),
             self.gate_size_input.clone(),
+            self.gate_label_font_size_input.clone(),
             self.line_thickness_input.clone(),
             self.corner_radius_input.clone(),
             self.row_gap_input.clone(),
@@ -146,6 +159,8 @@ impl CircuitSettingsView {
                 input.set_value(self.circuit.read(cx).document().rows().to_string(), window, cx);
             } else if state == &self.gate_size_input {
                 input.set_value(self.circuit.read(cx).document().render_settings.gate_size.to_string(), window, cx);
+            } else if state == &self.gate_label_font_size_input {
+                input.set_value(self.circuit.read(cx).document().render_settings.gate_label_font_size.to_string(), window, cx);
             } else if state == &self.line_thickness_input {
                 input.set_value(self.circuit.read(cx).document().render_settings.line_thickness.to_string(), window, cx);
             } else if state == &self.corner_radius_input {
@@ -236,6 +251,11 @@ impl CircuitSettingsView {
                             circuit.render_settings_mut().set_gate_size(value_float);
                             cx.notify();
                         });
+                    } else if state == &self.gate_label_font_size_input {
+                        self.circuit.update(cx, |circuit, cx| {
+                            circuit.set_gate_label_font_size(value_float, cx);
+                            cx.notify();
+                        });
                     } else if state == &self.line_thickness_input {
                         self.circuit.update(cx, |circuit, cx| {
                             circuit.render_settings_mut().set_line_thickness(value_float);
@@ -278,6 +298,21 @@ impl CircuitSettingsView {
         match event {
             NumberInputEvent::Step(step_action) => {
                 self.circuit.update(cx, |circuit, cx| {
+                    if state == &self.gate_label_font_size_input {
+                        let step = dimensions::render_settings::GATE_LABEL_FONT_SIZE_INCREMENT;
+                        let current = circuit.document().render_settings.gate_label_font_size;
+                        let size = match step_action {
+                            StepAction::Decrement => current - step,
+                            StepAction::Increment => current + step,
+                        };
+                        let size = size.clamp(
+                            dimensions::render_settings::GATE_LABEL_FONT_SIZE_MIN,
+                            dimensions::render_settings::GATE_LABEL_FONT_SIZE_MAX,
+                        );
+                        circuit.set_gate_label_font_size(size, cx);
+                        cx.notify();
+                        return;
+                    }
                     match step_action {
                         StepAction::Decrement => {
                             if state == &self.num_qubits_input {
@@ -379,6 +414,14 @@ impl Render for CircuitSettingsView {
                     .justify_center()
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.gate_size_input).small())
+            )
+            .child(Separator::horizontal().w_full().pt_2())
+            .child(h_flex().w_full().justify_start().child("Gate label font size"))
+            .child(
+                h_flex()
+                    .justify_center()
+                    .min_w(dimensions::NUMBER_INPUT_WIDTH)
+                    .child(NumberInput::new(&self.gate_label_font_size_input).small())
             )
             .child(Separator::horizontal().w_full().pt_2())
             .child(

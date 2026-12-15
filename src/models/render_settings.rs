@@ -8,16 +8,23 @@ use crate::utils::dimensions::render_settings as dimensions;
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RenderSettings {
     pub gate_size: f32,
+    #[serde(default = "default_gate_label_font_size")]
+    pub gate_label_font_size: f32,
     pub line_thickness: f32,
     pub corner_radius: f32,
     pub row_gap: f32,
     pub column_gap: f32,
 }
 
+fn default_gate_label_font_size() -> f32 {
+    defaults::GATE_LABEL_FONT_SIZE
+}
+
 impl RenderSettings {
     pub fn new(gate_size: f32, line_thickness: f32, corner_radius:f32, row_gap: f32, column_gap: f32) -> Self {
         Self {
             gate_size: gate_size,
+            gate_label_font_size: defaults::GATE_LABEL_FONT_SIZE,
             line_thickness: line_thickness,
             corner_radius: corner_radius,
             row_gap: row_gap,
@@ -43,6 +50,12 @@ impl RenderSettings {
     pub fn decrease_gate_size(&mut self) {
         if self.gate_size - dimensions::GATE_SIZE_INCREMENT >= dimensions::GATE_SIZE_MIN {
             self.gate_size = self.gate_size - dimensions::GATE_SIZE_INCREMENT;
+        }
+    }
+
+    pub fn set_gate_label_font_size(&mut self, value: f32) {
+        if (dimensions::GATE_LABEL_FONT_SIZE_MIN..=dimensions::GATE_LABEL_FONT_SIZE_MAX).contains(&value) {
+            self.gate_label_font_size = value;
         }
     }
 

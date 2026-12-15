@@ -86,11 +86,15 @@ impl LatexLabel {
     /// GPUI only re-renders a component when it is explicitly marked dirty.
     /// Without `cx.notify()`, the cached result would update in memory but the
     /// screen would not refresh until something else triggered a repaint.
-    #[allow(dead_code)]
     pub fn set_latex(&mut self, latex: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let new_latex: SharedString = latex.into();
-        if self.latex != new_latex {
-            self.latex = new_latex;
+        self.set_source(latex, self.font_size, cx);
+    }
+
+    pub fn set_source(&mut self, latex: impl Into<SharedString>, font_size: f32, cx: &mut Context<Self>) {
+        let latex = latex.into();
+        if self.latex != latex || self.font_size != font_size {
+            self.latex = latex;
+            self.font_size = font_size;
             self.cached = Self::compile(&self.latex, self.font_size);
             // Mark this entity dirty so GPUI calls `render` on the next frame.
             cx.notify();

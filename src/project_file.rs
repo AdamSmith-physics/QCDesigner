@@ -97,6 +97,12 @@ impl Project {
                 limits::GATE_SIZE_MAX,
             ),
             (
+                "gate label font size",
+                figure.gate_label_font_size,
+                limits::GATE_LABEL_FONT_SIZE_MIN,
+                limits::GATE_LABEL_FONT_SIZE_MAX,
+            ),
+            (
                 "line thickness",
                 figure.line_thickness,
                 limits::LINE_THICKNESS_MIN,
@@ -256,6 +262,7 @@ mod tests {
         let path = directory.path().join("bell.qcd");
         let mut original = CircuitDocument::new(4, 7).unwrap();
         original.render_settings = RenderSettings::new(51.5, 2.5, 9.0, 3.5, 12.5);
+        original.render_settings.set_gate_label_font_size(24.5);
         let id = original
             .place(GateType::SingleQubit, 0, vec![0], r"\frac{H}{2}")
             .unwrap();
@@ -294,6 +301,7 @@ mod tests {
         let path = directory.path().join("legacy.qcd");
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         legacy["version"] = serde_json::json!(1);
+        legacy["figure"].as_object_mut().unwrap().remove("gate_label_font_size");
         legacy["gates"] = serde_json::json!([{
             "operation": "cnot", "column": 2, "operands": [2, 0],
             "label": "", "render_latex": false,
@@ -301,6 +309,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let mut document = Project::read(&path).unwrap();
         assert_eq!(document.gates().next().unwrap().cnot_wires(), (&[2][..], &[0][..]));
+        assert_eq!(document.render_settings.gate_label_font_size, 16.0);
 
         let id = document.gates().next().unwrap().id();
         document.set_operands(id, vec![2, 1, 0], 2).unwrap();

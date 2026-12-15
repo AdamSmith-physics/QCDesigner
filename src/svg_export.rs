@@ -8,7 +8,7 @@ use gpui_kit::{App, TextStyle, Window, px};
 use crate::{
     layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout, row_pitch},
     models::{Circuit, CircuitDocument, RenderSettings},
-    utils::{GateId, GateType, SwapStyle, constants::gate_button::LABEL_FONT_SIZE},
+    utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
 
 /// Finish writing before replacing an existing figure.
@@ -58,7 +58,7 @@ impl Label {
         }
     }
 
-    fn write(&self, svg: &mut String, index: usize, cx: f32, cy: f32) -> Result<()> {
+    fn write(&self, svg: &mut String, index: usize, cx: f32, cy: f32, font_size: f32) -> Result<()> {
         let size = self.size();
         match self {
             Self::Text {
@@ -77,7 +77,7 @@ impl Label {
                     let y = top + index as f32 * line_height + line.baseline;
                     let width = line.width;
                     let text = escape_xml(&line.text);
-                    writeln!(svg, r#"<text x="{x}" y="{y}" font-family="{family}" font-size="{LABEL_FONT_SIZE}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs">{text}</text>"#).unwrap();
+                    writeln!(svg, r#"<text x="{x}" y="{y}" font-family="{family}" font-size="{font_size}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs">{text}</text>"#).unwrap();
                 }
             }
             Self::Math { svg: bytes, .. } => {
@@ -100,7 +100,7 @@ impl Label {
                 for (line_index, line) in lines.iter().enumerate().filter(|(_, line)| line.width > 0.0) {
                     let y = top + line_index as f32 * line_height + line.baseline;
                     let text = escape_xml(&line.text);
-                    writeln!(svg, r#"<text x="{right}" y="{y}" text-anchor="end" font-family="{family}" font-size="{LABEL_FONT_SIZE}" xml:space="preserve" textLength="{}" lengthAdjust="spacingAndGlyphs">{text}</text>"#, line.width).unwrap();
+                    writeln!(svg, r#"<text x="{right}" y="{y}" text-anchor="end" font-family="{family}" font-size="{WIRE_LABEL_FONT_SIZE}" xml:space="preserve" textLength="{}" lengthAdjust="spacingAndGlyphs">{text}</text>"#, line.width).unwrap();
                 }
             }
             Self::Math { svg: bytes, .. } => write_math(svg, bytes, index, right - size.width, cy - size.height / 2.0, size)?,
@@ -185,12 +185,8 @@ pub fn circuit_svg(
     cx: &App,
 ) -> Result<String> {
     let document = circuit.document();
-    let font_size = px(LABEL_FONT_SIZE);
-    let line_height = window.pixel_snap(
-        style
-            .line_height
-            .to_pixels(font_size.into(), window.rem_size()),
-    );
+    let font_size = px(document.render_settings.gate_label_font_size);
+    let line_height = crate::components::label_line_height(style, font_size, window);
     // Browsers expose the platform default under the CSS system-ui family.
     let family = if style.font_family == ".SystemUIFont" {
         "system-ui".into()
@@ -200,7 +196,7 @@ pub fn circuit_svg(
     let mut labels = HashMap::new();
     for gate in document
         .gates()
-        .filter(|gate| (!gate.operation().is_symbol() || *gate.operation() == GateType::ControlledPhase) && *gate.operation() != GateType::Measurement)
+        .filter(|gate| crate::layout::has_gate_label(gate))
     {
         let label = if gate.render_latex {
             let (svg, width, height) = circuit
@@ -248,9 +244,11 @@ pub fn circuit_svg(
         labels.insert(gate.id(), label);
     }
     let mut wire_labels = HashMap::new();
+    let font_size = px(WIRE_LABEL_FONT_SIZE);
+    let line_height = crate::components::label_line_height(style, font_size, window);
     for (wire, label) in document.wire_labels().iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
         let rendered = if label.render_latex {
-            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, LABEL_FONT_SIZE)
+            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, WIRE_LABEL_FONT_SIZE)
                 .map_err(|error| anyhow::anyhow!("LaTeX label on wire {}: {error}", wire + 1))?;
             Label::Math { size: LabelSize { width: compiled.width_pt, height: compiled.height_pt }, svg: Arc::from(compiled.svg_bytes) }
         } else {
@@ -300,7 +298,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
         .collect();
     let layout = layout(document, &sizes);
     let gates_by_id: HashMap<GateId, &crate::models::Gate> = document.gates().map(|gate| (gate.id(), gate)).collect();
-    let settings = document.render_settings;
+    let settings = layout.render_settings;
     let gap = settings.column_gap;
     let stroke = settings.line_thickness;
     let mut classical_from: Vec<Option<f32>> = document.wire_labels().iter().map(|wire| wire.classical.then_some(layout.wire_x.0)).collect();
@@ -470,7 +468,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 } else {
                     write_box(&mut svg, Rect { x, y, width, height }, &settings);
                     if let Some(label) = labels.get(&gate.id) {
-                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0)?;
+                        label.write(&mut svg, index, x + width / 2.0, y + height / 2.0, settings.gate_label_font_size)?;
                     }
                 }
             }
@@ -482,7 +480,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 write_box(&mut svg, geometry.gate_box, &connection_settings);
                 if let Some(label) = labels.get(&gate.id) {
                     let b = geometry.gate_box;
-                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size)?;
                 }
                 if !geometry.markers.is_empty() {
                     let clip_id = format!("box-connection-clip-{index}");
@@ -536,7 +534,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 write_dots_and_connector(&mut svg, &symbol, stroke);
                 write_box(&mut svg, b, &settings);
                 if let Some(label) = labels.get(&gate.id) {
-                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0)?;
+                    label.write(&mut svg, index, b.x + b.width / 2.0, b.y + b.height / 2.0, settings.gate_label_font_size)?;
                 }
             }
             GateShape::Swap(g) if g.style == SwapStyle::Crossing => {
@@ -579,9 +577,60 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
 
 #[cfg(test)]
 mod tests {
+    use gpui::AppContext;
+    use crate::utils::defaults::render_settings::GATE_LABEL_FONT_SIZE as LABEL_FONT_SIZE;
     use super::*;
     use crate::{models::test_support::lock_ids, utils::{ConnectionStyle, latex_renderer::latex_to_svg}};
     use roxmltree::Document;
+
+    #[gpui::test]
+    fn gate_font_size_updates_cached_math_and_svg(cx: &mut gpui::TestAppContext) {
+        struct TestView;
+
+        impl gpui::Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let _guard = lock_ids();
+        let window = cx.add_window(|_, _| TestView);
+        cx.update_window(window.into(), |_, window, cx| {
+            let mut document = CircuitDocument::new(2, 2).unwrap();
+            document.place(GateType::SingleQubit, 0, vec![0], "Plain").unwrap();
+            let math_id = document.place(GateType::SingleQubit, 0, vec![1], r"\frac{H}{2}").unwrap();
+            document.set_gate_latex(math_id, true);
+            document.set_wire_label(0, crate::models::WireLabel {
+                text: "Wire".into(), render_latex: false, classical: false,
+            });
+
+            let mut circuit = Circuit::default();
+            circuit.replace_document(document, cx);
+            let style = TextStyle::default();
+            let initial = circuit_svg(&circuit, &style, window, cx).unwrap();
+            let (_, _, initial_height) = circuit.latex_label(math_id).read(cx).compiled_svg().unwrap();
+
+            circuit.set_gate_label_font_size(36.0, cx);
+            let enlarged = circuit_svg(&circuit, &style, window, cx).unwrap();
+            let (math, _, enlarged_height) = circuit.latex_label(math_id).read(cx).compiled_svg().unwrap();
+            assert!(enlarged_height > initial_height);
+            let xml = Document::parse(&enlarged).unwrap();
+            let font_size = |label| xml.descendants().find(|node| node.has_tag_name("text") && node.text() == Some(label))
+                .and_then(|node| node.attribute("font-size")).unwrap();
+            assert_eq!(font_size("Plain"), "36");
+            assert_eq!(font_size("Wire"), "16");
+            let math_svg = xml.descendants().find(|node| node.has_tag_name("svg") && node.attribute("x").is_some()).unwrap();
+            assert_eq!(math_svg.attribute("height").unwrap().parse::<f32>().unwrap(), enlarged_height);
+
+            circuit.set_gate_label_font_size(36.0, cx);
+            let (reused_math, _, _) = circuit.latex_label(math_id).read(cx).compiled_svg().unwrap();
+            assert!(Arc::ptr_eq(&math, &reused_math));
+            assert!(circuit.undo(cx));
+            assert_eq!(circuit_svg(&circuit, &style, window, cx).unwrap(), initial);
+            assert!(circuit.redo(cx));
+            assert_eq!(circuit_svg(&circuit, &style, window, cx).unwrap(), enlarged);
+        }).unwrap();
+    }
 
     #[test]
     fn wire_labels_render_in_svg_with_math_and_label_only_figures() {

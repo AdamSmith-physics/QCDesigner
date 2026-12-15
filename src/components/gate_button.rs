@@ -8,6 +8,10 @@ use crate::utils::dimensions;
 use crate::components::SvgInlineElement;
 use std::sync::Arc;
 
+pub(crate) fn label_line_height(style: &TextStyle, font_size: Pixels, window: &Window) -> Pixels {
+    window.pixel_snap(style.line_height.to_pixels(font_size.into(), window.rem_size()))
+}
+
 // --- gate_button ---
 //
 // Stateless builder for a selected button. It will display a number which
@@ -87,7 +91,7 @@ pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate:
     div()
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
-        .text_size(px(constants::LABEL_FONT_SIZE))
+        .text_size(px(render_settings.gate_label_font_size))
         .flex()
         .justify_center()
         .items_center()

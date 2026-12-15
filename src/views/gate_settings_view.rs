@@ -405,7 +405,7 @@ impl GateSettingsView {
                              .on_click(cx.listener(|this, checked: &bool, _window, cx| {
                                  let checked = *checked;
                                  this.circuit.update(cx, |circuit, cx| {
-                                     circuit.set_selected_render_latex(checked);
+                                     circuit.set_selected_render_latex(checked, cx);
                                      cx.notify();
                                  });
                              }))

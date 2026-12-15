@@ -2,7 +2,7 @@ use gpui_kit::*;
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
-use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
+use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
@@ -92,14 +92,22 @@ impl Render for CircuitView {
                 entity.update(cx, |math, cx| math.set_latex(source.clone(), cx));
                 self.wire_math_labels.insert(wire, (source, entity.clone()));
             } else {
-                let entity = cx.new(|_| LatexLabel::new(source.clone(), crate::utils::constants::gate_button::LABEL_FONT_SIZE, crate::utils::constants::gate_button::BUTTON_FG));
+                let entity = cx.new(|_| LatexLabel::new(source.clone(), WIRE_LABEL_FONT_SIZE, crate::utils::constants::gate_button::BUTTON_FG));
                 self.wire_math_labels.insert(wire, (source, entity));
             }
         }
         self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
         let circuit = self.circuit.read(cx);
         let document = circuit.document();
-        let render_settings = document.render_settings;
+        let font_size = px(document.render_settings.gate_label_font_size);
+        let line_height = crate::components::label_line_height(&self.label_style, font_size, window);
+        let render_settings = layout::fit_gate_labels(document, |gate| {
+            if gate.render_latex {
+                return circuit.latex_label(gate.id()).read(cx).compiled_svg().map_or(0.0, |(_, _, height)| height);
+            }
+            // Like GPUI's unwrapped text layout, count blank and trailing lines.
+            f32::from(line_height) * gate.label.split('\n').count() as f32
+        });
         let num_rows = document.rows();
         let num_cols = document.columns();
         let classical_wires: Vec<bool> = (0..num_rows).map(|row| document.wire_label(row).is_some_and(|label| label.classical)).collect();
@@ -285,7 +293,7 @@ impl Render for CircuitView {
             let width = if label.render_latex {
                 self.wire_math_labels.get(&wire).and_then(|(_, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
             } else {
-                let shaped = window.text_system().shape_text(label.text.clone().into(), px(crate::utils::constants::gate_button::LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                let shaped = window.text_system().shape_text(label.text.clone().into(), px(WIRE_LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
             }.unwrap_or(0.0);
             label_width = label_width.max(width);
@@ -308,7 +316,7 @@ impl Render for CircuitView {
                 }
             } else {
                 div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
-                    .text_size(px(crate::utils::constants::gate_button::LABEL_FONT_SIZE)).text_right().child(label.text.clone())
+                    .text_size(px(WIRE_LABEL_FONT_SIZE)).text_right().child(label.text.clone())
             };
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
