@@ -53,8 +53,6 @@ impl Gate {
 
     /// Destination wire for the measurement result, or `None` when the result
     /// is not routed to another wire.
-    // Only tests exercise this until the inspector routes results.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn result_wire(&self) -> Option<usize> { self.result_wire }
 
     pub fn operands(&self) -> &[usize] {

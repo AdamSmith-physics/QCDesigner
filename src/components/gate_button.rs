@@ -26,7 +26,9 @@ pub fn gate_button(
     on_click:    impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
 
-    let height = crate::layout::span_height(&render_settings, gate.span().count());
+    // A routed measurement spans down to its result wire, but its meter is one cell.
+    let rows = if *gate.operation() == crate::utils::GateType::Measurement { 1 } else { gate.span().count() };
+    let height = crate::layout::span_height(&render_settings, rows);
     div()
         .id(gate.id())
         .group("gate-button")

@@ -1347,4 +1347,38 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn routed_measurement_connector_and_destination_rails_use_layout_coordinates() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        document.set_result_wire(id, Some(2)).unwrap();
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let geometry = crate::layout::layout(&document, &HashMap::new());
+        let GateShape::Box(meter) = geometry.gates[0].shape else { panic!("measurement box expected") };
+        let centre = meter.x + meter.width / 2.0;
+        let connector = crate::layout::result_connector(
+            centre, meter.y, meter.y + meter.height, geometry.wire_ys[0], geometry.wire_ys[2],
+            geometry.render_settings.gate_size, geometry.render_settings.line_thickness,
+        );
+        // The meter stays one cell tall on its own wire; the connector leaves its bottom edge and ends on the destination wire.
+        assert_eq!(meter.height, geometry.render_settings.gate_size);
+        assert_eq!(connector.y_start, meter.y + meter.height);
+        assert_eq!(connector.y_end, geometry.wire_ys[2]);
+        for x in [centre - connector.rail_offset, centre + connector.rail_offset] {
+            let path = format!(r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{}"/>"#, connector.y_start, connector.y_end, connector.rail_stroke);
+            assert!(svg.contains(&path), "missing connector rail {path} in {svg}");
+        }
+        // The destination wire turns into a double rail at the meter's centre and is single before it.
+        let (offset, _) = crate::layout::classical_rail_geometry(&geometry.render_settings);
+        let destination = geometry.wire_ys[2];
+        assert!(svg.contains(&format!(r#"<path d="M{centre} {}H"#, destination - offset)));
+        assert!(svg.contains(&format!(r#"<path d="M{centre} {}H"#, destination + offset)));
+        assert!(svg.contains(&format!(r#"<path d="M0 {destination}H{centre}""#)));
+        // The unrouted middle wire is untouched, and the measured wire is double only after the meter.
+        assert!(svg.contains(&format!(r#"<path d="M0 {}H"#, geometry.wire_ys[1])));
+        assert!(svg.contains(&format!(r#"<path d="M{} {}H"#, meter.x + meter.width, geometry.wire_ys[0] - offset)));
+    }
 }

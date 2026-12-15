@@ -375,8 +375,7 @@ impl GateSettingsView {
              .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
      }
 
-     /// Label text field and LaTeX switch for gates drawn as labelled boxes.
-     /// Where the selected measurement sends its result: nowhere, or another wire.
+    /// Where the selected measurement sends its result: nowhere, or another wire.
     fn render_result_wire(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
         let gate = circuit.selected_gate().expect("a gate is selected");
@@ -416,6 +415,7 @@ impl GateSettingsView {
         });
     }
 
+    /// Label text field and LaTeX switch for gates drawn as labelled boxes.
     fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
          v_flex()
              .w_full()
