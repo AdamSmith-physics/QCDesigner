@@ -11,6 +11,7 @@ mod layout;
 mod svg_export;
 mod quantikz_export;
 mod project_file;
+mod theme;
 
 // --- Imports ---
 use gpui_kit::*;
@@ -31,6 +32,7 @@ fn main() {
         .run(move |cx| {
             // This must be called before using any GPUI Kit / Component features.
             gpui_kit::init(cx);
+            theme::install(cx);
             Theme::change(ThemeMode::Light, None, cx);
 
             cx.activate(true);
