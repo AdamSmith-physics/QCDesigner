@@ -157,6 +157,14 @@ impl Render for CircuitView {
                         let is_measurement = *gate.operation() == GateType::Measurement;
                         let measurement_has_output = is_measurement && gate.classical_output();
                         let measurement_row = gate.operands()[0];
+                        let result_wire = if is_measurement { gate.result_wire() } else { None };
+                        let on_connector_click = result_wire.map(|_| cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                            this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
+                                circ.select_gate(gate_id);
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }));
                         let element = match gate.operation() {
                             GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
                             GateType::Swap => swap_button(render_settings, gate, is_selected, on_click),
@@ -183,6 +191,12 @@ impl Render for CircuitView {
                                 on_click,
                             ),
                         };
+                        let element = match (result_wire, on_connector_click) {
+                            (Some(dest), Some(on_connector_click)) => {
+                                result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), on_connector_click)
+                            }
+                            _ => element,
+                        };
                         if !is_measurement && !span.clone().any(|row| gap_rows[row]) {
                             col_elems.push(element);
                             continue;
@@ -197,6 +211,12 @@ impl Render for CircuitView {
                             if measurement_has_output {
                                 let mut starts = measurement_starts.borrow_mut();
                                 starts[measurement_row] = Some(starts[measurement_row].map_or(right, |previous| previous.min(right)));
+                            }
+                            if let Some(dest) = result_wire {
+                                // The destination wire turns classical at the meter's centre.
+                                let centre = (x + right) / 2.0;
+                                let mut starts = measurement_starts.borrow_mut();
+                                starts[dest] = Some(starts[dest].map_or(centre, |previous| previous.min(centre)));
                             }
                             for row in span.clone() {
                                 if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
@@ -362,4 +382,54 @@ impl Render for CircuitView {
                     .min_content_width(self.content_width),
             )
     }
+}
+
+
+/// A routed measurement is one element spanning every row from the measured
+/// wire to its result wire: the meter sits on its own row and a double-rail
+/// connector runs to the destination wire. Clicking the connector selects the
+/// measurement, like the meter.
+fn result_connector_element(
+    settings: &crate::models::RenderSettings,
+    meter: AnyElement,
+    id: usize,
+    measured_row: usize,
+    destination_row: usize,
+    top_row: usize,
+    rows: usize,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let pitch = layout::row_pitch(settings);
+    let gate_size = settings.gate_size;
+    let width = layout::measurement_box_width(settings);
+    let meter_top = (measured_row - top_row) as f32 * pitch;
+    let destination_y = (destination_row - top_row) as f32 * pitch + gate_size / 2.0;
+    let (y_start, y_end) = if destination_row > measured_row {
+        (meter_top + gate_size, destination_y)
+    } else {
+        (destination_y, meter_top)
+    };
+    let (rail_offset, rail_stroke) = layout::classical_rail_geometry_for(gate_size, settings.line_thickness);
+    let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0);
+    let rail = |x: f32| div().absolute().left(px(x)).top(px(y_start)).w(px(rail_stroke)).h(px(y_end - y_start)).bg(black());
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(layout::span_height(settings, rows)))
+        .child(div().absolute().left(px(0.0)).top(px(meter_top)).child(meter))
+        .child(rail(width / 2.0 - rail_offset - rail_stroke / 2.0))
+        .child(rail(width / 2.0 + rail_offset - rail_stroke / 2.0))
+        .child(
+            div()
+                .absolute()
+                .left(px((width - hit_width) / 2.0))
+                .top(px(y_start))
+                .w(px(hit_width))
+                .h(px(y_end - y_start))
+                .id(("result-connector", id))
+                .cursor_pointer()
+                .on_click(on_click),
+        )
+        .into_any_element()
 }
