@@ -458,6 +458,12 @@ impl RootView {
                 )
             });
 
+        let (theme_icon, theme_action) = if cx.theme().is_dark() {
+            ("icons/sun.svg", "Switch to light mode")
+        } else {
+            ("icons/moon.svg", "Switch to dark mode")
+        };
+
         TitleBar::new()
             .w_full()
             .min_w(px(0.0))
@@ -474,7 +480,9 @@ impl RootView {
                     .child(
                         Button::new("theme toggle")
                             .small()
-                            .label("toggle")
+                            .icon(Icon::default().path(theme_icon))
+                            .accessibility_label(theme_action)
+                            .tooltip(theme_action)
                             .with_variant(ButtonVariant::Ghost)
                             .on_click(|_, _, cx| {
                                   // Prevent titlebar double-click maximization behind button

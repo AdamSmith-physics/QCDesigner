@@ -16,13 +16,10 @@ pub mod root_view {
 
 pub mod gate_selector {
     pub const PANEL_TITLE: &str = "Gate Palette";
-    /// Palette boxes use fixed styling, independent of the figure's render settings.
+    /// Palette box dimensions are independent of the figure's render settings.
     pub const BOX_SIZE: f32 = 40.0;
     pub const BOX_BORDER_WIDTH: f32 = 1.5;
     pub const BOX_CORNER_RADIUS: f32 = 4.0;
-    /// Border, label and glyph colour of a disabled entry, drawn at full opacity
-    /// so overlapping glyph strokes don't darken.
-    pub const DISABLED_FG: super::Hsla = super::Hsla { h: 0., s: 0., l: 0.78, a: 1.0 };
     /// Font size of the axis subscript on a rotation's palette box.
     pub const SUBSCRIPT_FONT_SIZE: f32 = 11.0;
     /// Palette CNOT glyph, in the 40 px box's coordinates.
@@ -68,7 +65,7 @@ pub mod pending_cell {
 pub mod add_gate_button {
     use super::*;
 
-    // Colours used by gate_button — fixed regardless of theme.
+    // Fixed colours for the add button on the white circuit canvas.
     pub const BUTTON_BG: Hsla = Hsla { h: 0., s: 0., l: 1.0,  a: 0.95 }; // white
     pub const BUTTON_FG: Hsla = Hsla { h: 0., s: 0., l: 0.65, a: 1. };   // mid-grey
     
@@ -88,7 +85,7 @@ pub mod gate_button {
     pub const BUTTON_BG: Hsla = Hsla { h: 0., s: 0., l: 1.0,  a: 1.0 }; // white
     pub const BUTTON_FG: Hsla = Hsla { h: 0., s: 0., l: 0.0,  a: 1.0 }; // black
     pub const BUTTON_SELECTED: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57,  a: 1.0 };
-    /// Hover lift for gate boxes, CNOTs and palette entries.
+    /// Hover lift for gate boxes and multi-wire symbols on the circuit canvas.
     pub const BOX_SHADOW: BoxShadow = BoxShadow {
         color: Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.3 },
         offset: Point { x: px(0.0), y: px(1.0) },

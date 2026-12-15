@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
@@ -60,6 +61,7 @@ impl CircuitView {
 impl Render for CircuitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.label_style = window.text_style();
+        self.label_style.color = BUTTON_FG;
 
 // --- Content measurement callback ---
          //
@@ -335,12 +337,19 @@ impl Render for CircuitView {
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
-        let content = div().flex().flex_row().items_start().child(wire_label_gutter).child(circuit_grid);
+        let content = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .text_color(BUTTON_FG)
+            .child(wire_label_gutter)
+            .child(circuit_grid);
     
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     
         // --- Root element ---
         div().id("circuit-canvas").flex_1().min_w(px(0.0)).flex().flex_col()
+            .bg(BUTTON_BG)
             // Clicking anywhere in the circuit view that isn't already
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.

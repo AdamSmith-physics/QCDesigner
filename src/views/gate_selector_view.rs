@@ -1,5 +1,6 @@
 use gpui_kit::*;
 use gpui_kit::component::{
+    ActiveTheme,
     tab::TabBar,
     tooltip::Tooltip,
     h_flex, v_flex,
@@ -10,7 +11,7 @@ use crate::utils::{GateType, SwapStyle};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
 use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET};
-use crate::utils::constants::{self, gate_button, gate_selector};
+use crate::utils::constants::{self, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
 pub struct GateSelectorView {
@@ -32,7 +33,7 @@ impl GateSelectorView {
         }
     }
 
-    /// A fixed-style palette box that places `preset` at the
+    /// A themed palette box that places `preset` at the
     /// pending cell. `glyph` builds what the box shows in the given colour.
     fn palette_entry(
         &self,
@@ -42,7 +43,13 @@ impl GateSelectorView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let fg = if enabled { gate_button::BUTTON_FG } else { gate_selector::DISABLED_FG };
+        let theme = cx.theme();
+        let (fg, bg, border) = if enabled {
+            (theme.foreground, theme.background, theme.foreground)
+        } else {
+            (theme.muted_foreground, theme.muted, theme.border)
+        };
+        let hover_bg = theme.secondary_hover;
         let tooltip = tooltip.unwrap_or(preset.tooltip);
         let entry = div()
             .id(preset.id)
@@ -54,8 +61,8 @@ impl GateSelectorView {
             .h(px(gate_selector::BOX_SIZE))
             .rounded(px(gate_selector::BOX_CORNER_RADIUS))
             .border(px(gate_selector::BOX_BORDER_WIDTH))
-            .border_color(fg)
-            .bg(gate_button::BUTTON_BG)
+            .border_color(border)
+            .bg(bg)
             .text_color(fg)
             .child(glyph(fg))
             .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx));
@@ -63,7 +70,7 @@ impl GateSelectorView {
         if enabled {
             entry
                 .cursor_pointer()
-                .hover(|style| style.shadow(vec![gate_button::BOX_SHADOW]))
+                .hover(move |style| style.bg(hover_bg))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.circuit.update(cx, |circuit, cx| {
                         circuit.place_at_pending(preset, cx);
@@ -246,7 +253,6 @@ impl GateSelectorView {
                     .rounded(px(2.0))
                     .border(px(gate_selector::BOX_BORDER_WIDTH))
                     .border_color(color)
-                    .bg(gate_button::BUTTON_BG)
                     .flex()
                     .justify_center()
                     .items_center()
