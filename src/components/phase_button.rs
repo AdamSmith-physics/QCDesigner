@@ -56,7 +56,7 @@ pub fn controlled_phase_button(
     let gate_box = div()
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
-        .text_size(px(constants::LABEL_FONT_SIZE))
+        .text_size(px(render_settings.gate_label_font_size()))
         .flex()
         .justify_center()
         .items_center()

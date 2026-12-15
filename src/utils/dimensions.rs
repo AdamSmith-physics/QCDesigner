@@ -25,6 +25,10 @@ pub mod render_settings {
     pub const GATE_SIZE_MIN: f32 = 10.0;
     pub const GATE_SIZE_INCREMENT: f32 = 5.0;
 
+    pub const GATE_LABEL_FONT_SIZE_MIN: f32 = 6.0;
+    pub const GATE_LABEL_FONT_SIZE_MAX: f32 = 72.0;
+    pub const GATE_LABEL_FONT_SIZE_INCREMENT: f32 = 1.0;
+
     pub const LINE_THICKNESS_MAX: f32 = 5.0;
     pub const LINE_THICKNESS_MIN: f32 = 0.1;
     pub const LINE_THICKENSS_INCREMENT: f32 = 0.5;

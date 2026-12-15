@@ -20,7 +20,8 @@ pub fn box_connection_button(
     let style = gate.connection_style();
     let operands = gate.operands().to_vec();
     let span = gate.span();
-    let box_settings = RenderSettings { corner_radius: layout::box_connection_corner_radius(&settings), ..settings };
+    let mut box_settings = settings;
+    box_settings.corner_radius = layout::box_connection_corner_radius(&settings);
     let settings_for_markers = settings;
     let marker_paint = canvas(
         |_bounds, _window, _cx| {},

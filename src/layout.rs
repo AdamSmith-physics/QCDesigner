@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::models::{CircuitDocument, Gate, RenderSettings};
-use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle, defaults::render_settings::GATE_LABEL_FONT_SIZE};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
 pub const LABEL_PADDING: f32 = 6.0;
@@ -490,6 +490,7 @@ pub struct GateLayout {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CircuitLayout {
+    pub render_settings: RenderSettings,
     /// Total content size, including the horizontal wire overhang.
     pub width: f32,
     pub height: f32,
@@ -518,10 +519,35 @@ fn is_box(gate: &Gate) -> bool {
     !gate.operation().is_symbol()
 }
 
+pub fn has_gate_label(gate: &Gate) -> bool {
+    (is_box(gate) || is_controlled_phase(gate)) && *gate.operation() != GateType::Measurement
+}
+
+/// Give enlarged labels enough room while keeping a uniform row pitch.
+/// The stored gate size remains the minimum, and default-sized labels retain
+/// the original layout of existing projects.
+pub fn fit_gate_labels(document: &CircuitDocument, mut label_height: impl FnMut(&Gate) -> f32) -> RenderSettings {
+    let mut settings = document.render_settings;
+    if settings.gate_label_font_size() > GATE_LABEL_FONT_SIZE {
+        let insets = 2.0 * (LABEL_PADDING + settings.line_thickness);
+        for gate in document.gates().filter(|gate| has_gate_label(gate) && !gate.label.is_empty()) {
+            let height = label_height(gate);
+            if height > 0.0 {
+                let rows = if is_controlled_phase(gate) { 1 } else { gate.span().count() };
+                let min_gate_size = (height + insets - (rows - 1) as f32 * settings.row_gap) / rows as f32;
+                settings.gate_size = settings.gate_size.max(min_gate_size.ceil());
+            }
+        }
+    }
+    settings
+}
+
 /// Compute the geometry of `document`. Gates missing from `label_sizes` are
 /// treated as having an empty label.
 pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSize>) -> CircuitLayout {
-    let settings = &document.render_settings;
+    let settings = &fit_gate_labels(document, |gate| {
+        label_sizes.get(&gate.id()).map_or(0.0, |size| size.height)
+    });
     let gs = settings.gate_size;
     let gap = settings.column_gap;
     let rows = document.rows();
@@ -615,6 +641,7 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
     }
 
     CircuitLayout {
+        render_settings: *settings,
         width,
         height,
         wire_ys: (0..rows).map(|row| row as f32 * pitch + gs / 2.0).collect(),

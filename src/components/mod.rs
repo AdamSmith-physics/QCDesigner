@@ -13,6 +13,7 @@ pub use scroll_center::ScrollCenter;
 pub use measured_element::MeasuredElement;
 pub use add_gate_button::add_gate_button;
 pub use gate_button::{gate_button, measurement_meter, measurement_meter_paths};
+pub(crate) use gate_button::label_line_height;
 pub use box_connection_button::box_connection_button;
 pub use cnot_button::{cnot_button, paint_cnot};
 pub use phase_button::{controlled_phase_button, cz_button};

@@ -8,6 +8,7 @@ use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{CnotRole, Gate, RenderSettings};
+use crate::utils::defaults::render_settings::GATE_LABEL_FONT_SIZE;
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, SwapStyle, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
@@ -26,8 +27,8 @@ pub struct Circuit {
     open_label_edit: Option<GateId>,
 }
 
-/// Mutable access to the render settings. Dropping it records one undo step if
-/// any setting changed.
+/// Mutable access to figure geometry. Dropping it records one undo step for
+/// changes. Font-size changes go through Circuit so the label cache is refreshed.
 pub struct RenderSettingsEdit<'a> {
     circuit: &'a mut Circuit,
     before: Option<CircuitDocument>,
@@ -49,10 +50,13 @@ impl DerefMut for RenderSettingsEdit<'_> {
 
 impl Drop for RenderSettingsEdit<'_> {
     fn drop(&mut self) {
-        if let Some(before) = self.before.take()
-            && before.render_settings != self.circuit.document.render_settings
-        {
-            self.circuit.record(before);
+        if let Some(before) = self.before.take() {
+            let settings = &mut self.circuit.document.render_settings;
+            // An edit can replace the whole value through DerefMut.
+            settings.set_gate_label_font_size(before.render_settings.gate_label_font_size());
+            if before.render_settings != *settings {
+                self.circuit.record(before);
+            }
         }
     }
 }
@@ -135,7 +139,7 @@ impl Circuit {
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
         self.labels = document
             .gates()
-            .map(|gate| (gate.id(), Self::label_entity(gate, cx)))
+            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), cx)))
             .collect();
         self.document = document;
         self.editor.clear();
@@ -195,6 +199,7 @@ impl Circuit {
     /// gates that remain, refresh their text and create any that are missing.
     fn sync_labels(&mut self, cx: &mut App) {
         let mut labels = std::mem::take(&mut self.labels);
+        let font_size = self.document.render_settings.gate_label_font_size();
         self.labels = self
             .document
             .gates()
@@ -202,20 +207,39 @@ impl Circuit {
                 let entity = match labels.remove(&gate.id()) {
                     Some(entity) => {
                         let text = SharedString::from(gate.label.clone());
-                        entity.update(cx, |label, cx| label.set_latex(text, cx));
+                        let size = Self::label_font_size(gate, font_size);
+                        entity.update(cx, |label, cx| label.set_source(text, size, cx));
                         entity
                     }
-                    None => Self::label_entity(gate, cx),
+                    None => Self::label_entity(gate, font_size, cx),
                 };
                 (gate.id(), entity)
             })
             .collect();
     }
 
-    fn label_entity(gate: &Gate, cx: &mut App) -> Entity<LatexLabel> {
-        cx.new(|_| {
-            LatexLabel::new(gate.label.clone(), gate_button::LABEL_FONT_SIZE, gate_button::BUTTON_FG)
-        })
+    fn label_entity(gate: &Gate, font_size: f32, cx: &mut App) -> Entity<LatexLabel> {
+        let size = Self::label_font_size(gate, font_size);
+        cx.new(|_| LatexLabel::new(gate.label.clone(), size, gate_button::BUTTON_FG))
+    }
+
+    fn label_font_size(gate: &Gate, font_size: f32) -> f32 {
+        if gate.render_latex && crate::layout::has_gate_label(gate) {
+            font_size
+        } else {
+            GATE_LABEL_FONT_SIZE
+        }
+    }
+
+    pub fn set_gate_label_font_size(&mut self, size: f32, cx: &mut App) {
+        let mut settings = self.document.render_settings;
+        settings.set_gate_label_font_size(size);
+        if settings != self.document.render_settings {
+            let before = self.document.clone();
+            self.document.render_settings = settings;
+            self.record(before);
+            self.sync_labels(cx);
+        }
     }
 
     pub fn render_settings_mut(&mut self) -> RenderSettingsEdit<'_> {
@@ -231,7 +255,8 @@ impl Circuit {
     pub fn place_at_pending(&mut self, preset: &GatePreset, cx: &mut App) {
         if let Some(id) = self.place_pending_preset(preset) {
             let gate = self.document.gate(id).unwrap();
-            self.labels.insert(id, Self::label_entity(gate, cx));
+            let font_size = self.document.render_settings.gate_label_font_size();
+            self.labels.insert(id, Self::label_entity(gate, font_size, cx));
         }
     }
 
@@ -558,13 +583,23 @@ impl Circuit {
         Some(id)
     }
 
-    pub fn set_selected_render_latex(&mut self, enabled: bool) {
-        let Some(id) = self.editor.selected() else { return };
-        if self.document.gate(id).is_some_and(|gate| gate.render_latex != enabled) {
-            let before = self.document.clone();
-            self.record(before);
-            self.document.gate_mut(id).unwrap().render_latex = enabled;
+    pub fn set_selected_render_latex(&mut self, enabled: bool, cx: &mut App) {
+        if let Some(id) = self.apply_render_latex(enabled) {
+            let gate = self.document.gate(id).unwrap();
+            let size = Self::label_font_size(gate, self.document.render_settings.gate_label_font_size());
+            self.labels[&id].update(cx, |label, cx| label.set_source(gate.label.clone(), size, cx));
         }
+    }
+
+    fn apply_render_latex(&mut self, enabled: bool) -> Option<GateId> {
+        let id = self.editor.selected()?;
+        if self.document.gate(id)?.render_latex == enabled {
+            return None;
+        }
+        let before = self.document.clone();
+        self.record(before);
+        self.document.gate_mut(id)?.render_latex = enabled;
+        Some(id)
     }
 
     pub fn resize_notice(&self) -> Option<&SharedString> {
@@ -808,7 +843,7 @@ mod tests {
             c.place_pending_gate(GateType::CNOT, "").unwrap();
         });
         circuit.select_gate(id);
-        assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(true));
+        assert_round_trip(&mut circuit, |c| { c.apply_render_latex(true); });
         assert_round_trip(&mut circuit, |c| { c.set_wire_label(1, r"\frac{0}{1}".to_string(), true); });
         assert_round_trip(&mut circuit, |c| {
             c.apply_label("X");
@@ -847,7 +882,7 @@ mod tests {
         circuit.set_rows(0);
         circuit.set_rows(2); // would orphan the gate on row 2
         circuit.remove_gate(GateId::next());
-        circuit.set_selected_render_latex(false);
+        circuit.apply_render_latex(false);
         circuit.apply_label("A");
         circuit.render_settings_mut().set_gate_size(-1.0);
         assert_eq!(moved, steps + 1);
@@ -1030,7 +1065,7 @@ mod tests {
                 assert_eq!(circuit.selected_gate().unwrap().connection_style(), ConnectionStyle::ConnectionMarkers);
                 assert_round_trip(&mut circuit, |c| { c.set_selected_connection_style(ConnectionStyle::WireBreaks); });
                 assert_round_trip(&mut circuit, |c| { c.apply_label("wide label"); });
-                assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(false));
+                assert_round_trip(&mut circuit, |c| { c.apply_render_latex(false); });
             }
 
             let before = circuit.document.clone();
@@ -1050,7 +1085,7 @@ mod tests {
         });
         assert!(circuit.restore(false));
         assert_eq!(circuit.document.gate(id).unwrap().label, r"\pi/2");
-        assert_round_trip(&mut circuit, |c| c.set_selected_render_latex(false));
+        assert_round_trip(&mut circuit, |c| { c.apply_render_latex(false); });
     }
 
     #[test]

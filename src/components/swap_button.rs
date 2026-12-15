@@ -221,7 +221,8 @@ mod tests {
         for scale in [1.0, 2.0] {
             for line_thickness in [0.5, 1.0, 1.5, 2.0, 5.0] {
                 for origin in [(8.0, 0.0), (8.25, 3.5), (8.5, 3.75)] {
-                    let settings = RenderSettings { line_thickness, ..Default::default() };
+                    let mut settings = RenderSettings::default();
+                    settings.line_thickness = line_thickness;
                     let geometry = swap_symbol(&settings, [0, 2], SwapStyle::Crossing);
                     let b = geometry.bounds;
                     let case = format!("scale {scale} lt {line_thickness} {origin:?}");
@@ -248,7 +249,10 @@ mod tests {
 
     #[test]
     fn crossing_swap_erases_displaced_classical_rails() {
-        let settings = RenderSettings { gate_size: 10.0, line_thickness: 5.0, row_gap: 0.0, ..Default::default() };
+        let mut settings = RenderSettings::default();
+        settings.gate_size = 10.0;
+        settings.line_thickness = 5.0;
+        settings.row_gap = 0.0;
         let geometry = swap_symbol(&settings, [0, 1], SwapStyle::Crossing);
         let parts = swap_parts((0.0, 0.0), &geometry, 0.0, 1.0);
         let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
@@ -284,7 +288,9 @@ mod tests {
             for gate_size in [10.0, 20.0, 40.0, 45.0, 100.0] {
                 for &line_thickness in &thicknesses {
                     for origin in [(8.0, 0.0), (8.25, 16.5), (8.5, 17.0), (8.75, 3.25)] {
-                        let settings = RenderSettings { gate_size, line_thickness, ..Default::default() };
+                        let mut settings = RenderSettings::default();
+                        settings.gate_size = gate_size;
+                        settings.line_thickness = line_thickness;
                         for wires in [[0, 1], [0, 3]] {
                             let geometry = swap_symbol(&settings, wires, SwapStyle::Crossing);
                             let p = swap_parts(origin, &geometry, 0.0, scale);
@@ -331,7 +337,8 @@ mod tests {
         for scale in [1.0, 2.0] {
             for line_thickness in [1.0, 1.5, 2.0, 2.5] {
                 for canvas_y in [0.0, 17.0, 16.5] {
-                    let settings = RenderSettings { line_thickness, ..Default::default() };
+                    let mut settings = RenderSettings::default();
+                    settings.line_thickness = line_thickness;
                     let gate_size = settings.gate_size;
                     let wire = |row: usize| {
                         let center = canvas_y + row as f32 * row_pitch(&settings) + gate_size / 2.0;
