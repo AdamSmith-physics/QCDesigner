@@ -1,0 +1,201 @@
+//! Save the standalone circuit SVG or rasterize it for PNG and JPEG export.
+
+use std::{
+    fs::File,
+    io::Write as _,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+
+use anyhow::{Context as _, Result, ensure};
+use image::{
+    ExtendedColorType, ImageEncoder as _,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+};
+use resvg::{tiny_skia, usvg};
+
+const RASTER_SCALE: f32 = 2.0;
+const MAX_RASTER_PIXELS: u64 = 16_000_000;
+const MAX_RASTER_DIMENSION: u32 = u16::MAX as u32;
+const JPEG_QUALITY: u8 = 95;
+
+#[derive(Clone, Copy)]
+pub enum FigureFormat {
+    Svg,
+    Png,
+    Jpeg,
+}
+
+impl FigureFormat {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Svg => "SVG",
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+        }
+    }
+
+    pub const fn filename(self) -> &'static str {
+        match self {
+            Self::Svg => "circuit.svg",
+            Self::Png => "circuit.png",
+            Self::Jpeg => "circuit.jpg",
+        }
+    }
+}
+
+pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
+    save_file(path, |file| {
+        match format {
+            FigureFormat::Svg => file.write_all(svg.as_bytes())?,
+            FigureFormat::Png => {
+                let pixels = rasterize(svg, None)?;
+                let (width, height) = (pixels.width(), pixels.height());
+                PngEncoder::new(file)
+                    .write_image(
+                        &pixels.take_demultiplied(),
+                        width,
+                        height,
+                        ExtendedColorType::Rgba8,
+                    )
+                    .context("encode PNG")?;
+            }
+            FigureFormat::Jpeg => {
+                let pixels = rasterize(svg, Some(tiny_skia::Color::WHITE))?;
+                let rgb: Vec<u8> = pixels
+                    .data()
+                    .chunks_exact(4)
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                    .collect();
+                JpegEncoder::new_with_quality(file, JPEG_QUALITY)
+                    .encode(
+                        &rgb,
+                        pixels.width(),
+                        pixels.height(),
+                        ExtendedColorType::Rgb8,
+                    )
+                    .context("encode JPEG")?;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn save_text(path: &Path, source: &str) -> Result<()> {
+    save_file(path, |file| {
+        file.write_all(source.as_bytes())?;
+        Ok(())
+    })
+}
+
+/// Finish writing before replacing an existing export.
+fn save_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    write(file.as_file_mut())?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn rasterize(svg: &str, background: Option<tiny_skia::Color>) -> Result<tiny_skia::Pixmap> {
+    let options = usvg::Options {
+        fontdb: Arc::clone(system_fonts()),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options).context("parse circuit SVG")?;
+    let width = (tree.size().width() * RASTER_SCALE).ceil() as u32;
+    let height = (tree.size().height() * RASTER_SCALE).ceil() as u32;
+    ensure!(
+        width <= MAX_RASTER_DIMENSION
+            && height <= MAX_RASTER_DIMENSION
+            && u64::from(width) * u64::from(height) <= MAX_RASTER_PIXELS,
+        "the figure is too large to export as a raster image ({width} × {height} pixels)"
+    );
+    let mut pixels = tiny_skia::Pixmap::new(width, height).context("allocate raster image")?;
+    if let Some(background) = background {
+        pixels.fill(background);
+    }
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE),
+        &mut pixels.as_mut(),
+    );
+    Ok(pixels)
+}
+
+fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        use usvg::fontdb::{Database, Family, Query};
+
+        let mut fonts = Database::new();
+        fonts.load_system_fonts();
+        if fonts.faces().next().is_none() {
+            fonts.load_font_data(include_bytes!("assets/fonts/NewCMMath-Regular.otf").to_vec());
+        }
+
+        // usvg recognizes sans-serif but not the CSS system-ui alias. Prefer an
+        // installed UI font and keep a fallback on machines with a lean font set.
+        let family = [
+            ".SF NS",
+            "Segoe UI",
+            "Helvetica Neue",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+        ]
+        .into_iter()
+        .find(|family| {
+            fonts
+                .query(&Query {
+                    families: &[Family::Name(family)],
+                    ..Default::default()
+                })
+                .is_some()
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            fonts
+                .faces()
+                .find_map(|face| face.families.first().map(|(name, _)| name.clone()))
+        });
+        if let Some(family) = family {
+            fonts.set_sans_serif_family(family);
+        }
+        Arc::new(fonts)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rasterize_scales_fractional_dimensions_and_negative_origin() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20.25" height="16.125" viewBox="-6 -8 20.25 16.125">
+          <rect x="-4" y="-5" width="2" height="3" fill="black"/>
+        </svg>"#;
+        let pixels = rasterize(svg, None).unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (41, 33));
+        assert_eq!(pixels.pixel(4, 6).unwrap().alpha(), 255);
+        assert_eq!(pixels.pixel(3, 6).unwrap().alpha(), 0);
+        assert_eq!(pixels.pixel(4, 5).unwrap().alpha(), 0);
+    }
+
+    #[test]
+    fn oversized_raster_preserves_existing_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("circuit.png");
+        let original = b"existing export";
+        std::fs::write(&path, original).unwrap();
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#;
+        let error = save_figure(&path, svg, FigureFormat::Png).unwrap_err();
+        assert!(error.to_string().contains("too large"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+}

@@ -11,6 +11,8 @@ dependencies = [
  "comemo",
  "gpui-kit",
  "gpui-pre",
+ "image",
+ "resvg 0.47.0",
  "roxmltree 0.21.2",
  "rust-embed",
  "serde",
