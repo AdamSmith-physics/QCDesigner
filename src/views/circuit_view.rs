@@ -1,9 +1,9 @@
 use gpui_kit::*;
 use gpui_kit::component::ActiveTheme;
+use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
-use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use crate::utils::{Coordinate, GateType, dimensions, pixel_snap};
 use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 

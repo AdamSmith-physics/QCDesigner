@@ -88,7 +88,7 @@ pub mod gate_button {
     /// default 16 px text that plain labels used to inherit.
     pub const LABEL_FONT_SIZE: f32 = 16.0;
 
-    // Fixed circuit canvas colours for the figure and its editing controls.
+    // Colours used by gate_button — fixed regardless of theme.
     pub const BUTTON_BG: Hsla = Hsla { h: 0., s: 0., l: 1.0,  a: 1.0 }; // white
     pub const BUTTON_FG: Hsla = Hsla { h: 0., s: 0., l: 0.0,  a: 1.0 }; // black
     pub const BUTTON_SELECTED: Hsla = Hsla { h: 0.625, s: 0.73, l: 0.57,  a: 1.0 };
