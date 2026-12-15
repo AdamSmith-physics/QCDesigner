@@ -21,6 +21,9 @@ pub struct Gate {
     pub(super) swap_style: SwapStyle,
     pub(super) connection_style: ConnectionStyle,
     pub(super) classical_output: bool,
+    /// Destination wire for a measurement's result. Only meaningful for a
+    /// Measurement; it must differ from the measured wire.
+    pub(super) result_wire: Option<usize>,
 }
 
 impl Gate {
@@ -47,6 +50,12 @@ impl Gate {
     }
 
     pub fn classical_output(&self) -> bool { self.classical_output }
+
+    /// Destination wire for the measurement result, or `None` when the result
+    /// is not routed to another wire.
+    // Only tests exercise this until the inspector routes results.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn result_wire(&self) -> Option<usize> { self.result_wire }
 
     pub fn operands(&self) -> &[usize] {
         &self.operands
@@ -118,8 +127,14 @@ impl Gate {
 
     pub fn span(&self) -> RangeInclusive<usize> {
         // CircuitDocument accepts only gates with at least one operand.
-        let top = *self.operands.iter().min().unwrap();
-        let bottom = *self.operands.iter().max().unwrap();
+        let mut top = *self.operands.iter().min().unwrap();
+        let mut bottom = *self.operands.iter().max().unwrap();
+        // A routed measurement also occupies the wires between the measured
+        // wire and its result wire.
+        if let Some(wire) = self.result_wire {
+            top = top.min(wire);
+            bottom = bottom.max(wire);
+        }
         top..=bottom
     }
 }

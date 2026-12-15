@@ -528,6 +528,22 @@ impl Circuit {
         if self.document != before { self.record(before); }
     }
 
+    /// Route the selected measurement's result to `wire`, or clear the routing
+    /// with `None`. One successful edit is one undo step; a rejected change
+    /// leaves the gate unchanged, records no history and records an
+    /// explanation in `operand_notice`.
+    // Only tests exercise this until the inspector routes results.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_selected_result_wire(&mut self, wire: Option<usize>) {
+        let Some(gate) = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement) else { return };
+        let before = self.document.clone();
+        let result = self.document.set_result_wire(gate.id(), wire);
+        if result.is_ok() && self.document != before {
+            self.record(before);
+        }
+        self.operand_notice = result.err().map(Self::operand_error_text);
+    }
+
     pub fn set_wire_classical(&mut self, wire: usize, enabled: bool) {
         let before = self.document.clone(); self.document.set_wire_classical(wire, enabled);
         if self.document != before { self.record(before); }
@@ -795,6 +811,51 @@ mod tests {
         assert!(circuit.document.wire_label(1).unwrap().classical);
         assert!(circuit.restore(true)); assert_eq!(circuit.document, before);
         assert!(circuit.restore(false)); assert_eq!(circuit.document, after);
+    }
+
+    #[test]
+    fn measurement_result_wire_edits_are_atomic_and_undoable() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(4, 2).unwrap();
+        let measured = circuit.document.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        circuit.document.place(GateType::Measurement, 0, vec![3], "").unwrap();
+        circuit.document.place(GateType::SingleQubit, 1, vec![0], "U").unwrap();
+        circuit.select_gate(measured);
+
+        assert_round_trip(&mut circuit, |c| c.set_selected_result_wire(Some(2)));
+        // The round-trip helper ends undone; redo the edit to inspect it.
+        assert!(circuit.restore(false));
+        let gate = circuit.selected_gate().unwrap();
+        assert_eq!(gate.result_wire(), Some(2));
+        assert_eq!(gate.operands(), [1]);
+        assert_eq!(gate.span(), 1..=2);
+
+        // A rejected destination changes nothing, records no history and
+        // explains itself.
+        let steps = circuit.history.undo_len();
+        let before = circuit.document.clone();
+        circuit.set_selected_result_wire(Some(3));
+        assert!(circuit.operand_notice().is_some());
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
+        // A non-measurement selection is untouched by the edit.
+        let box_id = circuit
+            .document
+            .gates()
+            .find(|gate| *gate.operation() == GateType::SingleQubit)
+            .unwrap()
+            .id();
+        circuit.select_gate(box_id);
+        circuit.set_selected_result_wire(Some(2));
+        assert_eq!(circuit.document.gate(box_id).unwrap().result_wire(), None);
+        assert_eq!(circuit.history.undo_len(), steps);
+
+        // Clearing the routing is an edit like any other.
+        circuit.select_gate(measured);
+        assert_round_trip(&mut circuit, |c| c.set_selected_result_wire(None));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().result_wire(), None);
     }
 
     fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {

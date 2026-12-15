@@ -177,6 +177,7 @@ impl CircuitDocument {
             swap_style: SwapStyle::default(),
             connection_style: ConnectionStyle::default(),
             classical_output: true,
+            result_wire: None,
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -204,6 +205,42 @@ impl CircuitDocument {
 
     pub(crate) fn set_classical_output(&mut self, id: GateId, enabled: bool) {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) { gate.classical_output = enabled; }
+    }
+
+    /// Route a measurement's result to `wire`, or back to its own wire when
+    /// `None`. The destination must be inside the grid, differ from the
+    /// measured wire, and leave room for the new span. A rejected change
+    /// leaves the gate unchanged.
+    // Only tests exercise this until the inspector routes results.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
+        let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
+        if *gate.operation() != GateType::Measurement {
+            return Err(PlacementError::WrongOperandCount);
+        }
+        if let Some(wire) = wire {
+            if wire >= self.rows {
+                return Err(PlacementError::OutsideGrid);
+            }
+            if gate.operands.contains(&wire) {
+                return Err(PlacementError::RepeatedOperand);
+            }
+            let top = (*gate.operands.iter().min().unwrap()).min(wire);
+            let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
+            if self
+                .gates
+                .iter()
+                .filter(|other| other.column == gate.column() && other.id() != id)
+                .any(|other| {
+                    let occupied = other.span();
+                    occupied.start() <= &bottom && &top <= occupied.end()
+                })
+            {
+                return Err(PlacementError::Occupied);
+            }
+        }
+        self.gate_mut(id).unwrap().result_wire = wire;
+        Ok(())
     }
 
     pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
@@ -562,6 +599,80 @@ mod tests {
         assert_eq!(doc.gates.len(), 2);
         doc.remove(id);
         assert_eq!(doc.set_operands(id, vec![0, 1], 1), Err(PlacementError::UnknownGate));
+    }
+
+    #[test]
+    fn result_wire_extends_the_span_and_blocks_the_column() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        let id = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        assert_eq!(doc.gate(id).unwrap().result_wire(), None);
+        assert!(doc.set_result_wire(id, Some(2)).is_ok());
+        let gate = doc.gate(id).unwrap();
+        assert_eq!(gate.result_wire(), Some(2));
+        // operands() stays the measured wire only; the span covers the routing.
+        assert_eq!(gate.operands(), [0]);
+        assert_eq!(gate.span(), 0..=2);
+        for row in 0..=2 {
+            assert_eq!(doc.gate_at(cell(row, 0)).unwrap().id(), id);
+        }
+        assert!(doc.gate_at(cell(3, 0)).is_none());
+        // The extended span blocks placement in that column.
+        assert_eq!(doc.place(GateType::SingleQubit, 0, vec![1], "U"), Err(PlacementError::Occupied));
+        // Other columns are unaffected.
+        assert!(doc.place(GateType::SingleQubit, 1, vec![1], "U").is_ok());
+        // Deleting the measurement clears the routing.
+        let removed = doc.remove(id).unwrap();
+        assert_eq!(removed.result_wire(), Some(2));
+        let replacement = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        assert_eq!(doc.gate(replacement).unwrap().result_wire(), None);
+    }
+
+    #[test]
+    fn set_result_wire_rejects_invalid_destinations_atomically() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        let measured = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        doc.place(GateType::Measurement, 0, vec![3], "").unwrap();
+        doc.place(GateType::SingleQubit, 1, vec![0], "U").unwrap();
+        for (wire, error) in [
+            (Some(4), PlacementError::OutsideGrid),
+            (Some(1), PlacementError::RepeatedOperand),
+            (Some(3), PlacementError::Occupied),
+        ] {
+            assert_eq!(doc.set_result_wire(measured, wire), Err(error));
+            // A rejected change leaves the gate unchanged.
+            assert_eq!(doc.gate(measured).unwrap().result_wire(), None);
+            assert!(doc.gate_at(cell(2, 0)).is_none());
+        }
+        // Routing applies to measurements only.
+        let other = doc
+            .gates()
+            .find(|gate| *gate.operation() == GateType::SingleQubit)
+            .unwrap()
+            .id();
+        assert_eq!(doc.set_result_wire(other, Some(2)), Err(PlacementError::WrongOperandCount));
+        assert_eq!(doc.set_result_wire(GateId::next(), Some(0)), Err(PlacementError::UnknownGate));
+        assert!(doc.set_result_wire(measured, Some(2)).is_ok());
+        assert_eq!(doc.gate(measured).unwrap().result_wire(), Some(2));
+        // Clearing the routing again is allowed.
+        assert!(doc.set_result_wire(measured, None).is_ok());
+        assert_eq!(doc.gate(measured).unwrap().result_wire(), None);
+    }
+
+    #[test]
+    fn resize_refuses_to_hide_a_result_wire() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        let id = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_result_wire(id, Some(3)).unwrap();
+        for rows in 0..=3 {
+            assert!(!doc.set_rows(rows));
+        }
+        assert_eq!(doc.rows(), 4);
+        // Deleting the measurement frees the wires again.
+        doc.remove(id).unwrap();
+        assert!(doc.set_rows(3));
     }
 
     #[test]
