@@ -19,15 +19,17 @@ use gpui_kit::component::{
 use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, CircuitView };
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
+use crate::figure_export::{FigureFormat, save_figure, save_text};
 use crate::project_file::Project;
 use anyhow::{Context as _, Result};
 
 // --- end of imports ---
 
-/// Export formats offered by the title bar's Export menu. Adding a format is
-/// one line: its label constant and the `RootView` method that runs the export.
+/// Export formats offered by the title bar's Export menu.
 const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
-    (constants::titlebar::EXPORT_SVG_LABEL, RootView::export_svg),
+    (FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
+    (FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
+    (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
     (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
 ];
 
@@ -345,16 +347,17 @@ impl RootView {
 
      // --- Titlebar ---
 
-    fn export_svg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn export_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_action_pending {
             return;
         }
         self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        let label = format.label();
         let svg = match self.circuit_view.read(cx).export_svg(window, cx) {
             Ok(svg) => svg,
             Err(error) => {
                 window.push_notification(
-                    Notification::new().message(format!("Could not export SVG: {error:#}")),
+                    Notification::new().message(format!("Could not export {label}: {error:#}")),
                     cx,
                 );
                 return;
@@ -363,12 +366,12 @@ impl RootView {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = cx.prompt_for_new_path(&directory, Some("circuit.svg"));
+        let selection = crate::export_dialog::prompt(window, cx, &directory, format.filename());
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
-                Ok(Ok(Some(path))) => executor.spawn(async move { crate::svg_export::save_svg(&path, &svg) })
-                    .await.err().map(|error| error.to_string()),
+                Ok(Ok(Some(path))) => executor.spawn(async move { save_figure(&path, &svg, format) })
+                    .await.err().map(|error| format!("{error:#}")),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(_) => Some("The save dialog closed unexpectedly.".into()),
@@ -379,7 +382,7 @@ impl RootView {
                 }
                 if let Some(error) = error {
                     window.push_notification(
-                        Notification::new().message(format!("Could not save SVG: {error}")),
+                        Notification::new().message(format!("Could not save {label}: {error}")),
                         cx,
                     );
                 }
@@ -405,11 +408,11 @@ impl RootView {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = cx.prompt_for_new_path(&directory, Some("circuit.tex"));
+        let selection = crate::export_dialog::prompt(window, cx, &directory, "circuit.tex");
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
-                Ok(Ok(Some(path))) => executor.spawn(async move { crate::svg_export::save_svg(&path, &source) })
+                Ok(Ok(Some(path))) => executor.spawn(async move { save_text(&path, &source) })
                     .await.err().map(|error| error.to_string()),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(error.to_string()),
@@ -503,7 +506,11 @@ impl RootView {
                                 EXPORT_FORMATS.iter().fold(menu, |menu, &(label, export)| {
                                     let root = root.clone();
                                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                        let _ = root.update(cx, |this, cx| export(this, window, cx));
+                                        // Let the popover dismiss and restore focus before opening the save sheet.
+                                        let root = root.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            let _ = root.update(cx, |this, cx| export(this, window, cx));
+                                        });
                                     }))
                                 })
                             })

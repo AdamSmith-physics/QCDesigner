@@ -1,6 +1,6 @@
 //! Serialize the editor's logical circuit geometry as a standalone SVG.
 
-use std::{collections::HashMap, fmt::Write as _, io::Write as _, path::Path, sync::Arc};
+use std::{collections::HashMap, fmt::Write as _, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
@@ -10,18 +10,6 @@ use crate::{
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
-
-/// Finish writing before replacing an existing figure.
-pub fn save_svg(path: &Path, svg: &str) -> Result<()> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(svg.as_bytes())?;
-    file.persist(path)?;
-    Ok(())
-}
 
 enum Label {
     Text {
@@ -189,7 +177,7 @@ pub fn circuit_svg(
     let line_height = crate::components::label_line_height(style, font_size, window);
     // Browsers expose the platform default under the CSS system-ui family.
     let family = if style.font_family == ".SystemUIFont" {
-        "system-ui".into()
+        "system-ui, sans-serif".into()
     } else {
         format!("'{}', sans-serif", style.font_family)
     };
@@ -633,6 +621,72 @@ mod tests {
             assert!(circuit.redo(cx));
             assert_eq!(circuit_svg(&circuit, &style, window, cx).unwrap(), enlarged);
         }).unwrap();
+    }
+
+    #[gpui::test]
+    fn raster_exports_preserve_svg_crop_and_label_ink(cx: &mut gpui::TestAppContext) {
+        use crate::figure_export::{FigureFormat, save_figure};
+        use image::{ImageFormat, ImageReader};
+
+        struct TestView;
+
+        impl gpui::Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let _guard = lock_ids();
+        let window = cx.add_window(|_, _| TestView);
+        let svg = cx.update_window(window.into(), |_, window, cx| {
+            let mut document = CircuitDocument::new(2, 5).unwrap();
+            document.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+            document.set_wire_label(0, crate::models::WireLabel {
+                text: "Input".into(), render_latex: false, classical: false,
+            });
+            document.set_wire_label(1, crate::models::WireLabel {
+                text: r"\frac{1}{2}".into(), render_latex: true, classical: false,
+            });
+            let mut circuit = Circuit::default();
+            circuit.replace_document(document, cx);
+            circuit_svg(&circuit, &TextStyle::default(), window, cx).unwrap()
+        }).unwrap();
+
+        let xml = Document::parse(&svg).unwrap();
+        let root = xml.root_element();
+        let dimension = |name| (root.attribute(name).unwrap().parse::<f32>().unwrap() * 2.0).ceil() as u32;
+        let (width, height) = (dimension("width"), dimension("height"));
+        let view_x = root.attribute("viewBox").unwrap().split_whitespace().next().unwrap().parse::<f32>().unwrap();
+        assert!(view_x > 0.0, "the figure should stay cropped around column 2");
+        let text = root.children().find(|node| node.text() == Some("Input")).unwrap();
+        assert_eq!(text.attribute("font-family"), Some("system-ui, sans-serif"));
+        let gutter_end = ((text.attribute("x").unwrap().parse::<f32>().unwrap() - view_x) * 2.0).ceil() as u32;
+
+        let directory = tempfile::tempdir().unwrap();
+        for (format, encoded_format, corner_alpha) in [
+            (FigureFormat::Png, ImageFormat::Png, 0),
+            (FigureFormat::Jpeg, ImageFormat::Jpeg, 255),
+        ] {
+            let path = directory.path().join(format.filename());
+            save_figure(&path, &svg, format).unwrap();
+            let reader = ImageReader::open(path).unwrap().with_guessed_format().unwrap();
+            assert_eq!(reader.format(), Some(encoded_format));
+            let pixels = reader.decode().unwrap().into_rgba8();
+            assert_eq!(pixels.dimensions(), (width, height));
+            let corner = pixels.get_pixel(0, 0);
+            assert_eq!(corner[3], corner_alpha);
+            if encoded_format == ImageFormat::Jpeg {
+                assert!(corner.0[..3].iter().all(|&channel| channel >= 250));
+            }
+            let label_has_ink = |rows: std::ops::Range<u32>| {
+                rows.flat_map(|y| (0..gutter_end).map(move |x| (x, y))).any(|(x, y)| {
+                    let pixel = pixels.get_pixel(x, y);
+                    pixel[3] >= 128 && pixel.0[..3].iter().all(|&channel| channel < 160)
+                })
+            };
+            assert!(label_has_ink(0..height / 2), "plain text missing from {encoded_format:?}");
+            assert!(label_has_ink(height / 2..height), "LaTeX missing from {encoded_format:?}");
+        }
     }
 
     #[test]

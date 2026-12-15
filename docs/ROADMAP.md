@@ -1,6 +1,8 @@
 # QCDesigner development roadmap
 
-**Current focus: figure settings and editor theming.** Quantikz export shipped in task 053. The next tasks are circuit gate label font size ([#26](https://github.com/AdamSmith-physics/QCDesigner/issues/26)) and editor dark mode ([#25](https://github.com/AdamSmith-physics/QCDesigner/issues/25)). Measurement feedback (row 14) follows these tasks.
+**Next milestone: measurement feedback.** Gate-label font size and editor dark mode shipped in [PR #56](https://github.com/AdamSmith-physics/QCDesigner/pull/56) and [PR #55](https://github.com/AdamSmith-physics/QCDesigner/pull/55). Routing a meter to an explicit classical result wire is groundwork for later conditional operations. [Issue #52](https://github.com/AdamSmith-physics/QCDesigner/issues/52)
+
+**Parallel export work.** PNG and JPEG use the existing SVG figure as their source. [Issue #57](https://github.com/AdamSmith-physics/QCDesigner/issues/57)
 
 Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
 
