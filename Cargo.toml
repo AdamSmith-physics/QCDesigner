@@ -27,7 +27,7 @@ futures-channel = "0.3.34"
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSSavePanel", "NSView", "NSWindow", "block2"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSProcessInfo", "NSString", "NSURL", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSURL", "std"] }
 raw-window-handle = "0.6.2"
 
 [dev-dependencies]

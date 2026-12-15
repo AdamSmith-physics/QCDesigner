@@ -19,11 +19,7 @@ pub(crate) fn prompt(window: &Window, cx: &App, directory: &Path, filename: &str
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::{
-        cell::Cell,
-        os::unix::ffi::OsStrExt as _,
-        path::{Path, PathBuf},
-    };
+    use std::{cell::Cell, path::Path};
 
     use anyhow::{Context as _, anyhow};
     use block2::RcBlock;
@@ -33,7 +29,7 @@ mod macos {
     use objc2_app_kit::{
         NSModalResponse, NSModalResponseCancel, NSModalResponseOK, NSSavePanel, NSView,
     };
-    use objc2_foundation::{NSProcessInfo, NSString, NSURL};
+    use objc2_foundation::{NSString, NSURL};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     use super::SaveSelection;
@@ -74,7 +70,6 @@ mod macos {
                         .URL()
                         .filter(|url| url.isFileURL())
                         .and_then(|url| url.to_file_path())
-                        .map(normalize_path)
                         .map(Some)
                         .context("The save sheet did not return a file path."),
                     response if response == NSModalResponseCancel => Ok(None),
@@ -85,24 +80,5 @@ mod macos {
         });
         panel.beginSheetModalForWindow_completionHandler(&owner, &completion);
         Some(receive)
-    }
-
-    // Match GPUI's workaround for macOS adding a partial duplicate extension.
-    fn normalize_path(mut path: PathBuf) -> PathBuf {
-        if NSProcessInfo::processInfo()
-            .operatingSystemVersion()
-            .majorVersion
-            >= 15
-            && let Some(filename) = path.file_name()
-            && let [_, extension, duplicate] = filename
-                .as_bytes()
-                .split(|byte| *byte == b'.')
-                .collect::<Vec<_>>()
-                .as_slice()
-            && extension.starts_with(duplicate)
-        {
-            path.set_extension("");
-        }
-        path
     }
 }
