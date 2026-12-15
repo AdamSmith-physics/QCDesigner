@@ -138,6 +138,17 @@ pub struct ResultConnector {
     pub y_end: f32,
     pub rail_offset: f32,
     pub rail_stroke: f32,
+    /// Radius of the join dot where the connector lands on the destination
+    /// wire: the CNOT control dot radius.
+    pub dot_radius: f32,
+}
+
+impl ResultConnector {
+    /// Centre of the join dot: the connector's x on the destination wire,
+    /// which is always `y_end` (never `y_start`).
+    pub fn dot_center(&self) -> Point {
+        Point { x: self.x, y: self.y_end }
+    }
 }
 
 /// Geometry for the wire that carries a measurement result to its destination.
@@ -163,6 +174,7 @@ pub fn result_connector(
         y_end: destination_wire_y,
         rail_offset,
         rail_stroke,
+        dot_radius: CNOT_CONTROL_RADIUS_FRAC * gate_size,
     }
 }
 
@@ -1111,6 +1123,7 @@ mod tests {
     fn routed_measurement_keeps_its_meter_on_the_measured_wire_and_reserves_the_span() {
         let mut doc = CircuitDocument::new(3, 2).unwrap();
         let id = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        doc.set_wire_classical(0, true);
         doc.set_result_wire(id, Some(0)).unwrap();
         let geometry = layout(&doc, &HashMap::new());
         let GateShape::Box(bounds) = geometry.gates[0].shape else { panic!("measurement box expected") };
@@ -1133,6 +1146,18 @@ mod tests {
         assert!(approx(c.y_end, 70.0));
         let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
         assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
+    }
+
+    #[test]
+    fn result_connector_join_dot_sits_on_the_destination_wire() {
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
+        let dot = c.dot_center();
+        assert!(approx(dot.x, 40.0));
+        assert!(approx(dot.y, 70.0));
+        assert!(approx(c.dot_radius, CNOT_CONTROL_RADIUS_FRAC * 40.0));
+        // Upward connector: the dot still lands on the destination (y_end), not the meter.
+        let up = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
+        assert!(approx(up.dot_center().y, 5.0));
     }
 
     #[test]

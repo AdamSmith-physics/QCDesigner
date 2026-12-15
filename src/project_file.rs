@@ -141,10 +141,6 @@ impl Project {
             );
         }
         document.render_settings = figure;
-        if self.version >= WIRE_LABEL_VERSION {
-            ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
-        }
-        if self.version < CLASSICAL_VERSION { for wire in 0..document.rows() { document.set_wire_classical(wire, false); } }
 
         let mut routed = Vec::new();
         for (index, gate) in self.gates.into_iter().enumerate() {
@@ -238,6 +234,12 @@ impl Project {
                 }
             }
         }
+        // Wire labels go in after the gates so that older files with gates on
+        // a classical wire still open; the classical-wire rule guards edits.
+        if self.version >= WIRE_LABEL_VERSION {
+            ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
+        }
+        if self.version < CLASSICAL_VERSION { for wire in 0..document.rows() { document.set_wire_classical(wire, false); } }
         // Route results only once every gate is placed, so the overlap check
         // sees the whole column whatever order the file lists gates in.
         for (index, id, wire) in routed {
@@ -597,9 +599,12 @@ mod tests {
         assert!(Project::read(&path).is_err());
     }
 
-    /// `rows` blank wire labels, as a stored project carries one per wire.
-    fn result_wire_labels(rows: usize) -> serde_json::Value {
-        serde_json::json!(vec![serde_json::json!({"text": "", "render_latex": false, "classical": false}); rows])
+    /// `rows` blank wire labels, as a stored project carries one per wire; `classical` lists the classical wires.
+    fn result_wire_labels(rows: usize, classical: &[usize]) -> serde_json::Value {
+        let labels: Vec<_> = (0..rows)
+            .map(|wire| serde_json::json!({"text": "", "render_latex": false, "classical": classical.contains(&wire)}))
+            .collect();
+        serde_json::json!(labels)
     }
 
     #[test]
@@ -611,6 +616,7 @@ mod tests {
         // A measurement on wire 0 routed to wire 2, and an ordinary gate in the
         // next column for contrast.
         let routed = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        assert!(document.set_wire_classical(2, true));
         document.set_result_wire(routed, Some(2)).unwrap();
         document.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
         let expected = Project::capture(&document);
@@ -655,7 +661,7 @@ mod tests {
             "rows": 2,
             "columns": 2,
             "figure": serde_json::to_value(RenderSettings::default()).unwrap(),
-            "wire_labels": result_wire_labels(2),
+            "wire_labels": result_wire_labels(2, &[]),
             "gates": [
                 {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true},
             ],
@@ -678,7 +684,7 @@ mod tests {
             "rows": 4,
             "columns": 2,
             "figure": serde_json::to_value(RenderSettings::default()).unwrap(),
-            "wire_labels": result_wire_labels(4),
+            "wire_labels": result_wire_labels(4, &[]),
             "gates": [
                 {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_wire": 2},
             ],
@@ -710,7 +716,7 @@ mod tests {
         let mut file = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         file["version"] = serde_json::json!(VERSION);
         file["rows"] = serde_json::json!(4);
-        file["wire_labels"] = result_wire_labels(4);
+        file["wire_labels"] = result_wire_labels(4, &[]);
         file["gates"] = serde_json::json!([
             {"operation": "measurement", "column": 0, "operands": [1], "label": "", "render_latex": false, "classical_output": true, "result_wire": 1},
         ]);
@@ -728,7 +734,7 @@ mod tests {
         let mut file = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         file["version"] = serde_json::json!(VERSION);
         file["rows"] = serde_json::json!(4);
-        file["wire_labels"] = result_wire_labels(4);
+        file["wire_labels"] = result_wire_labels(4, &[]);
         file["gates"] = serde_json::json!([
             {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_wire": 4},
         ]);
@@ -742,18 +748,63 @@ mod tests {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("overlap-result.qcd");
-        // Wire 0 measured, routed to wire 2; wire 2 in the same column is taken.
+        // Wire 0 measured, routed to classical wire 2; a quantum gate on wire 1,
+        // inside the span, is in the same column and blocks it.
         let mut file = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         file["version"] = serde_json::json!(VERSION);
         file["rows"] = serde_json::json!(4);
-        file["wire_labels"] = result_wire_labels(4);
+        file["wire_labels"] = result_wire_labels(4, &[2]);
         file["gates"] = serde_json::json!([
             {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_wire": 2},
-            {"operation": "single_qubit", "column": 0, "operands": [2], "label": "H", "render_latex": false},
+            {"operation": "single_qubit", "column": 0, "operands": [1], "label": "H", "render_latex": false},
         ]);
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
         let error = Project::read(&path).err().unwrap().to_string();
         assert!(error.contains("Invalid result wire for gate 1"), "{error}");
+        assert!(error.contains("Occupied"), "{error}");
+    }
+
+    #[test]
+    fn a_result_wire_must_be_a_classical_wire() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("quantum-result-wire.qcd");
+        // Version 9 routes to wire 2, but no wire is classical.
+        let mut file = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        file["version"] = serde_json::json!(VERSION);
+        file["rows"] = serde_json::json!(4);
+        file["wire_labels"] = result_wire_labels(4, &[]);
+        file["gates"] = serde_json::json!([
+            {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_wire": 2},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("Invalid result wire for gate 1"), "{error}");
+    }
+
+    #[test]
+    fn a_gate_on_a_classical_labelled_wire_in_an_older_file_still_loads() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("classical-gate-legacy.qcd");
+        // Version 8 predates result routing; its gate sits on wire 0, whose
+        // label is classical. The classical-wire rule guards edits, not loading.
+        let legacy = serde_json::json!({
+            "version": 8,
+            "rows": 2,
+            "columns": 2,
+            "figure": serde_json::to_value(RenderSettings::default()).unwrap(),
+            "wire_labels": result_wire_labels(2, &[0]),
+            "gates": [
+                {"operation": "single_qubit", "column": 0, "operands": [0], "label": "H", "render_latex": false},
+            ],
+        });
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let document = Project::read(&path).unwrap();
+        let gates: Vec<_> = document.gates().collect();
+        assert_eq!(gates.len(), 1);
+        assert_eq!(gates[0].operands(), [0]);
+        assert!(document.wire_label(0).is_some_and(|label| label.classical));
     }
 
     #[test]

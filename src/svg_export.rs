@@ -298,12 +298,6 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 classical_from[row] = Some(classical_from[row].map_or(start, |previous| previous.min(start)));
             }
         }
-        if *gate.operation() == GateType::Measurement {
-            if let (Some(dest), GateShape::Box(bounds)) = (gate.result_wire(), &placed.shape) {
-                let start = bounds.x + bounds.width / 2.0;
-                classical_from[dest] = Some(classical_from[dest].map_or(start, |previous| previous.min(start)));
-            }
-        }
     }
 
     let first = document.gates().map(|gate| gate.column()).min();
@@ -470,6 +464,9 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
             connector.rail_stroke
         )
         .unwrap();
+        // Drawn after the destination wire's rails so the dot covers the join.
+        let dot = connector.dot_center();
+        writeln!(svg, r#"<circle cx="{}" cy="{}" r="{}"/>"#, dot.x, dot.y, connector.dot_radius).unwrap();
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
         match gate.shape {
@@ -774,6 +771,7 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(3, 2).unwrap();
         let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        assert!(document.set_wire_classical(2, true));
         document.set_result_wire(id, Some(2)).unwrap();
         let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
 
@@ -789,6 +787,7 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(3, 2).unwrap();
         let id = document.place(GateType::Measurement, 0, vec![2], "M").unwrap();
+        assert!(document.set_wire_classical(0, true));
         document.set_result_wire(id, Some(0)).unwrap();
         let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
 
@@ -804,6 +803,7 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(3, 2).unwrap();
         let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        assert!(document.set_wire_classical(2, true));
         document.set_result_wire(id, Some(2)).unwrap();
         document.set_classical_output(id, false);
         let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
@@ -828,6 +828,7 @@ mod tests {
             .filter(|node| node.attribute("d").is_some_and(|d| d.contains('V')))
             .count();
         assert_eq!(vertical_commands, 0, "an unrouted measurement draws no vertical rails");
+        assert!(!svg.contains("<circle"), "an unrouted measurement draws no join dot");
     }
 
     #[test]
@@ -1353,6 +1354,7 @@ mod tests {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(3, 2).unwrap();
         let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        assert!(document.set_wire_classical(2, true));
         document.set_result_wire(id, Some(2)).unwrap();
         let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
 
@@ -1371,14 +1373,41 @@ mod tests {
             let path = format!(r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{}"/>"#, connector.y_start, connector.y_end, connector.rail_stroke);
             assert!(svg.contains(&path), "missing connector rail {path} in {svg}");
         }
-        // The destination wire turns into a double rail at the meter's centre and is single before it.
+        // The destination is classical from the start, so its double rails run from the wire's left end.
         let (offset, _) = crate::layout::classical_rail_geometry(&geometry.render_settings);
         let destination = geometry.wire_ys[2];
-        assert!(svg.contains(&format!(r#"<path d="M{centre} {}H"#, destination - offset)));
-        assert!(svg.contains(&format!(r#"<path d="M{centre} {}H"#, destination + offset)));
-        assert!(svg.contains(&format!(r#"<path d="M0 {destination}H{centre}""#)));
+        let start = geometry.wire_x.0;
+        assert!(svg.contains(&format!(r#"<path d="M{start} {}H"#, destination - offset)));
+        assert!(svg.contains(&format!(r#"<path d="M{start} {}H"#, destination + offset)));
+        assert!(!svg.contains(&format!(r#"<path d="M{start} {destination}H"#)), "no single-rail stretch on a classical destination");
         // The unrouted middle wire is untouched, and the measured wire is double only after the meter.
         assert!(svg.contains(&format!(r#"<path d="M0 {}H"#, geometry.wire_ys[1])));
         assert!(svg.contains(&format!(r#"<path d="M{} {}H"#, meter.x + meter.width, geometry.wire_ys[0] - offset)));
+    }
+
+    #[test]
+    fn routed_measurement_exports_one_join_dot_on_the_destination_wire() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        assert!(document.set_wire_classical(2, true));
+        document.set_result_wire(id, Some(2)).unwrap();
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let geometry = crate::layout::layout(&document, &HashMap::new());
+        let GateShape::Box(meter) = geometry.gates[0].shape else { panic!("measurement box expected") };
+        let connector = crate::layout::result_connector(
+            meter.x + meter.width / 2.0, meter.y, meter.y + meter.height, geometry.wire_ys[0], geometry.wire_ys[2],
+            geometry.render_settings.gate_size, geometry.render_settings.line_thickness,
+        );
+        let dot = connector.dot_center();
+        assert_eq!(dot.y, geometry.wire_ys[2], "the join dot sits on the destination wire");
+        let circle = format!(r#"<circle cx="{}" cy="{}" r="{}"/>"#, dot.x, dot.y, connector.dot_radius);
+        assert_eq!(svg.matches("<circle").count(), 1, "exactly one extra circle: {svg}");
+        assert!(svg.contains(&circle), "missing join dot {circle} in {svg}");
+        // The dot is drawn after the destination wire's lower rail, so it covers the join.
+        let (offset, _) = crate::layout::classical_rail_geometry(&geometry.render_settings);
+        let rail = format!(r#"<path d="M{} {}H"#, geometry.wire_x.0, geometry.wire_ys[2] + offset);
+        assert!(svg.find(&rail).unwrap() < svg.find(&circle).unwrap());
     }
 }
