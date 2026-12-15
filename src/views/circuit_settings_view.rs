@@ -357,7 +357,7 @@ impl Render for CircuitSettingsView {
                     .child(NumberInput::new(&self.num_qubits_input).small())
             )
             .children(notice.map(|text| {
-                div().w_full().text_sm().text_color(cx.theme().danger).child(text)
+                div().w_full().text_sm().text_color(cx.theme().red).child(text)
             }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().child("Wire labels"))
