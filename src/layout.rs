@@ -131,7 +131,6 @@ pub fn classical_rail_geometry_for(gate_size: f32, line_thickness: f32) -> (f32,
 
 /// A measurement result connector: a vertical run joining the meter to the
 /// destination wire, plus the double-rail geometry that renders it.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResultConnector {
     pub x: f32,
@@ -147,7 +146,6 @@ pub struct ResultConnector {
 /// destination wire sits below the measured wire, the run starts at the bottom
 /// of the meter; otherwise it starts at the top, so `y_start` is always on the
 /// meter side and `y_end` lands on the destination.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn result_connector(
     meter_center_x: f32,
     meter_top: f32,

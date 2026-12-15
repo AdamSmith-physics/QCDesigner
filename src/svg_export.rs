@@ -298,6 +298,12 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 classical_from[row] = Some(classical_from[row].map_or(start, |previous| previous.min(start)));
             }
         }
+        if *gate.operation() == GateType::Measurement {
+            if let (Some(dest), GateShape::Box(bounds)) = (gate.result_wire(), &placed.shape) {
+                let start = bounds.x + bounds.width / 2.0;
+                classical_from[dest] = Some(classical_from[dest].map_or(start, |previous| previous.min(start)));
+            }
+        }
     }
 
     let first = document.gates().map(|gate| gate.column()).min();
@@ -433,6 +439,37 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
             }
         }
+    }
+    for placed in &layout.gates {
+        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
+        if *gate.operation() != GateType::Measurement {
+            continue;
+        }
+        let Some(dest) = gate.result_wire() else { continue };
+        let Some(&measured) = gate.operands().first() else { continue };
+        let GateShape::Box(bounds) = &placed.shape else { continue };
+        let connector = crate::layout::result_connector(
+            bounds.x + bounds.width / 2.0,
+            bounds.y,
+            bounds.y + bounds.height,
+            layout.wire_ys[measured],
+            layout.wire_ys[dest],
+            settings.gate_size,
+            settings.line_thickness,
+        );
+        writeln!(
+            svg,
+            r#"<path d="M{} {}V{}" stroke="black" stroke-width="{}"/><path d="M{} {}V{}" stroke="black" stroke-width="{}"/>"#,
+            connector.x - connector.rail_offset,
+            connector.y_start,
+            connector.y_end,
+            connector.rail_stroke,
+            connector.x + connector.rail_offset,
+            connector.y_start,
+            connector.y_end,
+            connector.rail_stroke
+        )
+        .unwrap();
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
         match gate.shape {
@@ -730,6 +767,67 @@ mod tests {
         assert!(svg.contains(&format!("M{transition}")), "double rail should start at the first enabled meter's right edge");
         assert!(svg.contains("stroke-width=\"0.5\""), "thin classical rails use visible half-weight strokes");
         assert!(svg.contains("<path d=\"M"), "wires should remain present around gates");
+    }
+
+    #[test]
+    fn routed_measurement_draws_a_double_rail_connector_down() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        document.set_result_wire(id, Some(2)).unwrap();
+        let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let mut plain = CircuitDocument::new(3, 2).unwrap();
+        plain.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        let plain = write_svg_labeled(&plain, &HashMap::new(), &HashMap::new()).unwrap();
+
+        assert_eq!(routed.matches("V").count(), plain.matches("V").count() + 2, "a routed measurement adds two vertical rails");
+    }
+
+    #[test]
+    fn routed_measurement_draws_upward() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![2], "M").unwrap();
+        document.set_result_wire(id, Some(0)).unwrap();
+        let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let mut plain = CircuitDocument::new(3, 2).unwrap();
+        plain.place(GateType::Measurement, 0, vec![2], "M").unwrap();
+        let plain = write_svg_labeled(&plain, &HashMap::new(), &HashMap::new()).unwrap();
+
+        assert_eq!(routed.matches("V").count(), plain.matches("V").count() + 2, "an upward routed measurement adds two vertical rails");
+    }
+
+    #[test]
+    fn routing_does_not_depend_on_the_classical_output_flag() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        document.set_result_wire(id, Some(2)).unwrap();
+        document.set_classical_output(id, false);
+        let routed = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let mut plain = CircuitDocument::new(3, 2).unwrap();
+        plain.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        let plain = write_svg_labeled(&plain, &HashMap::new(), &HashMap::new()).unwrap();
+
+        assert_eq!(routed.matches("V").count(), plain.matches("V").count() + 2, "the connector is drawn even when the classical output flag is off");
+    }
+
+    #[test]
+    fn unrouted_measurement_svg_is_unchanged_by_the_feature() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let parsed = Document::parse(&svg).unwrap();
+        assert_eq!(parsed.root_element().tag_name().name(), "svg");
+        let vertical_commands = parsed.descendants().filter(|node| node.has_tag_name("path"))
+            .filter(|node| node.attribute("d").is_some_and(|d| d.contains('V')))
+            .count();
+        assert_eq!(vertical_commands, 0, "an unrouted measurement draws no vertical rails");
     }
 
     #[test]
