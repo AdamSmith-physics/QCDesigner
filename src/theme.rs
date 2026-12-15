@@ -37,7 +37,8 @@ pub fn install(cx: &mut App) {
         colors.primary_active = Some("#5198cc".into());
         colors.ring = colors.primary.clone();
         colors.caret = colors.ring.clone();
-        colors.selection = colors.primary.clone();
+        // GPUI keeps the existing text colour over the translucent selection.
+        colors.selection = Some("#132f64".into());
         colors.input = Some("#6a778b".into());
     });
 }
