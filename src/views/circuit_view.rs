@@ -212,12 +212,6 @@ impl Render for CircuitView {
                                 let mut starts = measurement_starts.borrow_mut();
                                 starts[measurement_row] = Some(starts[measurement_row].map_or(right, |previous| previous.min(right)));
                             }
-                            if let Some(dest) = result_wire {
-                                // The destination wire turns classical at the meter's centre.
-                                let centre = (x + right) / 2.0;
-                                let mut starts = measurement_starts.borrow_mut();
-                                starts[dest] = Some(starts[dest].map_or(centre, |previous| previous.min(centre)));
-                            }
                             for row in span.clone() {
                                 if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
                             }
@@ -410,6 +404,7 @@ fn result_connector_element(
         (destination_y, meter_top)
     };
     let (rail_offset, rail_stroke) = layout::classical_rail_geometry_for(gate_size, settings.line_thickness);
+    let dot_radius = layout::CNOT_CONTROL_RADIUS_FRAC * gate_size;
     let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0);
     let rail = |x: f32| div().absolute().left(px(x)).top(px(y_start)).w(px(rail_stroke)).h(px(y_end - y_start)).bg(black());
     div()
@@ -420,6 +415,16 @@ fn result_connector_element(
         .child(div().absolute().left(px(0.0)).top(px(meter_top)).child(meter))
         .child(rail(width / 2.0 - rail_offset - rail_stroke / 2.0))
         .child(rail(width / 2.0 + rail_offset - rail_stroke / 2.0))
+        .child(
+            // Join dot where the result lands on the destination wire.
+            div()
+                .absolute()
+                .left(px(width / 2.0 - dot_radius))
+                .top(px(destination_y - dot_radius))
+                .size(px(2.0 * dot_radius))
+                .rounded_full()
+                .bg(black()),
+        )
         .child(
             div()
                 .absolute()
