@@ -294,7 +294,20 @@ impl CircuitDocument {
         control_count: usize,
     ) -> Result<(), PlacementError> {
         let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
-        self.validate(gate.operation(), gate.column, operands, control_count, Some(id))
+        self.validate(gate.operation(), gate.column, operands, control_count, Some(id))?;
+        // A routed measurement's span also covers its result wire.
+        if let Some(result) = gate.result_wire() {
+            let top = operands.iter().copied().min().unwrap_or(result).min(result);
+            let bottom = operands.iter().copied().max().unwrap_or(result).max(result);
+            let overlaps = self.gates.iter().filter(|other| other.column == gate.column && other.id() != id).any(|other| {
+                let occupied = other.span();
+                occupied.start() <= &bottom && &top <= occupied.end()
+            });
+            if overlaps || operands.contains(&result) {
+                return Err(PlacementError::Occupied);
+            }
+        }
+        Ok(())
     }
 
     /// Target wire for a CNOT whose control is `cell`: the wire directly below
@@ -768,6 +781,19 @@ mod tests {
         assert!(doc.set_result_wire(id, Some(1)).is_ok());
         // Clearing the routing needs no classical destination.
         assert!(doc.set_result_wire(id, None).is_ok());
+    }
+
+    #[test]
+    fn set_operands_on_a_routed_measurement_respects_its_result_wire() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(4, 2).unwrap();
+        assert!(doc.set_wire_classical(1, true));
+        let id = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_result_wire(id, Some(1)).unwrap();
+        doc.place(GateType::SingleQubit, 0, vec![2], "U").unwrap();
+        // Moving the measured wire to 3 would span 1..=3 across the gate on wire 2.
+        assert_eq!(doc.check_operands(id, &[3], 0), Err(PlacementError::Occupied));
+        assert_eq!(doc.gate(id).unwrap().operands(), [0]);
     }
 
     #[test]

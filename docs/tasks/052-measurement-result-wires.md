@@ -10,7 +10,7 @@ Model (`src/models/gate.rs`, `circuit_document.rs`, `circuit.rs`):
 - Add `result_wire: Option<usize>` to `Gate`, meaningful only for `GateType::Measurement` (default `None`). It must differ from the measured wire and lie inside the grid.
 - A measurement with a result wire occupies every cell in its column from the measured wire to the result wire, inclusive. Extend `Gate::span()` to include it so placement, `gate_at`, `set_rows` and occupancy checks follow the existing span rules. Setting a result wire that would overlap another gate in that column is rejected and leaves the gate unchanged. Deleting the measurement clears the routing. A resize may not hide a result wire.
 - Add `CircuitDocument::set_result_wire(id, Option<usize>) -> Result<(), PlacementError>` plus a `CircuitModel`/editor method for the selected gate that records one undo step.
-- The destination wire is classical from that column rightwards, combined with its own whole-wire setting like the existing first-enabled-meter rule. The measured wire's own continuation is unchanged and still governed by `classical_output`.
+- The destination must already be a classical wire (its wire label's `classical` switch is on); results can only be sent to classical wires, so the destination needs no transition. No gate may have a classical wire as an operand (a control line passing over one is fine), and the "Classical wire" switch is refused while gates use the wire or a measurement routes to it. Meters with `classical_output` still make their own wire classical afterwards, and gates after them are not blocked, so a qubit can be reused. Project loading reads wire labels after the gates, so older files with gates on a classical wire still open. The measured wire's own continuation is unchanged and still governed by `classical_output`.
 
 Inspector (`src/views/gate_settings_view.rs`): for a selected Measurement, show a "Result wire" choice (None or any other wire) that disables or reports an illegal destination.
 
@@ -22,7 +22,7 @@ Leave for later tasks: conditional operations, multiple destinations per measure
 
 ## Acceptance criteria
 
-- [ ] A measurement's result can be sent to another wire above or below, shown as a double-line connector ending on the destination wire, which is classical from that column on.
+- [ ] A measurement's result can be sent to another wire above or below, shown as a double-line connector ending on the destination wire with a join dot. The destination must be a classical wire.
 - [ ] Choosing an occupied or out-of-range destination is rejected with no change. Selecting the connector selects the measurement.
 - [ ] Deleting the measurement, undo and redo, and save then reopen all preserve or restore the routing correctly. A resize that would hide a result wire is refused.
 - [ ] SVG and Quantikz output include the connector. Existing circuits and version 1–8 projects render and export unchanged.

@@ -301,6 +301,11 @@ impl Circuit {
         }
     }
 
+    /// Whether the pending cell lies on a classical wire, where gates can't go.
+    pub fn pending_on_classical_wire(&self) -> bool {
+        self.editor.pending().is_some_and(|cell| self.document.is_classical_wire(cell.row))
+    }
+
     pub fn pending_cell(&self) -> Option<Coordinate> {
         self.editor.pending()
     }
@@ -1271,6 +1276,18 @@ mod tests {
             labels,
             ["I", "X", "Y", "Z", "H", "S", "S†", "T", "T†", "U", r"R_x(\theta)", r"R_y(\theta)", r"R_z(\theta)"]
         );
+    }
+
+    #[test]
+    fn pending_cell_on_a_classical_wire_is_reported() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        assert!(circuit.document.set_wire_classical(1, true));
+        circuit.click_empty_cell(Coordinate { row: 1, column: 0 });
+        assert!(circuit.pending_on_classical_wire());
+        circuit.click_empty_cell(Coordinate { row: 0, column: 0 });
+        assert!(!circuit.pending_on_classical_wire());
     }
 
     #[test]

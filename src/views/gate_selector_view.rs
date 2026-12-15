@@ -299,14 +299,17 @@ impl GateSelectorView {
 impl Render for GateSelectorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
-        let has_pending = circuit.pending_cell().is_some();
+        let on_classical = circuit.pending_on_classical_wire();
+        let has_pending = circuit.pending_cell().is_some() && !on_classical;
         let cnot_reason = circuit.cnot_unavailable_reason();
         let swap_reason = circuit.swap_unavailable_reason();
         let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
         let block_reason = circuit.block_unavailable_reason();
-        let hint = if has_pending {
+        let hint = if on_classical {
+            constants::gate_selector::CLASSICAL_WIRE_HINT
+        } else if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
             constants::gate_selector::NO_PENDING_HINT
