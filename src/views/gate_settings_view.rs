@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
-    Sizable,
+    ActiveTheme, Sizable,
     input::{InputState, InputEvent, Input},
     Disableable, Selectable,
     separator::Separator,
@@ -211,7 +211,7 @@ impl GateSettingsView {
              .gap_2()
              .children(groups)
              .children(notice.map(|text| {
-                 div().w_full().text_sm().text_color(red()).child(text)
+                 div().w_full().text_sm().text_color(cx.theme().danger).child(text)
              }))
              .when(show_swap, |picker| picker.child(
                  Button::new("swap-operands")
@@ -338,7 +338,7 @@ impl GateSettingsView {
              .children(connection_style_picker)
              .children(groups)
              .children(notice.map(|text| {
-                 div().w_full().text_sm().text_color(red()).child(text)
+                 div().w_full().text_sm().text_color(cx.theme().danger).child(text)
              }))
      }
 
@@ -372,7 +372,7 @@ impl GateSettingsView {
                  this.circuit.update(cx, |circuit, cx| { if circuit.is_selected(gate_id) { circuit.set_selected_connection_style(option); cx.notify(); } }); cx.stop_propagation();
              })))))
              .child(self.render_label_controls(gate.render_latex, cx))
-             .children(notice.map(|text| div().w_full().text_sm().text_color(red()).child(text)))
+             .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().danger).child(text)))
      }
 
      /// Label text field and LaTeX switch for gates drawn as labelled boxes.

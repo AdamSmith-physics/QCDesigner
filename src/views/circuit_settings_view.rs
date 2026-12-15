@@ -1,6 +1,6 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
+    ActiveTheme, Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
 use gpui_kit::component::Selectable;
 use crate::{models::Circuit};
@@ -357,7 +357,7 @@ impl Render for CircuitSettingsView {
                     .child(NumberInput::new(&self.num_qubits_input).small())
             )
             .children(notice.map(|text| {
-                div().w_full().text_sm().text_color(red()).child(text)
+                div().w_full().text_sm().text_color(cx.theme().danger).child(text)
             }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().child("Wire labels"))
