@@ -10,6 +10,7 @@ mod components;
 mod layout;
 mod svg_export;
 mod figure_export;
+mod export_dialog;
 mod quantikz_export;
 mod project_file;
 mod theme;

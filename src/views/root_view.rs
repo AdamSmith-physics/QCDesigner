@@ -366,7 +366,7 @@ impl RootView {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = cx.prompt_for_new_path(&directory, Some(format.filename()));
+        let selection = crate::export_dialog::prompt(window, cx, &directory, format.filename());
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
@@ -408,7 +408,7 @@ impl RootView {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = cx.prompt_for_new_path(&directory, Some("circuit.tex"));
+        let selection = crate::export_dialog::prompt(window, cx, &directory, "circuit.tex");
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
@@ -506,7 +506,11 @@ impl RootView {
                                 EXPORT_FORMATS.iter().fold(menu, |menu, &(label, export)| {
                                     let root = root.clone();
                                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                        let _ = root.update(cx, |this, cx| export(this, window, cx));
+                                        // Let the popover dismiss and restore focus before opening the save sheet.
+                                        let root = root.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            let _ = root.update(cx, |this, cx| export(this, window, cx));
+                                        });
                                     }))
                                 })
                             })
