@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::Write as _,
+    io::{BufWriter, Write as _},
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -89,13 +89,20 @@ pub fn save_text(path: &Path, source: &str) -> Result<()> {
 }
 
 /// Finish writing before replacing an existing export.
-fn save_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+fn save_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<()>,
+) -> Result<()> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    write(file.as_file_mut())?;
+    {
+        let mut writer = BufWriter::new(file.as_file_mut());
+        write(&mut writer)?;
+        writer.flush()?;
+    }
     file.persist(path)?;
     Ok(())
 }

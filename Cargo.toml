@@ -20,6 +20,6 @@ comemo = "0.5.1"
 time = "0.3.55"
 tex2typst-rs = "0.4.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-resvg = { version = "0.47.0", default-features = false, features = ["system-fonts", "text"] }
+resvg = { version = "0.47.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.9", features = ["test-support"] }
