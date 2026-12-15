@@ -528,12 +528,19 @@ impl Circuit {
         if self.document != before { self.record(before); }
     }
 
+    /// Why the selected measurement cannot send its result to `wire`, if it cannot.
+    pub fn result_wire_disabled_reason(&self, wire: usize) -> Option<SharedString> {
+        let gate = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement)?;
+        self.document.check_result_wire(gate.id(), Some(wire)).err().map(|error| match error {
+            PlacementError::Occupied => "Another gate is in the way in this column.".into(),
+            _ => Self::operand_error_text(error),
+        })
+    }
+
     /// Route the selected measurement's result to `wire`, or clear the routing
     /// with `None`. One successful edit is one undo step; a rejected change
     /// leaves the gate unchanged, records no history and records an
     /// explanation in `operand_notice`.
-    // Only tests exercise this until the inspector routes results.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_selected_result_wire(&mut self, wire: Option<usize>) {
         let Some(gate) = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement) else { return };
         let before = self.document.clone();

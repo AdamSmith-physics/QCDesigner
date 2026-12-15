@@ -207,45 +207,41 @@ impl CircuitDocument {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) { gate.classical_output = enabled; }
     }
 
-    /// Route a measurement's result to `wire`, or back to its own wire when
-    /// `None`. The destination must be inside the grid, differ from the
-    /// measured wire, and leave room for the new span. A rejected change
-    /// leaves the gate unchanged.
-    // Only tests exercise this until the inspector routes results.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
+    pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
+        let Some(label) = self.wire_labels.get_mut(wire) else { return false };
+        label.classical = classical; true
+    }
+
+    /// Validate routing a measurement's result to `wire` without changing it.
+    pub(crate) fn check_result_wire(&self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
         let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
         if *gate.operation() != GateType::Measurement {
             return Err(PlacementError::WrongOperandCount);
         }
-        if let Some(wire) = wire {
-            if wire >= self.rows {
-                return Err(PlacementError::OutsideGrid);
-            }
-            if gate.operands.contains(&wire) {
-                return Err(PlacementError::RepeatedOperand);
-            }
-            let top = (*gate.operands.iter().min().unwrap()).min(wire);
-            let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
-            if self
-                .gates
-                .iter()
-                .filter(|other| other.column == gate.column() && other.id() != id)
-                .any(|other| {
-                    let occupied = other.span();
-                    occupied.start() <= &bottom && &top <= occupied.end()
-                })
-            {
-                return Err(PlacementError::Occupied);
-            }
+        let Some(wire) = wire else { return Ok(()) };
+        if wire >= self.rows {
+            return Err(PlacementError::OutsideGrid);
         }
-        self.gate_mut(id).unwrap().result_wire = wire;
-        Ok(())
+        if gate.operands.contains(&wire) {
+            return Err(PlacementError::RepeatedOperand);
+        }
+        let top = (*gate.operands.iter().min().unwrap()).min(wire);
+        let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
+        let overlaps = self.gates.iter().filter(|other| other.column == gate.column() && other.id() != id).any(|other| {
+            let occupied = other.span();
+            occupied.start() <= &bottom && &top <= occupied.end()
+        });
+        if overlaps { Err(PlacementError::Occupied) } else { Ok(()) }
     }
 
-    pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
-        let Some(label) = self.wire_labels.get_mut(wire) else { return false };
-        label.classical = classical; true
+    /// Route a measurement's result to `wire`, or back to its own wire when
+    /// `None`. The destination must be inside the grid, differ from the
+    /// measured wire, and leave room for the new span. A rejected change
+    /// leaves the gate unchanged.
+    pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
+        self.check_result_wire(id, wire)?;
+        self.gate_mut(id).unwrap().result_wire = wire;
+        Ok(())
     }
 
     /// Replace a gate's ordered operands in place, keeping its ID, column and
