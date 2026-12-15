@@ -129,6 +129,45 @@ pub fn classical_rail_geometry_for(gate_size: f32, line_thickness: f32) -> (f32,
     (offset, stroke)
 }
 
+/// A measurement result connector: a vertical run joining the meter to the
+/// destination wire, plus the double-rail geometry that renders it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResultConnector {
+    pub x: f32,
+    pub y_start: f32,
+    pub y_end: f32,
+    pub rail_offset: f32,
+    pub rail_stroke: f32,
+}
+
+/// Geometry for the wire that carries a measurement result to its destination.
+///
+/// The connector runs at the horizontal centre of the meter. When the
+/// destination wire sits below the measured wire, the run starts at the bottom
+/// of the meter; otherwise it starts at the top, so `y_start` is always on the
+/// meter side and `y_end` lands on the destination.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn result_connector(
+    meter_center_x: f32,
+    meter_top: f32,
+    meter_bottom: f32,
+    measured_wire_y: f32,
+    destination_wire_y: f32,
+    gate_size: f32,
+    line_thickness: f32,
+) -> ResultConnector {
+    let y_start = if destination_wire_y > measured_wire_y { meter_bottom } else { meter_top };
+    let (rail_offset, rail_stroke) = classical_rail_geometry_for(gate_size, line_thickness);
+    ResultConnector {
+        x: meter_center_x,
+        y_start,
+        y_end: destination_wire_y,
+        rail_offset,
+        rail_stroke,
+    }
+}
+
 /// Height of an element spanning `rows` adjacent rows.
 pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
     rows as f32 * settings.gate_size + rows.saturating_sub(1) as f32 * settings.row_gap
@@ -1059,5 +1098,25 @@ mod tests {
         assert_eq!(geometry.connector.y_end, layout.wire_ys[5]);
         assert_eq!(layout.gate_at_point(Point { x: geometry.connector.x, y: layout.wire_ys[2] }), Some(id));
         assert_eq!(layout.hit_regions.len(), 1);
+    }
+
+    #[test]
+    fn result_connector_runs_below_the_meter_when_destination_is_below() {
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
+        assert!(approx(c.x, 40.0));
+        assert!(approx(c.y_start, 50.0));
+        assert!(approx(c.y_end, 70.0));
+        let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
+        assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
+    }
+
+    #[test]
+    fn result_connector_runs_above_the_meter_when_destination_is_above() {
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
+        assert!(approx(c.x, 40.0));
+        assert!(approx(c.y_start, 10.0));
+        assert!(approx(c.y_end, 5.0));
+        let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
+        assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
     }
 }
