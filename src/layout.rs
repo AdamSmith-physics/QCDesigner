@@ -631,13 +631,22 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             } else {
                 box_width(settings, label_of(gate.id()))
             };
+            // A routed measurement reserves its whole span, but the meter
+            // itself stays on the measured wire.
+            let measurement = *gate.operation() == GateType::Measurement;
             let rect = Rect {
                 x: column.x + (column.width - w) / 2.0,
-                y: top,
+                y: if measurement { gate.operands()[0] as f32 * pitch } else { top },
                 width: w,
-                height: span_height(settings, gate.span().count()),
+                height: if measurement { gs } else { span_height(settings, gate.span().count()) },
             };
             hit_regions.push((rect, gate.id()));
+            if measurement && gate.result_wire().is_some() {
+                // The connector selects the measurement too.
+                let (offset, stroke) = classical_rail_geometry_for(gs, settings.line_thickness);
+                let width = (2.0 * offset + stroke).max(6.0);
+                hit_regions.push((Rect { x: rect.x + (w - width) / 2.0, y: top, width, height: span_height(settings, gate.span().count()) }, gate.id()));
+            }
             GateShape::Box(rect)
         } else if is_controlled_phase(gate) {
             let geometry = controlled_phase_symbol(settings, gate.pair_wires(), label_of(gate.id()));
@@ -1096,6 +1105,24 @@ mod tests {
         assert_eq!(geometry.connector.y_end, layout.wire_ys[5]);
         assert_eq!(layout.gate_at_point(Point { x: geometry.connector.x, y: layout.wire_ys[2] }), Some(id));
         assert_eq!(layout.hit_regions.len(), 1);
+    }
+
+    #[test]
+    fn routed_measurement_keeps_its_meter_on_the_measured_wire_and_reserves_the_span() {
+        let mut doc = CircuitDocument::new(3, 2).unwrap();
+        let id = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        doc.set_result_wire(id, Some(0)).unwrap();
+        let geometry = layout(&doc, &HashMap::new());
+        let GateShape::Box(bounds) = geometry.gates[0].shape else { panic!("measurement box expected") };
+        let pitch = row_pitch(&geometry.render_settings);
+        assert_eq!(bounds.y, 2.0 * pitch);
+        assert_eq!(bounds.height, geometry.render_settings.gate_size);
+        // The meter and the connector both select the measurement.
+        let regions: Vec<_> = geometry.hit_regions.iter().filter(|(_, hit)| *hit == id).collect();
+        assert_eq!(regions.len(), 2);
+        assert!(regions.iter().any(|(rect, _)| rect.y == 0.0 && rect.height > bounds.height));
+        // Cells under the connector are not empty.
+        assert!(geometry.empty_cells.iter().all(|(cell, _)| cell.column != 0));
     }
 
     #[test]
