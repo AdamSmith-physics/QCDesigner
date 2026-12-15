@@ -140,6 +140,21 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
 
         let mut fonts = Database::new();
         fonts.load_system_fonts();
+
+        // macOS LastResort supplies placeholders for whole scripts. Let real
+        // fallback faces such as Apple Color Emoji take precedence over it.
+        let placeholder_faces: Vec<_> = fonts
+            .faces()
+            .filter(|face| {
+                face.families.iter().any(|(name, _)| {
+                    matches!(name.as_str(), ".LastResort" | "LastResort" | "Last Resort")
+                })
+            })
+            .map(|face| face.id)
+            .collect();
+        for id in placeholder_faces {
+            fonts.remove_face(id);
+        }
         if fonts.faces().next().is_none() {
             fonts.load_font_data(include_bytes!("assets/fonts/NewCMMath-Regular.otf").to_vec());
         }
@@ -191,6 +206,29 @@ mod tests {
         assert_eq!(pixels.pixel(4, 6).unwrap().alpha(), 255);
         assert_eq!(pixels.pixel(3, 6).unwrap().alpha(), 0);
         assert_eq!(pixels.pixel(4, 5).unwrap().alpha(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rasterize_uses_apple_color_emoji_for_missing_system_ui_glyph() {
+        if !system_fonts().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name == "Apple Color Emoji")
+        }) {
+            return;
+        }
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="50">
+          <text x="10" y="25" font-family="system-ui, sans-serif" font-size="16">😁</text>
+        </svg>"#;
+        let pixels = rasterize(svg, None).unwrap();
+        assert!(
+            pixels
+                .data()
+                .chunks_exact(4)
+                .any(|pixel| { pixel[3] > 0 && (pixel[0] != pixel[1] || pixel[1] != pixel[2]) })
+        );
     }
 
     #[test]
