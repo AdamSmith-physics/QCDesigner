@@ -1,10 +1,10 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    ActiveTheme, Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
+    ActiveTheme, Icon, IconName, IndexPath, Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListItem, SearchableVec};
+use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListDelegate, SearchableListItem, SearchableVec};
 use gpui_kit::prelude::FluentBuilder;
 use crate::{fonts, models::Circuit};
 use crate::utils::dimensions;
@@ -28,6 +28,81 @@ impl SearchableListItem for FontChoice {
 
     fn value(&self) -> &String {
         &self.family
+    }
+}
+
+/// The text font chooser's list. Search, selection and group-aware indexing are
+/// those of the inner `SearchableVec`; this wrapper only changes how the list is
+/// drawn: section headings get a rule and muted small semibold type, and rows are
+/// indented under their heading with their own check mark.
+struct FontSections(SearchableVec<SearchableGroup<FontChoice>>);
+
+impl FontSections {
+    fn new(groups: Vec<SearchableGroup<FontChoice>>) -> Self {
+        Self(SearchableVec::new(groups))
+    }
+}
+
+impl SearchableListDelegate for FontSections {
+    type Item = FontChoice;
+
+    fn sections_count(&self, cx: &App) -> usize {
+        self.0.sections_count(cx)
+    }
+
+    fn items_count(&self, section: usize) -> usize {
+        self.0.items_count(section)
+    }
+
+    fn item(&self, ix: IndexPath) -> Option<&FontChoice> {
+        self.0.item(ix)
+    }
+
+    fn position<V>(&self, value: &V) -> Option<IndexPath>
+    where
+        Self::Item: SearchableListItem<Value = V>,
+        V: PartialEq,
+    {
+        self.0.position(value)
+    }
+
+    fn perform_search(&mut self, query: &str, window: &mut Window, cx: &mut App) -> Task<()> {
+        self.0.perform_search(query, window, cx)
+    }
+
+    fn render_section_header(&self, section: usize, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        // The inner delegate supplies the title element; it is the only heading source.
+        #[allow(deprecated)]
+        let title = self.0.section(section)?;
+        Some(
+            div()
+                .w_full()
+                .when(section > 0, |heading| heading.mt_2().border_t_1().border_color(cx.theme().border))
+                .px_2()
+                .pt_1()
+                .pb_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(title)
+                .into_any_element(),
+        )
+    }
+
+    fn render_item(&self, _ix: IndexPath, item: &FontChoice, checked: bool, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .justify_between()
+                .gap_x_1()
+                .pl_4()
+                .child(div().min_w_0().truncate().child(item.title()))
+                .when(checked, |row| row.child(Icon::new(IconName::Check).small()))
+                .into_any_element(),
+        )
     }
 }
 
@@ -70,7 +145,7 @@ pub struct CircuitSettingsView {
     row_gap_input: Entity<InputState>,
     column_gap_input: Entity<InputState>,
     wire_label_input: Entity<InputState>,
-    text_font_select: Entity<SelectState<SearchableVec<SearchableGroup<FontChoice>>>>,
+    text_font_select: Entity<SelectState<FontSections>>,
     math_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
     /// Families for the text font chooser, read once when the view is built.
     font_families: fonts::ChooserFamilies,
@@ -157,7 +232,7 @@ impl CircuitSettingsView {
         let saved_font = render_settings_font(circuit.read(cx));
         let text_font_select = cx.new(|cx| {
             let (groups, selected) = font_groups(&font_families, &saved_font);
-            let mut state = SelectState::new(SearchableVec::new(groups), None, window, cx);
+            let mut state = SelectState::new(FontSections::new(groups), None, window, cx);
             state.set_selected_value(&selected, window, cx);
             state
         });
@@ -261,15 +336,15 @@ impl CircuitSettingsView {
             return;
         }
         self.text_font_select.update(cx, |select, cx| {
-            select.set_items(SearchableVec::new(groups), window, cx);
+            select.set_items(FontSections::new(groups), window, cx);
             select.set_selected_value(&selected, window, cx);
         });
     }
 
     fn on_text_font_event(
         &mut self,
-        _state: &Entity<SelectState<SearchableVec<SearchableGroup<FontChoice>>>>,
-        event: &SelectEvent<SearchableVec<SearchableGroup<FontChoice>>>,
+        _state: &Entity<SelectState<FontSections>>,
+        event: &SelectEvent<FontSections>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -628,8 +703,31 @@ impl Render for CircuitSettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::math_font_choices;
+    use super::{FontSections, font_groups, math_font_choices};
     use crate::fonts;
+    use gpui_kit::component::{IndexPath, searchable_list::SearchableListDelegate};
+
+    #[gpui::test]
+    fn font_sections_keep_group_indexing_and_search(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let families = fonts::ChooserFamilies {
+                bundled: vec!["Alpha Serif".to_string()],
+                system: vec!["Arial".to_string(), "Helvetica".to_string()],
+            };
+            let (groups, selected) = font_groups(&families, "Helvetica");
+            assert_eq!(selected, "Helvetica");
+            let mut sections = FontSections::new(groups);
+            assert_eq!(sections.sections_count(cx), 2);
+            assert_eq!(sections.items_count(1), 2);
+            assert_eq!(sections.position(&"Helvetica".to_string()), Some(IndexPath::new(1).section(1)));
+
+            _ = sections.perform_search("helv", window, cx);
+            assert_eq!(sections.sections_count(cx), 1, "the Bundled heading is hidden when none of its rows match");
+            assert_eq!(sections.item(IndexPath::new(0).section(0)).map(|item| item.family.clone()), Some("Helvetica".to_string()));
+            assert_eq!(sections.position(&"Arial".to_string()), None);
+        });
+    }
 
     #[test]
     fn math_font_choices_list_only_bundled_math_fonts_and_select_the_saved_one() {
