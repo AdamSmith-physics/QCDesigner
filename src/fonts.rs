@@ -167,6 +167,20 @@ pub fn selectable_families(text_system: &TextSystem) -> Vec<String> {
     selectable_families_from(installed_families(text_system).to_vec())
 }
 
+/// The chooser's entries as (family, label), and the family to select for the
+/// `saved` name. The saved name is first matched to the installed spelling, so
+/// "arial" selects "Arial". When the family is not in `families`, the saved name
+/// is added first, labelled "(not installed)", so the control still shows it.
+pub fn chooser_entries(families: &[String], saved: &str) -> (Vec<(String, String)>, String) {
+    let selected = resolve_in(saved, families).unwrap_or_else(|| saved.to_string());
+    let mut entries: Vec<(String, String)> =
+        families.iter().map(|family| (family.clone(), choice_label(family))).collect();
+    if !families.iter().any(|family| *family == selected) {
+        entries.insert(0, (selected.clone(), format!("{selected} (not installed)")));
+    }
+    (entries, selected)
+}
+
 /// The muted line shown under the font chooser when the saved family is not
 /// available, or `None` when it is.
 pub fn fallback_notice(name: &str, available: bool) -> Option<String> {
@@ -291,6 +305,27 @@ mod tests {
         assert_eq!(generic_family(SANS_FAMILY), "sans-serif");
         assert_eq!(generic_family("Inter"), "sans-serif");
         assert_eq!(generic_family("Georgia"), "sans-serif");
+    }
+
+    #[test]
+    fn saved_names_select_the_installed_spelling_without_a_not_installed_item() {
+        let families = vec!["Arial".to_string(), "Georgia".to_string(), DEFAULT_FAMILY.to_string(), "Inter".to_string()];
+        for saved in ["arial", "ARIAL", "Arial"] {
+            let (entries, selected) = chooser_entries(&families, saved);
+            assert_eq!(selected, "Arial", "saved {saved:?}");
+            assert_eq!(entries.len(), families.len(), "saved {saved:?} must not add an item");
+        }
+        assert_eq!(chooser_entries(&families, "inter").1, "Inter");
+        assert_eq!(chooser_entries(&families, "newcomputermodern10").1, DEFAULT_FAMILY);
+    }
+
+    #[test]
+    fn a_missing_family_is_kept_as_a_not_installed_item() {
+        let families = vec![DEFAULT_FAMILY.to_string(), "Georgia".to_string()];
+        let (entries, selected) = chooser_entries(&families, "Comic Sans");
+        assert_eq!(selected, "Comic Sans");
+        assert_eq!(entries.len(), families.len() + 1);
+        assert_eq!(entries[0], ("Comic Sans".to_string(), "Comic Sans (not installed)".to_string()));
     }
 
     #[test]

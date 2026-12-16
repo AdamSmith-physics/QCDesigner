@@ -31,17 +31,17 @@ impl SearchableListItem for FontChoice {
     }
 }
 
-/// The chooser's menu items: every selectable family, plus the saved family
-/// when this machine does not have it, so the control still shows its name.
-fn font_choices(families: &[String], saved: &str) -> SearchableVec<FontChoice> {
-    let mut choices: Vec<FontChoice> = families
-        .iter()
-        .map(|family| FontChoice { family: family.clone(), label: fonts::choice_label(family).into() })
+/// The chooser's menu items and the value to select. The saved name is first
+/// matched to the installed spelling, so "arial" selects "Arial". When the
+/// family is not on this machine, the saved name is kept as an extra item so
+/// the control still shows it.
+fn font_choices(families: &[String], saved: &str) -> (Vec<FontChoice>, String) {
+    let (entries, selected) = fonts::chooser_entries(families, saved);
+    let choices = entries
+        .into_iter()
+        .map(|(family, label)| FontChoice { family, label: label.into() })
         .collect();
-    if !families.iter().any(|family| family == saved) {
-        choices.insert(0, FontChoice { family: saved.to_string(), label: format!("{saved} (not installed)").into() });
-    }
-    SearchableVec::new(choices)
+    (choices, selected)
 }
 
 /// View for editing global circuit properties (row count, etc.).
@@ -143,8 +143,9 @@ impl CircuitSettingsView {
         let font_families = fonts::selectable_families(&cx.text_system());
         let saved_font = render_settings_font(circuit.read(cx));
         let text_font_select = cx.new(|cx| {
-            let mut state = SelectState::new(font_choices(&font_families, &saved_font), None, window, cx);
-            state.set_selected_value(&saved_font, window, cx);
+            let (choices, selected) = font_choices(&font_families, &saved_font);
+            let mut state = SelectState::new(SearchableVec::new(choices), None, window, cx);
+            state.set_selected_value(&selected, window, cx);
             state
         });
 
@@ -205,13 +206,13 @@ impl CircuitSettingsView {
     /// Shows the document's text font, which undo, redo and opening a project can change.
     fn sync_text_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = render_settings_font(self.circuit.read(cx));
-        if self.text_font_select.read(cx).selected_value().is_some_and(|value| *value == saved) {
+        let (choices, selected) = font_choices(&self.font_families, &saved);
+        if self.text_font_select.read(cx).selected_value().is_some_and(|value| *value == selected) {
             return;
         }
-        let choices = font_choices(&self.font_families, &saved);
         self.text_font_select.update(cx, |select, cx| {
-            select.set_items(choices, window, cx);
-            select.set_selected_value(&saved, window, cx);
+            select.set_items(SearchableVec::new(choices), window, cx);
+            select.set_selected_value(&selected, window, cx);
         });
     }
 
@@ -492,7 +493,7 @@ impl Render for CircuitSettingsView {
             .child(h_flex().w_full().justify_start().child("Text font"))
             .child(h_flex().w_full().child(Select::new(&self.text_font_select).small()))
             .children(font_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
-            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are always available. Helvetica and other system fonts must be installed to appear here. Check the font's licence before embedding it in a published PDF."))
+            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are always available. Helvetica and other system fonts must be installed to appear here. Fonts installed while the app is running appear after it restarts. Check the font's licence before embedding it in a published PDF."))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
