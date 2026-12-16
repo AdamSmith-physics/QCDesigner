@@ -3,6 +3,17 @@ name: Desktop builds
 # Builds and packages desktop artifacts for review. This workflow never creates
 # a release or tag and uses no secrets. Downloads are artifacts on the run page.
 on:
+  # Pushes to main run this workflow so its Rust caches can be restored by PR branches.
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/**"
+      - "LICENSE"
+      - "THIRD_PARTY_FONTS.md"
+      - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "src/**"
@@ -19,7 +30,7 @@ permissions:
 
 concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -39,7 +50,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Test
-        run: cargo test --locked
+        run: cargo test --release --locked
       - name: Package DMG
         run: bash scripts/package-macos.sh
       - uses: actions/upload-artifact@v4
@@ -62,7 +73,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Test
-        run: cargo test --locked
+        run: cargo test --release --locked
       - name: Package ZIP
         run: ./scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
@@ -99,7 +110,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Test
-        run: cargo test --locked
+        run: cargo test --release --locked
       - name: Package tar.gz
         run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
