@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="449" height="104" viewBox="-8 -8 449 104">
+<path d="M0 20H433" stroke="black" stroke-width="2"/>
+<path d="M0 68H433" stroke="black" stroke-width="2"/>
+<rect x="9" y="1" width="120" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="16" y="26" font-family="serif" font-size="16" xml:space="preserve" textLength="106" lengthAdjust="spacingAndGlyphs">a_b &amp; 50% #1</text>
+<rect x="139" y="49" width="85" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="146" y="74" font-family="serif" font-size="16" xml:space="preserve" textLength="71" lengthAdjust="spacingAndGlyphs">{x}~^\y$</text>
+<rect x="234" y="1" width="190" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="241" y="26" font-family="serif" font-size="16" xml:space="preserve" textLength="176" lengthAdjust="spacingAndGlyphs">\frac{a+b}{\sqrt{2}}</text>
+</svg>

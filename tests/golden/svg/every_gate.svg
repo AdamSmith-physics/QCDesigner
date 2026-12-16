@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="612" height="248" viewBox="-8 -8 612 248">
+<path d="M0 20H596" stroke="black" stroke-width="2"/>
+<path d="M0 68H401.33334" stroke="black" stroke-width="2"/>
+<path d="M446.66666 68H497.33334" stroke="black" stroke-width="2"/>
+<path d="M542.6667 68H596" stroke="black" stroke-width="2"/>
+<path d="M0 116H449.33334" stroke="black" stroke-width="2"/>
+<path d="M494.66666 116H596" stroke="black" stroke-width="2"/>
+<path d="M0 164H596" stroke="black" stroke-width="2"/>
+<path d="M0 212H588" stroke="black" stroke-width="2"/>
+<path d="M588 210H596" stroke="black" stroke-width="2"/>
+<path d="M588 214H596" stroke="black" stroke-width="2"/>
+<rect x="9" y="1" width="38" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="23.5" y="26" font-family="serif" font-size="16" xml:space="preserve" textLength="9" lengthAdjust="spacingAndGlyphs">H</text>
+<rect x="9" y="97" width="38" height="86" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="23.5" y="146" font-family="serif" font-size="16" xml:space="preserve" textLength="9" lengthAdjust="spacingAndGlyphs">U</text>
+<path d="M76 20V68 M64 68H88 M76 56V80" stroke="black" stroke-width="2"/>
+<circle cx="76" cy="20" r="4.7999997"/>
+<circle cx="76" cy="68" r="12" fill="none" stroke="black" stroke-width="2"/>
+<path d="M124 20V116 M112 116H136 M124 104V128" stroke="black" stroke-width="2"/>
+<circle cx="124" cy="20" r="4.7999997"/>
+<circle cx="124" cy="68" r="4.7999997"/>
+<circle cx="124" cy="116" r="12" fill="none" stroke="black" stroke-width="2"/>
+<rect x="153" y="1" width="38" height="134" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<path d="M220 20V116 M209.8 9.8L230.2 30.2 M209.8 30.2L230.2 9.8 M209.8 105.8L230.2 126.2 M209.8 126.2L230.2 105.8" stroke="black" stroke-width="2"/>
+<rect x="248" y="64" width="40" height="8" fill="white"/>
+<rect x="248" y="160" width="40" height="8" fill="white"/>
+<path d="M248 164C268 164 268 68 288 68" fill="none" stroke="white" stroke-width="6"/>
+<path d="M248 164C268 164 268 68 288 68" fill="none" stroke="black" stroke-width="2"/>
+<path d="M248 68C268 68 268 164 288 164" fill="none" stroke="white" stroke-width="6"/>
+<path d="M248 68C268 68 268 164 288 164" fill="none" stroke="black" stroke-width="2"/>
+<path d="M316 20V164" stroke="black" stroke-width="2"/>
+<circle cx="316" cy="20" r="4.7999997"/>
+<circle cx="316" cy="164" r="4.7999997"/>
+<path d="M370 87V212" stroke="black" stroke-width="2"/>
+<circle cx="370" cy="212" r="4.7999997"/>
+<rect x="345" y="49" width="50" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="352" y="74" font-family="serif" font-size="16" xml:space="preserve" textLength="36" lengthAdjust="spacingAndGlyphs">\phi</text>
+<rect x="405" y="1" width="38" height="134" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="415" y="74" font-family="serif" font-size="16" xml:space="preserve" textLength="18" lengthAdjust="spacingAndGlyphs">XX</text>
+<rect x="405" y="145" width="38" height="86" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="415" y="194" font-family="serif" font-size="16" xml:space="preserve" textLength="18" lengthAdjust="spacingAndGlyphs">YY</text>
+<rect x="453" y="49" width="38" height="134" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="463" y="122" font-family="serif" font-size="16" xml:space="preserve" textLength="18" lengthAdjust="spacingAndGlyphs">ZZ</text>
+<rect x="501" y="1" width="38" height="134" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="515.5" y="74" font-family="serif" font-size="16" xml:space="preserve" textLength="9" lengthAdjust="spacingAndGlyphs">V</text>
+<rect x="549" y="49" width="38" height="134" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="563.5" y="122" font-family="serif" font-size="16" xml:space="preserve" textLength="9" lengthAdjust="spacingAndGlyphs">W</text>
+<defs><clipPath id="box-connection-clip-13"><rect x="548" y="48" width="40" height="136" rx="4"/></clipPath></defs>
+<g clip-path="url(#box-connection-clip-13)">
+<path d="M550 65A3 3 0 0 1 550 71L550 65Z" fill="black"/>
+<path d="M586 65A3 3 0 0 0 586 71L586 65Z" fill="black"/>
+<path d="M550 161A3 3 0 0 1 550 167L550 161Z" fill="black"/>
+<path d="M586 161A3 3 0 0 0 586 167L586 161Z" fill="black"/>
+</g>
+<rect x="549" y="49" width="38" height="134" rx="3" fill="none" stroke="black" stroke-width="2"/>
+<rect x="549" y="193" width="38" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<svg x="556.4" y="200.4" width="23.199999" height="23.199999" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0Z" fill="none" stroke="black" stroke-width="2"/><path d="M12 19l5-7" stroke="black" stroke-width="2"/></svg>
+</svg>

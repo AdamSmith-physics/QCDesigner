@@ -14,7 +14,7 @@ use crate::{
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
 
-enum Label {
+pub(crate) enum Label {
     Text {
         family: String,
         lines: Vec<TextLine>,
@@ -26,14 +26,14 @@ enum Label {
     },
 }
 
-struct TextLine {
-    text: String,
-    width: f32,
-    baseline: f32,
+pub(crate) struct TextLine {
+    pub(crate) text: String,
+    pub(crate) width: f32,
+    pub(crate) baseline: f32,
 }
 
 impl Label {
-    fn size(&self) -> LabelSize {
+    pub(crate) fn size(&self) -> LabelSize {
         match self {
             Self::Text {
                 lines, line_height, ..
@@ -187,6 +187,13 @@ fn escape_xml(value: &str) -> String {
     escaped
 }
 
+/// The measured labels of a figure.
+pub(crate) struct LabelSet {
+    pub gates: HashMap<GateId, Label>,
+    pub wires: HashMap<usize, Label>,
+    pub connectors: HashMap<GateId, Label>,
+}
+
 /// Snapshot the current figure, including the text metrics used by GPUI.
 pub fn circuit_svg(
     circuit: &Circuit,
@@ -194,6 +201,17 @@ pub fn circuit_svg(
     window: &Window,
     cx: &App,
 ) -> Result<String> {
+    let LabelSet { gates, wires, connectors } = measure_labels(circuit, style, window, cx)?;
+    write_svg_with_connectors(circuit.document(), &gates, &wires, &connectors)
+}
+
+/// Measure every label with the editor's text metrics and compile LaTeX labels.
+pub(crate) fn measure_labels(
+    circuit: &Circuit,
+    style: &TextStyle,
+    window: &Window,
+    cx: &App,
+) -> Result<LabelSet> {
     let document = circuit.document();
     let font_size = px(document.render_settings.gate_label_font_size());
     let line_height = crate::components::label_line_height(style, font_size, window);
@@ -211,8 +229,8 @@ pub fn circuit_svg(
                 .with_context(|| {
                     format!(
                         "LaTeX label on wire {}, column {}",
-                        gate.span().start(),
-                        gate.column()
+                        gate.span().start() + 1,
+                        gate.column() + 1
                     )
                 })?;
             Label::Math {
@@ -282,7 +300,7 @@ pub fn circuit_svg(
         };
         connector_labels.insert(gate.id(), label);
     }
-    write_svg_with_connectors(document, &labels, &wire_labels, &connector_labels)
+    Ok(LabelSet { gates: labels, wires: wire_labels, connectors: connector_labels })
 }
 
 /// A gate box: SVG centres the border on the path, so inset the path to keep
@@ -321,12 +339,40 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
     write_svg_with_connectors(document, labels, wire_labels, &HashMap::new())
 }
 
-fn write_svg_with_connectors(
-    document: &CircuitDocument,
+/// One stroked wire piece: a horizontal line at `y` from `start` to `end`.
+#[derive(Clone, Copy)]
+pub(crate) struct WireStroke {
+    pub y: f32,
+    pub start: f32,
+    pub end: f32,
+    pub width: f32,
+}
+
+/// What both exporters take from the layout: positions, the extent of the
+/// figure, the wires split into drawn strokes and the routed connectors.
+pub(crate) struct Scene<'a> {
+    pub layout: crate::layout::CircuitLayout,
+    pub gates_by_id: HashMap<GateId, &'a crate::models::Gate>,
+    pub settings: RenderSettings,
+    pub label_right: f32,
+    /// Extent of the content, before the export margin.
+    pub view_x: f32,
+    pub view_y: f32,
+    pub view_right: f32,
+    pub view_bottom: f32,
+    pub wire_strokes: Vec<WireStroke>,
+    pub connectors: Vec<(usize, crate::layout::ResultConnector)>,
+}
+
+/// Margin added around the figure in exports.
+pub(crate) const EXPORT_MARGIN: f32 = 8.0;
+
+pub(crate) fn scene<'a>(
+    document: &'a CircuitDocument,
     labels: &HashMap<GateId, Label>,
     wire_labels: &HashMap<usize, Label>,
     connector_labels: &HashMap<GateId, Label>,
-) -> Result<String> {
+) -> Scene<'a> {
     let sizes = labels
         .iter()
         .map(|(&id, label)| (id, label.size()))
@@ -427,16 +473,6 @@ fn write_svg_with_connectors(
             GateShape::Swap(_) => {}
         }
     }
-    // Expand only the viewport so the diagram keeps its original geometry.
-    const EXPORT_MARGIN: f32 = 8.0;
-    let view_x = view_x - EXPORT_MARGIN;
-    let view_y = view_y - EXPORT_MARGIN;
-    let width = view_right + EXPORT_MARGIN - view_x;
-    let height = view_bottom + EXPORT_MARGIN - view_y;
-    let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{view_x} {view_y} {width} {height}">"#
-    );
-    svg.push('\n');
     let mut wire_gaps = vec![Vec::<(f32, f32)>::new(); layout.wire_ys.len()];
     for gate in &layout.gates {
         if let GateShape::ConnectedBox(geometry) = &gate.shape {
@@ -477,6 +513,7 @@ fn write_svg_with_connectors(
         )));
     }
     let transitions = crate::layout::wire_transitions(document, &layout);
+    let mut wire_strokes = Vec::new();
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
         let runs = crate::layout::wire_runs(left, right, document.initial_wire_state(row), &transitions[row]);
         for segment in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
@@ -485,22 +522,43 @@ fn write_svg_with_connectors(
                 match run.state {
                     // An ended wire is not drawn.
                     crate::utils::WireState::Inactive => {}
-                    crate::utils::WireState::Quantum => {
-                        writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
-                    }
+                    crate::utils::WireState::Quantum => wire_strokes.push(WireStroke { y, start, end, width: stroke }),
                     crate::utils::WireState::Classical => {
                         let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
                         for rail_y in [y - offset, y + offset] {
                             // The rail nearest a routed meter is opened between the connector rails.
                             let cuts: Vec<(f32, f32)> = connectors.iter().filter(|(dest, c)| *dest == row && c.cut.is_some() && c.near_rail_y == rail_y).filter_map(|(_, c)| c.cut).collect();
                             for (a, b) in crate::layout::subtract_ranges(start, end, &cuts) {
-                                writeln!(svg, r#"<path d="M{a} {rail_y}H{b}" stroke="black" stroke-width="{rail_stroke}"/>"#).unwrap();
+                                wire_strokes.push(WireStroke { y: rail_y, start: a, end: b, width: rail_stroke });
                             }
                         }
                     }
                 }
             }
         }
+    }
+    Scene { layout, gates_by_id, settings, label_right, view_x, view_y, view_right, view_bottom, wire_strokes, connectors }
+}
+
+fn write_svg_with_connectors(
+    document: &CircuitDocument,
+    labels: &HashMap<GateId, Label>,
+    wire_labels: &HashMap<usize, Label>,
+    connector_labels: &HashMap<GateId, Label>,
+) -> Result<String> {
+    let Scene { layout, gates_by_id, settings, label_right, view_x, view_y, view_right, view_bottom, wire_strokes, connectors, .. } = scene(document, labels, wire_labels, connector_labels);
+    let stroke = settings.line_thickness;
+    // Expand only the viewport so the diagram keeps its original geometry.
+    let view_x = view_x - EXPORT_MARGIN;
+    let view_y = view_y - EXPORT_MARGIN;
+    let width = view_right + EXPORT_MARGIN - view_x;
+    let height = view_bottom + EXPORT_MARGIN - view_y;
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{view_x} {view_y} {width} {height}">"#
+    );
+    svg.push('\n');
+    for WireStroke { y, start, end, width } in wire_strokes {
+        writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{width}"/>"#).unwrap();
     }
     for tick in crate::layout::wire_end_ticks(document, &layout) {
         writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}"/>"#, tick.x, tick.y, tick.width, tick.height).unwrap();
@@ -1794,5 +1852,25 @@ mod tests {
         assert_eq!(wire_strokes(&svg, y - offset).len(), 1);
         assert_eq!(wire_strokes(&svg, y + offset).len(), 1);
         assert_eq!(wire_strokes(&svg, y).len(), 1, "one single-line stroke before the meter");
+    }
+
+    /// The reference circuits' SVG must not change when the geometry code is
+    /// refactored. Set `UPDATE_GOLDEN=1` to rewrite the files after an
+    /// intended change to the drawing.
+    #[test]
+    fn reference_circuits_match_the_golden_svg_files() {
+        let _guard = lock_ids();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/svg");
+        for (name, document) in crate::test_circuits::circuits() {
+            let labels = crate::test_circuits::labels(&document);
+            let svg = write_svg_with_connectors(&document, &labels.gates, &labels.wires, &labels.connectors).unwrap();
+            let path = dir.join(format!("{name}.svg"));
+            if std::env::var_os("UPDATE_GOLDEN").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, &svg).unwrap();
+            }
+            let golden = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {}", path.display()));
+            assert!(golden == svg, "SVG for the {name} reference circuit changed");
+        }
     }
 }

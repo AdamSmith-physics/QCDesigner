@@ -32,6 +32,7 @@ const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootV
     (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
     (FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
     (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
+    (constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
 ];
 
 /// Top-level view: titlebar, main circuit canvas, gate selector, and settings panels.
@@ -406,10 +407,33 @@ impl RootView {
                 return;
             }
         };
+        self.save_source(source, "circuit.tex", "LaTeX", window, cx);
+    }
+
+    fn export_tikz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        let source = match self.circuit_view.read(cx).export_tikz(window, cx) {
+            Ok(source) => source,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export TikZ: {error:#}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.save_source(source, "circuit-tikz.tex", "TikZ", window, cx);
+    }
+
+    /// Ask where to save exported text and write it there, reporting failures.
+    fn save_source(&mut self, source: String, default_name: &str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = crate::export_dialog::prompt(window, cx, &directory, "circuit.tex");
+        let selection = crate::export_dialog::prompt(window, cx, &directory, default_name);
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
@@ -425,7 +449,7 @@ impl RootView {
                 }
                 if let Some(error) = error {
                     window.push_notification(
-                        Notification::new().message(format!("Could not save LaTeX: {error}")),
+                        Notification::new().message(format!("Could not save {label}: {error}")),
                         cx,
                     );
                 }
