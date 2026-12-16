@@ -873,7 +873,7 @@ mod tests {
         let second = document.place(GateType::Measurement, 3, vec![1], "M").unwrap();
         document.set_classical_output(second, false);
         let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
-        assert!(svg.contains("M3 19a9 9 0 0 1 18 0"));
+        assert!(svg.contains(r#"d="M3 19a9 9 0 0 1 18 0Z""#));
         let positions = layout(&document, &HashMap::new());
         let measurement = document.gates().find(|gate| *gate.operation() == GateType::Measurement).unwrap();
         let meter = positions.gates.iter().find(|placed| placed.id == measurement.id()).unwrap();
@@ -962,7 +962,10 @@ mod tests {
         assert!(svg.contains("fill=\"white\""));
         assert!(svg.contains(&format!("stroke-width=\"{}\"", metrics.border)));
         assert!(svg.contains(&format!("width=\"{}\" height=\"{}\"", metrics.content_size, metrics.content_size)));
-        assert!(svg.contains("M12 19l5-7"));
+        let xml = Document::parse(&svg).unwrap();
+        let symbol = xml.root_element().children().find(|node| node.has_tag_name("svg")).unwrap();
+        let paths: Vec<_> = symbol.children().filter_map(|node| node.attribute("d")).collect();
+        assert_eq!(paths, ["M3 19a9 9 0 0 1 18 0Z", "M12 19l5-7"]);
     }
 
     #[test]
@@ -1512,10 +1515,11 @@ mod tests {
     }
 
     #[test]
-    fn connector_labels_fit_above_the_classical_rails_and_inside_the_last_column() {
+    fn connector_labels_fit_the_export_viewport_without_resizing_gates() {
+        use crate::utils::dimensions::render_settings::{GATE_SIZE_MIN, GATE_SIZE_MAX};
+
         let _guard = lock_ids();
         let mut doc = CircuitDocument::new(3, 4).unwrap();
-        doc.render_settings.set_gate_size(crate::utils::dimensions::render_settings::GATE_SIZE_MIN);
         doc.set_wire_classical(0, true);
         let source = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
         doc.set_result_wire(source, Some(0)).unwrap();
@@ -1528,19 +1532,31 @@ mod tests {
         };
         let labels = HashMap::from([(source, label("result & bit", 75.0)), (target, label("if <value> is one", 140.0))]);
         let sizes = labels.iter().map(|(&id, label)| (id, label.size())).collect();
-        let geometry = layout_with_connector_labels(&doc, &HashMap::new(), &sizes);
-        let svg = write_svg_with_connectors(&doc, &HashMap::new(), &HashMap::new(), &labels).unwrap();
-        let (offset, stroke) = crate::layout::classical_rail_geometry(&geometry.render_settings);
-        for (gate, escaped) in geometry.gates.iter().zip(["result &amp; bit", "if &lt;value&gt; is one"]) {
-            let bounds = gate.connector_label.unwrap();
-            let GateShape::Box(symbol) = gate.shape else { panic!("a gate box is expected"); };
-            let column = geometry.columns[doc.gate(gate.id).unwrap().column()];
-            assert!(bounds.x > symbol.x + symbol.width / 2.0);
-            assert!(bounds.y < geometry.wire_ys[0] - offset - stroke / 2.0);
-            assert!(bounds.y + bounds.height < geometry.wire_ys[0] - offset - stroke / 2.0);
-            assert!(bounds.x + bounds.width <= column.x + column.width);
-            assert!(svg.contains(&format!(r#"<text x="{}" y="{}""#, bounds.x, bounds.y + 11.0)));
-            assert!(svg.contains(&format!(">{escaped}</text>")));
+
+        for gate_size in [GATE_SIZE_MIN, GATE_SIZE_MAX] {
+            doc.render_settings.set_gate_size(gate_size);
+            let geometry = layout_with_connector_labels(&doc, &HashMap::new(), &sizes);
+            let svg = write_svg_with_connectors(&doc, &HashMap::new(), &HashMap::new(), &labels).unwrap();
+            let xml = Document::parse(&svg).unwrap();
+            let viewport: Vec<f32> = xml.root_element().attribute("viewBox").unwrap()
+                .split_whitespace().map(|value| value.parse().unwrap()).collect();
+            let (offset, stroke) = crate::layout::classical_rail_geometry(&geometry.render_settings);
+            assert_eq!(geometry.render_settings.gate_size, gate_size);
+            for (gate, escaped) in geometry.gates.iter().zip(["result &amp; bit", "if &lt;value&gt; is one"]) {
+                let bounds = gate.connector_label.unwrap();
+                let GateShape::Box(symbol) = gate.shape else { panic!("a gate box is expected"); };
+                let column = geometry.columns[doc.gate(gate.id).unwrap().column()];
+                assert_eq!(symbol.height, gate_size);
+                assert!(bounds.x > symbol.x + symbol.width / 2.0);
+                assert!(bounds.y + bounds.height < geometry.wire_ys[0] - offset - stroke / 2.0);
+                assert!(bounds.x + bounds.width <= column.x + column.width);
+                assert_eq!(bounds.y < 0.0, gate_size == GATE_SIZE_MIN);
+                assert!(viewport[0] <= bounds.x && viewport[1] <= bounds.y);
+                assert!(bounds.x + bounds.width <= viewport[0] + viewport[2]);
+                assert!(bounds.y + bounds.height <= viewport[1] + viewport[3]);
+                assert!(svg.contains(&format!(r#"<text x="{}" y="{}""#, bounds.x, bounds.y + 11.0)));
+                assert!(svg.contains(&format!(">{escaped}</text>")));
+            }
         }
     }
 

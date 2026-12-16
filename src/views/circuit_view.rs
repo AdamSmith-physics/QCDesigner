@@ -147,6 +147,7 @@ impl Render for CircuitView {
         let wire_gaps = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let occupied = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let mut col_divs: Vec<AnyElement> = Vec::new();
+        let mut top_inset = 0.0_f32;
         for col in 0..num_cols {
             let mut col_elems: Vec<AnyElement> = Vec::new();
             for row in 0..num_rows {
@@ -233,6 +234,8 @@ impl Render for CircuitView {
                                 y: (endpoint - span.start()) as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0,
                             };
                             let bounds = layout::connector_label_bounds(&render_settings, endpoint, size);
+                            let grid_y = *span.start() as f32 * layout::row_pitch(&render_settings) + bounds.y;
+                            top_inset = top_inset.max(-grid_y);
                             let width = layout::connector_label_column_width(&render_settings, size);
                             div().relative().min_w(px(width)).flex().justify_center()
                                 .child(element)
@@ -413,7 +416,10 @@ impl Render for CircuitView {
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
+        // Reserve scrollable space above the whole diagram for labels over the first wire.
+        // The wire gutter and grid must move together.
         let content = div()
+            .pt(px(top_inset.ceil()))
             .flex()
             .flex_row()
             .items_start()

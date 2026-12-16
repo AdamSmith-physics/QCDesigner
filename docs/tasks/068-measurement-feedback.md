@@ -15,6 +15,8 @@ Add an optional condition to the existing single-qubit gate and an inspector con
 - [ ] Preserve ordinary per-column span collision checks. Removing a measurement with a dependent condition or changing its destination remains guarded so existing connections stay valid. Clearing the condition allows these edits.
 - [ ] The measurement and single-qubit gate inspectors accept optional single-line plain-text labels for their result endpoint and control dot respectively. Blank labels leave the existing symbol alone. Labels appear near the endpoint on the canvas, in SVG and in Quantikz. The canvas connector still selects the corresponding gate. Raster and PDF inherit the labels through SVG.
 - [ ] Save, reopen, undo and redo preserve the optional labels and selected source, even when runtime IDs are recreated. Existing projects retain their current appearance and settings, and malformed references are rejected with a useful error.
+- [ ] Showing a connector label preserves the configured gate size across the full range. Labels reserve layout space independently and remain inside the canvas and SVG viewport, including above the first wire and at small gate sizes.
+- [ ] The measurement meter uses a joined outline at every size on both the canvas and SVG, with no seam between its arc and baseline.
 - [ ] Update the roadmap when the milestone is delivered.
 
 ## Verification
