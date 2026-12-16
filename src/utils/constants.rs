@@ -48,6 +48,7 @@ pub mod gate_selector {
     pub const CPHASE_GLYPH_BOX_WIDTH: f32 = 18.0;
     pub const CPHASE_GLYPH_BOX_HEIGHT: f32 = 16.0;
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
+    pub const CLASSICAL_WIRE_HINT: &str = "This wire is classical, so gates can't go here. Results can be sent to it.";
     pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }
 

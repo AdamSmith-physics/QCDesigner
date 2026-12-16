@@ -2,7 +2,8 @@ use gpui_kit::*;
 use gpui_kit::component::{
     ActiveTheme, Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
-use gpui_kit::component::Selectable;
+use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::prelude::FluentBuilder;
 use crate::{models::Circuit};
 use crate::utils::dimensions;
 
@@ -373,6 +374,7 @@ impl Render for CircuitSettingsView {
         }
         let notice = self.circuit.read(cx).resize_notice().cloned();
         let classical = self.circuit.read(cx).document().wire_label(self.selected_wire).is_some_and(|label| label.classical);
+        let classical_blocker = self.circuit.read(cx).wire_classical_disabled_reason(self.selected_wire, !classical);
 
         v_flex()
             .p_2()
@@ -401,7 +403,8 @@ impl Render for CircuitSettingsView {
             })))
             .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
             .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
-            .child(h_flex().w_full().justify_between().items_center().child("Classical wire").child(Switch::new("wire-classical").small().checked(classical).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
+            .child(h_flex().w_full().justify_between().items_center().child("Classical wire").child(Switch::new("wire-classical").small().checked(classical).disabled(classical_blocker.is_some()).when_some(classical_blocker.clone(), |switch, reason| switch.tooltip(reason)).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
+            .children(classical_blocker.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
