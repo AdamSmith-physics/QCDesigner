@@ -44,6 +44,17 @@ fn font_choices(families: &[String], saved: &str) -> (Vec<FontChoice>, String) {
     (choices, selected)
 }
 
+/// The math font chooser's items, one per bundled math font, and the value to
+/// select: the saved name when it is bundled, otherwise the default. An unknown
+/// name stays in the document and is explained by a notice under the control.
+fn math_font_choices(saved: &str) -> (Vec<FontChoice>, String) {
+    let choices = fonts::math_fonts()
+        .iter()
+        .map(|font| FontChoice { family: font.family.to_string(), label: font.label.into() })
+        .collect();
+    (choices, fonts::math_font(saved).family.to_string())
+}
+
 /// View for editing global circuit properties (row count, etc.).
 pub struct CircuitSettingsView {
     // Models
@@ -59,6 +70,7 @@ pub struct CircuitSettingsView {
     column_gap_input: Entity<InputState>,
     wire_label_input: Entity<InputState>,
     text_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
+    math_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
     /// Installed families for the text font chooser, read once when the view is built.
     font_families: Vec<String>,
     selected_wire: usize,
@@ -148,10 +160,18 @@ impl CircuitSettingsView {
             state.set_selected_value(&selected, window, cx);
             state
         });
+        let saved_math_font = circuit.read(cx).document().math_font().to_string();
+        let math_font_select = cx.new(|cx| {
+            let (choices, selected) = math_font_choices(&saved_math_font);
+            let mut state = SelectState::new(SearchableVec::new(choices), None, window, cx);
+            state.set_selected_value(&selected, window, cx);
+            state
+        });
 
         let _subscriptions = vec![
             cx.subscribe_in(&wire_label_input, window, Self::on_wire_label_event),
             cx.subscribe_in(&text_font_select, window, Self::on_text_font_event),
+            cx.subscribe_in(&math_font_select, window, Self::on_math_font_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_input_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_number_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_input_event),
@@ -179,6 +199,7 @@ impl CircuitSettingsView {
             column_gap_input: column_gap_input,
             wire_label_input,
             text_font_select,
+            math_font_select,
             font_families,
             selected_wire: 0,
             wire_latex: initial_wire_label.render_latex,
@@ -201,6 +222,34 @@ impl CircuitSettingsView {
             self.update_strings(&input, window, cx);
         }
         self.sync_text_font(window, cx);
+        self.sync_math_font(window, cx);
+    }
+
+    /// Shows the document's math font, which undo, redo and opening a project can change.
+    fn sync_math_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.circuit.read(cx).document().math_font().to_string();
+        let (choices, selected) = math_font_choices(&saved);
+        if self.math_font_select.read(cx).selected_value().is_some_and(|value| *value == selected) {
+            return;
+        }
+        self.math_font_select.update(cx, |select, cx| {
+            select.set_items(SearchableVec::new(choices), window, cx);
+            select.set_selected_value(&selected, window, cx);
+        });
+    }
+
+    fn on_math_font_event(
+        &mut self,
+        _state: &Entity<SelectState<SearchableVec<FontChoice>>>,
+        event: &SelectEvent<SearchableVec<FontChoice>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(Some(family)) = event else { return };
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.set_math_font(family, cx);
+            cx.notify();
+        });
     }
 
     /// Shows the document's text font, which undo, redo and opening a project can change.
@@ -459,6 +508,8 @@ impl Render for CircuitSettingsView {
         let classical_blocker = self.circuit.read(cx).wire_classical_disabled_reason(self.selected_wire, !classical);
         let text_font = render_settings_font(self.circuit.read(cx));
         let font_notice = fonts::fallback_notice(&text_font, fonts::available(&text_font, &cx.text_system()));
+        let math_font = self.circuit.read(cx).document().math_font().to_string();
+        let math_notice = fonts::math_fallback_notice(&math_font);
 
         v_flex()
             .p_2()
@@ -494,6 +545,10 @@ impl Render for CircuitSettingsView {
             .child(h_flex().w_full().child(Select::new(&self.text_font_select).small()))
             .children(font_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
             .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are always available. Helvetica and other system fonts must be installed to appear here. Fonts installed while the app is running appear after it restarts. Check the font's licence before embedding it in a published PDF."))
+            .child(h_flex().w_full().justify_start().child("Math font"))
+            .child(h_flex().w_full().child(Select::new(&self.math_font_select).small()))
+            .children(math_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
+            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Used for LaTeX labels such as \\theta or U_1."))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
@@ -567,5 +622,27 @@ impl Render for CircuitSettingsView {
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.column_gap_input).small())
             ).overflow_y_scrollbar()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::math_font_choices;
+    use crate::fonts;
+
+    #[test]
+    fn math_font_choices_list_only_bundled_math_fonts_and_select_the_saved_one() {
+        let (choices, selected) = math_font_choices("STIX Two Math");
+        assert_eq!(selected, "STIX Two Math");
+        let families: Vec<&str> = choices.iter().map(|choice| choice.family.as_str()).collect();
+        assert_eq!(families, ["NewComputerModernMath", "TeX Gyre Termes Math", "STIX Two Math"]);
+        assert_eq!(choices[1].label.as_ref(), "TeX Gyre Termes Math (Times-style)");
+    }
+
+    #[test]
+    fn an_unknown_saved_math_font_selects_the_default_and_keeps_the_saved_name_in_the_document() {
+        let (choices, selected) = math_font_choices("Cambria Math");
+        assert_eq!(selected, fonts::DEFAULT_MATH_FAMILY);
+        assert_eq!(choices.len(), fonts::math_fonts().len(), "no extra not-installed item");
     }
 }
