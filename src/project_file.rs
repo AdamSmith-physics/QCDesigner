@@ -1,9 +1,6 @@
 //! Versioned, editable circuit documents.
-use std::{
-    fs::File,
-    io::{BufReader, Write},
-    path::Path,
-};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -349,11 +346,10 @@ impl Project {
         Ok(document)
     }
 
-    pub(crate) fn read(path: &Path) -> Result<CircuitDocument> {
-        let file =
-            File::open(path).with_context(|| format!("Could not read {}", path.display()))?;
+    /// Parse a project from the bytes of a project file.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<CircuitDocument> {
         let value: serde_json::Value =
-            serde_json::from_reader(BufReader::new(file)).context("Invalid project JSON")?;
+            serde_json::from_slice(bytes).context("Invalid project JSON")?;
         let version = value
             .get("version")
             .and_then(serde_json::Value::as_u64)
@@ -367,18 +363,23 @@ impl Project {
             .into_document()
     }
 
+    /// Serialize to the project file format: pretty JSON with a trailing newline.
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn read(path: &Path) -> Result<CircuitDocument> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("Could not read {}", path.display()))?;
+        Self::from_bytes(&bytes)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn write(&self, path: &Path) -> Result<()> {
-        let directory = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
-        file.write_all(b"\n")?;
-        file.as_file().sync_all()?;
-        file.persist(path)
-            .with_context(|| format!("Could not replace {}", path.display()))?;
-        Ok(())
+        crate::file_io::write_atomic(path, &self.to_bytes()?)
     }
 }
 
@@ -386,6 +387,38 @@ impl Project {
 mod tests {
     use super::*;
     use crate::models::test_support::lock_ids;
+
+    #[test]
+    fn bytes_round_trip_and_match_the_legacy_writer_output() {
+        let _guard = lock_ids();
+        let mut original = CircuitDocument::new(3, 4).unwrap();
+        original.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        original.place(GateType::CNOT, 2, vec![1, 0], "").unwrap();
+        let project = Project::capture(&original);
+
+        let mut legacy = Vec::new();
+        serde_json::to_writer_pretty(&mut legacy, &project).unwrap();
+        legacy.extend_from_slice(b"\n");
+        let bytes = project.to_bytes().unwrap();
+        assert_eq!(bytes, legacy);
+        assert!(bytes.ends_with(b"}\n"));
+
+        let reopened = Project::from_bytes(&bytes).unwrap();
+        assert_eq!(Project::capture(&reopened), project);
+    }
+
+    #[test]
+    fn from_bytes_rejects_invalid_json_and_out_of_range_versions() {
+        let error = Project::from_bytes(b"not json").unwrap_err();
+        assert!(error.to_string().contains("Invalid project JSON"));
+        let error = Project::from_bytes(b"{}").unwrap_err();
+        assert!(error.to_string().contains("Missing or invalid project version"));
+        for version in [0, VERSION + 1] {
+            let bytes = serde_json::to_vec(&serde_json::json!({ "version": version })).unwrap();
+            let error = Project::from_bytes(&bytes).unwrap_err();
+            assert!(error.to_string().contains("Unsupported project version"), "{error}");
+        }
+    }
 
     #[test]
     fn project_round_trips_gates_settings_and_latex() {
