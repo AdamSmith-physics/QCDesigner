@@ -21,6 +21,8 @@
 //!   connector ending on the destination.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
+//! * Connector labels use a phantom arrow to the next cell so that the text is
+//!   anchored by the connector endpoint without drawing another wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
 //!
 //! Deliberate approximations (also noted in the output header):
@@ -186,7 +188,13 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let label = label_math(&gate.label, gate.render_latex);
         let mut put = |row: usize, text: String| cells[row][column] = Some(text);
         match gate.operation() {
-            GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
+            GateType::SingleQubit => {
+                put(operands[0], format!(r"\gate{{{label}}}"));
+                if let Some(wire) = document.condition_wire(gate) {
+                    let offset = operands[0] as isize - wire as isize;
+                    put(wire, format!(r"\ctrl[vertical wire=c]{{{offset}}}"));
+                }
+            },
             GateType::Measurement => {
                 let measured = operands[0];
                 // An arrowhead is a one-row, line-less quantum wire ending on the destination's
@@ -266,6 +274,13 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             }
             GateType::Reset | GateType::Toffoli => {
                 return Err(unsupported(gate, top, "has no quantikz translation"));
+            }
+        }
+        if let Some(wire) = gate.result_wire().or_else(|| document.condition_wire(gate)) {
+            let label = label_math(gate.connector_label(), false);
+            if !label.is_empty() {
+                let cell = cells[wire][column].get_or_insert_with(String::new);
+                cell.push_str(&format!(r#"\arrow[r,phantom,"{{{label}}}" near start]"#));
             }
         }
     }
@@ -689,15 +704,28 @@ mod tests {
             eprintln!("skipping: pdflatex or quantikz.sty not available");
             return;
         };
-        let mut d = doc(4, 6);
+        let mut d = doc(6, 8);
+        d.set_wire_classical(4, true);
         d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
         d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         d.place_cnot(1, vec![0, 1, 2], 2, "").unwrap();
         d.place(GateType::Swap, 2, vec![0, 3], "").unwrap();
         d.place(GateType::CZ, 3, vec![1, 2], "").unwrap();
         d.place(GateType::MultiQubit, 4, vec![0, 1], "U").unwrap();
-        d.place(GateType::Measurement, 5, vec![2], "").unwrap();
+        let measurement = d.place(GateType::Measurement, 5, vec![2], "").unwrap();
+        d.set_result_wire(measurement, Some(4)).unwrap();
+        let above = d.place(GateType::SingleQubit, 6, vec![0], "X").unwrap();
+        d.set_condition_source(above, Some(measurement)).unwrap();
+        let below = d.place(GateType::SingleQubit, 7, vec![5], "Z").unwrap();
+        d.set_condition_source(below, Some(measurement)).unwrap();
+        d.set_connector_label(measurement, "result_1 & 2");
+        d.set_connector_label(below, r#"if "yes", [1]"#);
         let source = export_quantikz(&d).unwrap();
+        assert!(source.contains(r"\ctrl[vertical wire=c]{-4}"));
+        assert!(source.contains(r"\ctrl[vertical wire=c]{1}"));
+        assert!(source.contains(r#"\arrow[r,phantom,"{\text{result\_1 \& 2}}" near start]"#));
+        assert!(source.contains(r#"\ctrl[vertical wire=c]{1}\arrow[r,phantom"#));
+
         let dir = tempfile::tempdir().unwrap();
         let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
         std::fs::write(dir.path().join("c.tex"), tex).unwrap();
@@ -707,5 +735,17 @@ mod tests {
             .output()
             .unwrap();
         assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stdout));
+
+        if let Ok(extracted) = std::process::Command::new("pdftotext")
+            .args(["c.pdf", "-"])
+            .current_dir(dir.path())
+            .output()
+        {
+            assert!(extracted.status.success());
+            let text = String::from_utf8_lossy(&extracted.stdout);
+            // Computer Modern may draw an underscore as a rule that text extraction omits.
+            assert!(text.replace('_', " ").contains("result 1 & 2"), "{text}");
+            assert!(text.contains("yes") && text.contains("[1]"), "{text}");
+        }
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{Gate, RenderSettings};
@@ -39,6 +39,9 @@ pub enum PlacementError {
     ClassicalWire,
     /// A measurement's result destination is not a classical wire.
     NotClassicalWire,
+    /// The selected feedback source is not an earlier routed measurement.
+    InvalidConditionSource,
+    UsedMeasurementResult,
 }
 
 impl CircuitDocument {
@@ -171,7 +174,7 @@ impl CircuitDocument {
     pub fn set_rows(&mut self, rows: usize) -> bool {
         if rows > Self::MAX_ROWS
             || !Self::supports_grid(rows, self.columns)
-            || self.gates.iter().any(|gate| *gate.span().end() >= rows)
+            || self.gates.iter().any(|gate| *self.gate_span(gate).end() >= rows)
         {
             return false;
         }
@@ -226,18 +229,37 @@ impl CircuitDocument {
         }
         let top = *operands.iter().min().unwrap();
         let bottom = *operands.iter().max().unwrap();
-        if self
-            .gates
-            .iter()
-            .filter(|other| other.column == column && Some(other.id()) != ignore)
-            .any(|other| {
-                let occupied = other.span();
-                occupied.start() <= &bottom && &top <= occupied.end()
-            })
-        {
-            return Err(PlacementError::Occupied);
-        }
+        self.check_span(column, top..=bottom, ignore)?;
         Ok(())
+    }
+
+    /// The classical control wire for a gate with a measurement condition.
+    pub fn condition_wire(&self, gate: &Gate) -> Option<usize> {
+        self.gate(gate.condition_source()?)?.result_wire()
+    }
+
+    /// All occupied cells, including any classical connector.
+    pub fn gate_span(&self, gate: &Gate) -> RangeInclusive<usize> {
+        let span = gate.span();
+        match self.condition_wire(gate) {
+            Some(wire) => (*span.start()).min(wire)..=(*span.end()).max(wire),
+            None => span,
+        }
+    }
+
+    fn check_span(
+        &self,
+        column: usize,
+        span: RangeInclusive<usize>,
+        ignore: Option<GateId>,
+    ) -> Result<(), PlacementError> {
+        let overlaps = self.gates.iter()
+            .filter(|gate| gate.column() == column && Some(gate.id()) != ignore)
+            .any(|gate| {
+                let occupied = self.gate_span(gate);
+                occupied.start() <= span.end() && span.start() <= occupied.end()
+            });
+        if overlaps { Err(PlacementError::Occupied) } else { Ok(()) }
     }
 
     pub fn place(
@@ -296,6 +318,8 @@ impl CircuitDocument {
             classical_output,
             result_wire: None,
             result_style: ResultStyle::default(),
+            condition_source: None,
+            connector_label: String::new(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -328,6 +352,12 @@ impl CircuitDocument {
         }
     }
 
+    pub(crate) fn set_connector_label(&mut self, id: GateId, label: &str) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| gate.has_connector()) {
+            gate.connector_label = label.replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ").trim().to_string();
+        }
+    }
+
     /// Unchecked: the loader uses it. Editing goes through `classical_output_blocker` first.
     pub(crate) fn set_classical_output(&mut self, id: GateId, enabled: bool) {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) { gate.classical_output = enabled; }
@@ -356,9 +386,19 @@ impl CircuitDocument {
     /// Why removing gate `id` would leave a routed result on a non-classical
     /// wire, if it would.
     pub(crate) fn removal_blocker(&self, id: GateId) -> Option<&'static str> {
-        let mut without = self.clone();
-        without.remove(id)?;
-        (!without.routes_are_classical()).then_some("A later measurement sends its result to this wire.")
+        if self.has_condition_dependents(id) {
+            return Some("Clear the dependent gate's measurement condition first.");
+        }
+        let gate = self.gate(id)?;
+        if *gate.operation() != GateType::Measurement || !gate.classical_output() {
+            return None;
+        }
+        let wire = gate.operands()[0];
+        self.gates.iter().any(|other| {
+            other.id() != id && other.result_wire() == Some(wire)
+                && !self.classical_start_ignoring(wire, Some(id))
+                    .is_some_and(|start| start <= other.column())
+        }).then_some("A later measurement sends its result to this wire.")
     }
 
     pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
@@ -389,6 +429,9 @@ impl CircuitDocument {
         if *gate.operation() != GateType::Measurement {
             return Err(PlacementError::WrongOperandCount);
         }
+        if gate.result_wire() != wire && self.has_condition_dependents(id) {
+            return Err(PlacementError::UsedMeasurementResult);
+        }
         let Some(wire) = wire else { return Ok(()) };
         if wire >= self.rows {
             return Err(PlacementError::OutsideGrid);
@@ -401,24 +444,65 @@ impl CircuitDocument {
         }
         let top = (*gate.operands.iter().min().unwrap()).min(wire);
         let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
-        let overlaps = self.gates.iter().filter(|other| other.column == gate.column() && other.id() != id).any(|other| {
-            let occupied = other.span();
-            occupied.start() <= &bottom && &top <= occupied.end()
-        });
-        if overlaps { Err(PlacementError::Occupied) } else { Ok(()) }
+        self.check_span(gate.column(), top..=bottom, Some(id))
     }
 
     /// Route a measurement's result to `wire`, or clear the routing with
     /// `None`. The destination must be inside the grid, differ from the
     /// measured wire, and leave room for the new span. A rejected change
     /// leaves the gate unchanged. Clearing also resets the connector style to
-    /// the default, since an unrouted measurement does not save one.
+    /// the default and removes the connector label.
     pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
         self.check_result_wire(id, wire)?;
         let gate = self.gate_mut(id).unwrap();
         gate.result_wire = wire;
         if wire.is_none() {
             gate.result_style = ResultStyle::default();
+            gate.connector_label.clear();
+        }
+        Ok(())
+    }
+
+    /// Eligible sources as `(source, result_wire, measured_wire, column)`.
+    pub fn condition_source_candidates(&self, target: GateId) -> Vec<(GateId, usize, usize, usize)> {
+        let Some(target) = self.gate(target) else { return Vec::new() };
+        let mut candidates: Vec<_> = self.gates.iter()
+            .filter(|source| source.result_wire().is_some() && self.check_condition_source(source, target).is_ok())
+            .map(|source| (source.id(), source.result_wire().unwrap(), source.operands()[0], source.column()))
+            .collect();
+        candidates.sort_by_key(|&(_, _, wire, column)| (column, wire));
+        candidates
+    }
+
+    fn has_condition_dependents(&self, id: GateId) -> bool {
+        self.gates.iter().any(|gate| gate.condition_source() == Some(id))
+    }
+
+    fn check_condition_source(&self, source: &Gate, target: &Gate) -> Result<(), PlacementError> {
+        if *target.operation() != GateType::SingleQubit
+            || *source.operation() != GateType::Measurement
+            || source.column() >= target.column()
+        {
+            return Err(PlacementError::InvalidConditionSource);
+        }
+        let wire = source.result_wire().ok_or(PlacementError::InvalidConditionSource)?;
+        let operand = target.operands()[0];
+        if self.is_classical_at(operand, target.column()) {
+            return Err(PlacementError::ClassicalWire);
+        }
+        self.check_span(target.column(), wire.min(operand)..=wire.max(operand), Some(target.id()))
+    }
+
+    pub fn set_condition_source(&mut self, target: GateId, source: Option<GateId>) -> Result<(), PlacementError> {
+        if let Some(source) = source {
+            let source_gate = self.gate(source).ok_or(PlacementError::InvalidConditionSource)?;
+            let target_gate = self.gate(target).ok_or(PlacementError::UnknownGate)?;
+            self.check_condition_source(source_gate, target_gate)?;
+        }
+        let target = self.gate_mut(target).ok_or(PlacementError::UnknownGate)?;
+        target.condition_source = source;
+        if source.is_none() && *target.operation() == GateType::SingleQubit {
+            target.connector_label.clear();
         }
         Ok(())
     }
@@ -458,17 +542,13 @@ impl CircuitDocument {
                 return Err(PlacementError::NotClassicalWire);
             }
         }
-        // A routed measurement's span also covers its result wire.
-        if let Some(result) = gate.result_wire() {
-            let top = operands.iter().copied().min().unwrap_or(result).min(result);
-            let bottom = operands.iter().copied().max().unwrap_or(result).max(result);
-            let overlaps = self.gates.iter().filter(|other| other.column == gate.column && other.id() != id).any(|other| {
-                let occupied = other.span();
-                occupied.start() <= &bottom && &top <= occupied.end()
-            });
-            if overlaps || operands.contains(&result) {
+        if let Some(wire) = gate.result_wire().or_else(|| self.condition_wire(gate)) {
+            let top = operands.iter().copied().min().unwrap().min(wire);
+            let bottom = operands.iter().copied().max().unwrap().max(wire);
+            if operands.contains(&wire) {
                 return Err(PlacementError::Occupied);
             }
+            self.check_span(gate.column(), top..=bottom, Some(id))?;
         }
         Ok(())
     }
@@ -504,7 +584,7 @@ impl CircuitDocument {
     pub fn gate_at(&self, cell: Coordinate) -> Option<&Gate> {
         self.gates
             .iter()
-            .find(|gate| gate.column == cell.column && gate.span().contains(&cell.row))
+            .find(|gate| gate.column == cell.column && self.gate_span(gate).contains(&cell.row))
     }
 
     pub fn gates(&self) -> impl Iterator<Item = &Gate> {
@@ -520,6 +600,7 @@ impl CircuitDocument {
     }
 
     pub fn remove(&mut self, id: GateId) -> Option<Gate> {
+        if self.removal_blocker(id).is_some() { return None; }
         let index = self.gates.iter().position(|gate| gate.id() == id)?;
         Some(self.gates.remove(index))
     }
@@ -535,6 +616,78 @@ impl Default for CircuitDocument {
 mod tests {
     use super::*;
     use crate::models::test_support::{lock_ids, raw};
+
+    #[test]
+    fn feedback_reserves_the_span_and_protects_the_live_result() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(7, 6).unwrap();
+        doc.set_wire_classical(0, true);
+        doc.set_wire_classical(6, true);
+        let older = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        doc.set_classical_output(older, false);
+        let source = doc.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        let another = doc.place(GateType::Measurement, 2, vec![4], "").unwrap();
+        doc.set_classical_output(another, false);
+        let target = doc.place(GateType::SingleQubit, 3, vec![3], "X").unwrap();
+        let neighbor = doc.place(GateType::SingleQubit, 3, vec![5], "H").unwrap();
+        let after = doc.place(GateType::Measurement, 4, vec![3], "").unwrap();
+        doc.set_result_wire(older, Some(0)).unwrap();
+        doc.set_result_wire(source, Some(0)).unwrap();
+        doc.set_result_wire(after, Some(0)).unwrap();
+        assert_eq!(doc.condition_source_candidates(target), [(older, 0, 2, 0), (source, 0, 1, 1)]);
+        for invalid in [target, neighbor, after] {
+            assert_eq!(doc.set_condition_source(target, Some(invalid)), Err(PlacementError::InvalidConditionSource));
+        }
+
+        doc.set_condition_source(target, Some(older)).unwrap();
+        assert_eq!(doc.gate(target).unwrap().condition_source(), Some(older));
+        doc.set_condition_source(target, Some(source)).unwrap();
+        assert_eq!(doc.gate_span(doc.gate(target).unwrap()), 0..=3);
+        assert_eq!(doc.gate_at(Coordinate { row: 2, column: 3 }).unwrap().id(), target);
+        assert_eq!(doc.place(GateType::SingleQubit, 3, vec![2], "H"), Err(PlacementError::Occupied));
+        assert_eq!(doc.set_operands(neighbor, vec![2], 0), Err(PlacementError::Occupied));
+        assert_eq!(doc.set_operands(target, vec![3, 4], 0), Err(PlacementError::WrongOperandCount));
+        assert_eq!(doc.set_result_wire(source, None), Err(PlacementError::UsedMeasurementResult));
+        assert_eq!(doc.set_result_wire(source, Some(6)), Err(PlacementError::UsedMeasurementResult));
+        assert!(doc.check_result_wire(another, Some(0)).is_ok());
+        doc.set_result_wire(another, Some(0)).unwrap();
+        assert_eq!(doc.gate(target).unwrap().condition_source(), Some(source));
+        let later_target = doc.place(GateType::SingleQubit, 5, vec![4], "Z").unwrap();
+        doc.set_condition_source(later_target, Some(older)).unwrap();
+        assert_eq!(doc.condition_wire(doc.gate(later_target).unwrap()), Some(0));
+        let before = doc.clone();
+        assert!(doc.removal_blocker(source).unwrap().contains("condition"));
+        assert!(doc.remove(source).is_none());
+        assert_eq!(doc, before);
+
+        doc.set_operands(target, vec![4], 0).unwrap();
+        doc.set_operands(neighbor, vec![5], 0).unwrap();
+        doc.set_condition_source(target, None).unwrap();
+        doc.set_result_wire(source, Some(6)).unwrap();
+        doc.remove(source).unwrap();
+        doc.place(GateType::SingleQubit, 3, vec![2], "H").unwrap();
+    }
+
+    #[test]
+    fn feedback_and_operand_changes_cannot_extend_through_another_gate() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(6, 3).unwrap();
+        doc.set_wire_classical(0, true);
+        let source = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        doc.set_result_wire(source, Some(0)).unwrap();
+        let target = doc.place(GateType::SingleQubit, 2, vec![4], "X").unwrap();
+        let blocker = doc.place(GateType::SingleQubit, 2, vec![3], "H").unwrap();
+        assert!(doc.condition_source_candidates(target).is_empty());
+        assert_eq!(doc.set_condition_source(target, Some(source)), Err(PlacementError::Occupied));
+        doc.set_operands(target, vec![2], 0).unwrap();
+        doc.set_condition_source(target, Some(source)).unwrap();
+        let before = doc.clone();
+        assert_eq!(doc.set_operands(target, vec![4], 0), Err(PlacementError::Occupied));
+        assert_eq!(doc, before);
+        doc.remove(blocker).unwrap();
+        doc.set_operands(target, vec![4], 0).unwrap();
+        assert_eq!(doc.gate_span(doc.gate(target).unwrap()), 0..=4);
+    }
 
     #[test]
     fn text_font_defaults_to_the_bundled_serif_and_trims_changes() {

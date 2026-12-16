@@ -27,6 +27,10 @@ pub struct Gate {
     /// How a routed measurement's connector ends on its destination wire.
     /// Only meaningful for a Measurement with a result wire.
     pub(super) result_style: ResultStyle,
+    /// Plain-text annotation next to the result endpoint or condition dot.
+    pub(super) connector_label: String,
+    /// Measurement whose routed classical result controls this gate.
+    pub(super) condition_source: Option<GateId>,
 }
 
 impl Gate {
@@ -60,6 +64,13 @@ impl Gate {
 
     /// How the routed result connector ends on its destination wire.
     pub fn result_style(&self) -> ResultStyle { self.result_style }
+
+    pub fn condition_source(&self) -> Option<GateId> { self.condition_source }
+    pub fn has_connector(&self) -> bool {
+        self.result_wire.is_some() || self.condition_source.is_some()
+    }
+
+    pub fn connector_label(&self) -> &str { &self.connector_label }
 
     pub fn operands(&self) -> &[usize] {
         &self.operands

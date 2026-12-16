@@ -21,6 +21,8 @@ pub struct GateSettingsView {
 
     // Inpuyt Entities
     label_input: Entity<InputState>,
+    connector_label_input: Entity<InputState>,
+    synced_connector: Option<(GateId, String)>,
 
     // Private fields
     /// Transient inspector options, ordered Control then Target.
@@ -43,7 +45,14 @@ impl GateSettingsView {
                 .default_value(gate_label.unwrap_or_default())
         });
 
+        let synced_connector = Self::connector_label(&circuit, cx);
+        let connector_label_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Optional")
+                .default_value(synced_connector.as_ref().map(|(_, label)| label.clone()).unwrap_or_default())
+        });
         let _subscriptions = vec![
+            cx.subscribe_in(&connector_label_input, window, Self::on_input_event),
             cx.subscribe_in(&label_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
                 this.update_strings(window, cx);
@@ -53,12 +62,19 @@ impl GateSettingsView {
 
         Self {
             circuit: circuit,
-            label_input: label_input,
+            label_input,
+            connector_label_input,
+            synced_connector,
             cnot_multiple: [false; 2],
             synced,
             _subsciptions: _subscriptions,
          }
      }
+
+    fn connector_label(circuit: &Entity<Circuit>, cx: &App) -> Option<(GateId, String)> {
+        circuit.read(cx).selected_gate().filter(|gate| gate.has_connector())
+            .map(|gate| (gate.id(), gate.connector_label().to_string()))
+    }
 
      /// Reset the label field when the selected gate or its stored label changed.
      /// Other `Circuit` notifications leave unsaved typing alone.
@@ -66,6 +82,14 @@ impl GateSettingsView {
         let current = self.circuit.read(cx)
             .selected_gate()
             .map(|gate| (gate.id(), gate.label.clone()));
+        let current_connector = Self::connector_label(&self.circuit, cx);
+        if current_connector != self.synced_connector {
+            let label = current_connector.as_ref().map(|(_, label)| label.clone()).unwrap_or_default();
+            self.synced_connector = current_connector;
+            self.connector_label_input.update(cx, |input, cx| {
+                input.set_value(label, window, cx);
+            });
+        }
         if current == self.synced {
             return;
         }
@@ -94,7 +118,23 @@ impl GateSettingsView {
          self.update_strings(window, cx);
      }
 
-     /// Reacts to the Enter key in the label input.
+     fn commit_connector_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+         let text = self.connector_label_input.read(cx).value();
+         if self.synced_connector.is_some() && Self::connector_label(&self.circuit, cx) == self.synced_connector {
+             self.circuit.update(cx, |circuit, cx| {
+                 circuit.set_selected_connector_label(text.as_ref());
+                 cx.notify();
+             });
+         }
+         self.update_strings(window, cx);
+         let label = self.synced_connector.as_ref().map(|(_, label)| label.as_str()).unwrap_or_default();
+         if self.connector_label_input.read(cx).value().as_ref() != label {
+             let label = label.to_string();
+             self.connector_label_input.update(cx, |input, cx| input.set_value(label, window, cx));
+         }
+     }
+
+     /// Commit text fields on Enter or blur.
      fn on_input_event(
          &mut self,
          state: &Entity<InputState>,
@@ -104,15 +144,12 @@ impl GateSettingsView {
      ) {
          match event {
              InputEvent::Change => {},
-             InputEvent::PressEnter { secondary: _, .. } => {
-                 if state == &self.label_input {
-                     self.commit_label(window, cx);
-                 }
-             },
              InputEvent::Focus => {},
-             InputEvent::Blur => {
+             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                  if state == &self.label_input {
                      self.commit_label(window, cx);
+                 } else if state == &self.connector_label_input {
+                     self.commit_connector_label(window, cx);
                  }
              },
          }
@@ -429,6 +466,53 @@ impl GateSettingsView {
                 })))
     }
 
+    fn render_condition(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let circuit = self.circuit.read(cx);
+        let gate = circuit.selected_gate().expect("a gate is selected");
+        let gate_id = gate.id();
+        let current = gate.condition_source();
+        let none = Button::new("condition-none")
+            .label("Unconditional")
+            .selected(current.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_condition(gate_id, None, cx);
+                cx.stop_propagation();
+            }));
+        let candidates = circuit.condition_source_candidates();
+        let choices = candidates.iter().copied().enumerate()
+            .map(|(index, (source, result_wire, measured_wire, column))| {
+                let duplicate = candidates.iter().any(|&(other, wire, _, _)| wire == result_wire && other != source);
+                let label = if duplicate {
+                    format!("Classical wire {result_wire} (measurement wire {measured_wire}, column {column})")
+                } else {
+                    format!("Classical wire {result_wire}")
+                };
+                Button::new(("condition-source", index))
+                    .label(label)
+                    .tooltip(format!("Measurement on wire {measured_wire}, column {column}"))
+                    .selected(current == Some(source))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_condition(gate_id, Some(source), cx);
+                        cx.stop_propagation();
+                    }))
+            }).collect::<Vec<_>>();
+        v_flex().w_full().gap_1()
+            .child("Condition (runs when result is 1)")
+            .child(div().id("condition-scroll").w_full().min_w_0().flex()
+                .child(ButtonGroup::new("condition").small().compact().outline().flex_none()
+                    .child(none).children(choices))
+                .overflow_x_scrollbar())
+    }
+
+    fn set_condition(&mut self, gate_id: crate::utils::GateId, source: Option<crate::utils::GateId>, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |circuit, cx| {
+            if circuit.is_selected(gate_id) {
+                circuit.set_selected_condition_source(source);
+                cx.notify();
+            }
+        });
+    }
+
     fn route_result(&mut self, gate_id: crate::utils::GateId, wire: Option<usize>, cx: &mut Context<Self>) {
         self.circuit.update(cx, |circuit, cx| {
             if circuit.is_selected(gate_id) {
@@ -436,6 +520,12 @@ impl GateSettingsView {
                 cx.notify();
             }
         });
+    }
+
+    fn render_connector_label(&self, caption: &'static str) -> impl IntoElement {
+        v_flex().w_full().gap_1()
+            .child(caption)
+            .child(Input::new(&self.connector_label_input).cleanable(true))
     }
 
     /// Label text field and LaTeX switch for gates drawn as labelled boxes.
@@ -499,12 +589,14 @@ impl Render for GateSettingsView {
         let selected_id = selected_gate.id();
         let notice = circuit.operand_notice().cloned();
 
+        let has_condition = selected_gate.condition_source().is_some();
         let properties = match operation {
             GateType::Measurement => {
                 let output_reason = circuit.classical_output_disabled_reason(!classical_output);
                 v_flex().w_full().gap_2()
                 .child(self.render_result_wire(cx))
                 .children(has_result_wire.then(|| self.render_result_style(cx)))
+                .children(has_result_wire.then(|| self.render_connector_label("Result label")))
                 .child(h_flex().w_full().justify_between().child("Classical output")
                     .child(Switch::new("classical-output-switch").small().checked(classical_output)
                         .disabled(output_reason.is_some())
@@ -523,6 +615,12 @@ impl Render for GateSettingsView {
                 .child(self.render_label_controls(render_latex, cx))
                 .into_any_element(),
             GateType::MultiQubit => self.render_block_operands(notice, cx).into_any_element(),
+            GateType::SingleQubit => v_flex().w_full().gap_2()
+                .child(self.render_condition(cx))
+                .children(has_condition.then(|| self.render_connector_label("Condition label")))
+                .child(self.render_label_controls(render_latex, cx))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
+                .into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 
