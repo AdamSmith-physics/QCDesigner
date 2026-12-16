@@ -64,7 +64,9 @@
 //!   single-qubit gate is identified by its label, as is a Reset, whose label is
 //!   the state it restarts in. A Reset label (after trimming) is read as `0`,
 //!   `|0>`, `|0\rangle`, `|0⟩`, `\ket{0}` or `\ket0` (or empty) for the zero
-//!   state, likewise `1` for `x`, `+` for `h` and `-` for `x` then `h`.
+//!   state, likewise `1` for `x`, `+` for `h` and `-` for `x` then `h`. Whitespace
+//!   is ignored, `\left|`, `\vert` and similar count as `|`, and `〉` and U+2212
+//!   are accepted; matching is case-sensitive.
 //!
 //! # Refusals
 //!
@@ -130,13 +132,39 @@ fn single_qubit_name(label: &str) -> Option<&'static str> {
 
 /// The gates that follow `reset` to prepare the state a Reset's label names, or
 /// `None` when the label is not one of |0>, |1>, |+> and |->. An empty label
-/// means |0>.
+/// means |0>. All whitespace is ignored, `\left|`, `\right|`, `\vert`, `\lvert`
+/// and `\rvert` count as `|`, `\right\rangle` as `\rangle`, and `〉` and U+2212
+/// are accepted as a ket closer and a minus sign. Matching is case-sensitive.
 fn reset_state(label: &str) -> Option<&'static [&'static str]> {
-    Some(match label {
-        "" | "0" | r"|0\rangle" | "|0⟩" | r"\ket{0}" | r"\ket0" | "|0>" => &[],
-        "1" | r"|1\rangle" | "|1⟩" | r"\ket{1}" | r"\ket1" | "|1>" => &["x"],
-        "+" | r"|+\rangle" | "|+⟩" | r"\ket{+}" | "|+>" => &["h"],
-        "-" | r"|-\rangle" | "|-⟩" | r"\ket{-}" | "|->" => &["x", "h"],
+    let mut text: String = label.chars().filter(|c| !c.is_whitespace()).collect();
+    for (from, to) in [
+        (r"\left|", "|"),
+        (r"\right|", "|"),
+        (r"\lvert", "|"),
+        (r"\rvert", "|"),
+        (r"\vert", "|"),
+        (r"\right\rangle", r"\rangle"),
+        ("\u{3009}", "\u{27E9}"),
+        ("\u{2212}", "-"),
+    ] {
+        text = text.replace(from, to);
+    }
+    let state = if text.is_empty() {
+        "0"
+    } else if let Some(rest) = text.strip_prefix(r"\ket") {
+        rest.strip_prefix('{').and_then(|r| r.strip_suffix('}')).unwrap_or(rest)
+    } else if let Some(rest) = text.strip_prefix('|') {
+        rest.strip_suffix('>')
+            .or_else(|| rest.strip_suffix(r"\rangle"))
+            .or_else(|| rest.strip_suffix('\u{27E9}'))?
+    } else {
+        &text
+    };
+    Some(match state {
+        "0" => &[],
+        "1" => &["x"],
+        "+" => &["h"],
+        "-" => &["x", "h"],
         _ => return None,
     })
 }
@@ -227,7 +255,10 @@ pub fn export_openqasm(document: &CircuitDocument) -> Result<String, QasmError> 
     }
 
     let mut out = String::from("OPENQASM 3.0;\n");
-    out.push_str("// Exported by QCDesigner. q[k] is the k-th quantum wire from the top (counting from 0), with the exceptions listed below.\n");
+    let exceptions = registers.qubits.iter().enumerate().any(|(wire, qubit)| qubit.is_some_and(|index| index != wire))
+        || registers.bits.iter().any(Option::is_some);
+    out.push_str("// Exported by QCDesigner. q[k] is the k-th quantum wire from the top (counting from 0)");
+    out.push_str(if exceptions { ", with the exceptions listed below.\n" } else { ".\n" });
     for (wire, qubit) in registers.qubits.iter().enumerate() {
         if let Some(index) = qubit.filter(|&index| index != wire) {
             out.push_str(&format!("// q[{index}] is circuit wire {} (counted from 1).\n", wire + 1));
@@ -536,10 +567,10 @@ mod tests {
 
     #[test]
     fn reset_label_selects_the_prepared_state() {
-        let zero = [r"|0\rangle", "|0⟩", r"\ket{0}", r"\ket0", "|0>", "0", "", "  0 "];
-        let one = ["1", r"|1\rangle", "|1⟩", r"\ket{1}", r"\ket1", "|1>"];
-        let plus = ["+", r"|+\rangle", "|+⟩", r"\ket{+}", "|+>"];
-        let minus = ["-", r"|-\rangle", "|-⟩", r"\ket{-}", "|->"];
+        let zero = [r"|0\rangle", "|0⟩", "|0〉", r"\ket{0}", r"\ket0", "|0>", "0", "", "  0 ", r"\ket{ 0 }", r"\left|0\right\rangle", r"\vert 0\rangle", r"\lvert0\rangle"];
+        let one = ["1", r"|1\rangle", "|1⟩", r"\ket{1}", r"\ket1", "|1>", r"| 1 \rangle", r"\rvert1\rangle"];
+        let plus = ["+", r"|+\rangle", "|+⟩", r"\ket{+}", r"\ket+", "|+>", "| + >", "|+〉"];
+        let minus = ["-", "−", r"|-\rangle", "|−⟩", "|-〉", r"\ket{-}", r"\ket-", r"\ket{−}", "|->", r"\left| - \right\rangle"];
         for label in zero {
             assert_eq!(reset_body(label), ["reset q[0];"], "{label:?}");
         }
@@ -561,6 +592,15 @@ mod tests {
         let e = error(&d);
         assert_eq!((e.feature.as_str(), e.column, e.wire), ("Reset", 2, 2));
         assert!(e.reason.contains(r"|\psi\rangle"), "{}", e.reason);
+    }
+
+    #[test]
+    fn reset_labels_are_case_sensitive_and_must_be_well_formed() {
+        for label in [r"\KET0", r"\ket{0", "|0", r"|0\rangl", "|00>", r"\ket{}", "||", r"\psi", "O"] {
+            let mut d = doc(1, 2);
+            d.place(GateType::Reset, 0, vec![0], label).unwrap();
+            assert!(export_openqasm(&d).is_err(), "{label:?}");
+        }
     }
 
     #[test]
