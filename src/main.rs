@@ -1,3 +1,6 @@
+// Release builds on Windows use the GUI subsystem so no console window opens.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // --- Crate modules ---
 mod views;
 mod assets;
