@@ -35,7 +35,7 @@ fn main() {
         .run(move |cx| {
             // This must be called before using any GPUI Kit / Component features.
             gpui_kit::init(cx);
-            if let Err(error) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(fonts::bundled_font_data())]) {
+            if let Err(error) = fonts::register_bundled(cx.text_system()) {
                 eprintln!("Could not register the bundled text font: {error}");
             }
             theme::install(cx);
