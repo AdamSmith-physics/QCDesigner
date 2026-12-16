@@ -511,6 +511,7 @@ impl Render for GateSettingsView {
                         .when_some(output_reason.clone(), |switch, reason| switch.tooltip(reason))
                         .on_click(cx.listener(|this, checked: &bool, _window, cx| { let checked = *checked; this.circuit.update(cx, |c, cx| { c.set_selected_classical_output(checked); cx.notify(); }); }))))
                 .children(output_reason.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
                 .into_any_element()
             }
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
