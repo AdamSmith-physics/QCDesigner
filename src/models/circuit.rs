@@ -446,7 +446,7 @@ impl Circuit {
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
             PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
-            PlacementError::InvalidConditionSource => "Choose an earlier routed measurement whose result has not been overwritten.".into(),
+            PlacementError::InvalidConditionSource => "Choose an earlier measurement routed to a classical wire.".into(),
             PlacementError::Occupied => {
                 "That would cross another gate in this column. Move or delete it first.".into()
             }

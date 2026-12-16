@@ -1,6 +1,6 @@
 # QCDesigner development roadmap
 
-**Measurement feedback.** Task 068 lets a single-qubit gate run when an earlier routed measurement returns 1. The inspector, canvas, SVG and Quantikz show the condition, and project version 10 preserves it. [Issue #68](https://github.com/AdamSmith-physics/QCDesigner/issues/68)
+**Measurement feedback.** Task 068 lets a single-qubit gate run when an earlier routed measurement returns 1. The inspector, canvas, SVG and Quantikz show the condition. Project version 10 introduced saved conditions, and version 11 also stores optional result and condition labels. [Issue #68](https://github.com/AdamSmith-physics/QCDesigner/issues/68)
 
 **Parallel export work.** PNG, JPEG and PDF use the existing SVG figure as their source. [Issue #57](https://github.com/AdamSmith-physics/QCDesigner/issues/57) [Issue #60](https://github.com/AdamSmith-physics/QCDesigner/issues/60)
 
