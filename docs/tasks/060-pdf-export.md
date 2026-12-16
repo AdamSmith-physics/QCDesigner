@@ -12,7 +12,7 @@ Add PDF to the Export menu next to SVG, PNG and JPEG. Convert the generated SVG 
 
 - [ ] "PDF" appears in the Export menu with the default filename `circuit.pdf` and goes through the same save-sheet, error and cancellation path as the other figure formats.
 - [ ] The PDF is one page whose size matches the SVG's logical size (one SVG pixel is one PDF point), cropped exactly like the SVG, with a transparent background and no selection or editing chrome.
-- [ ] Output is vector. Plain-text labels use embedded, selectable fonts and LaTeX labels stay crisp when zoomed; no rasterised circuit content.
+- [ ] Output is vector. Plain-text labels use embedded, selectable fonts and LaTeX labels stay crisp when zoomed; no rasterised circuit content. A figure containing emoji converts its text to outlines and images instead, because colour emoji fonts are bitmap-only and vanish from an embedded font (those labels are not selectable).
 - [ ] Conversion and writing run off the UI thread after the destination is chosen, like PNG and JPEG, and an existing file is only replaced once the PDF is fully written (same-directory temporary file).
 - [ ] Failure, such as an unparsable SVG, is reported as an error and leaves an existing export unchanged.
 - [ ] SVG, PNG, JPEG and Quantikz export are unchanged.
