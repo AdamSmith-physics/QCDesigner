@@ -14,7 +14,7 @@ use crate::{
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
 
-enum Label {
+pub(crate) enum Label {
     Text {
         family: String,
         lines: Vec<TextLine>,
@@ -312,7 +312,7 @@ fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
 }
 
 #[cfg(test)]
-fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Result<String> {
+pub(crate) fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Result<String> {
     write_svg_labeled(document, labels, &HashMap::new())
 }
 

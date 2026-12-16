@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use gpui_kit::component::{Disableable, Selectable, button::Button};
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
@@ -435,7 +436,37 @@ impl Render for CircuitView {
         });
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
-        let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
+        // One toggle past the last column of each wire, centred on the wire. It is an
+        // editing control only: it sits in the editor grid and never reaches the exports.
+        let end_toggles = (0..num_rows).map(|wire| {
+            let end_state = circuit.wire_end_state(wire);
+            let label_classical = document.is_classical_wire(wire);
+            let reason = circuit.wire_end_disabled_reason(wire);
+            let text = match end_state {
+                crate::utils::WireState::Classical => "C",
+                crate::utils::WireState::Quantum => "Q",
+                crate::utils::WireState::Inactive => "End",
+            };
+            let tooltip: SharedString = reason.clone().unwrap_or_else(|| if label_classical { "Switch to quantum".into() } else { "Switch to classical".into() });
+            let on_toggle = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
+                    circ.set_wire_classical(wire, !label_classical);
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            });
+            Button::new(("wire-end-toggle", wire))
+                .label(text)
+                .selected(end_state == crate::utils::WireState::Classical)
+                .disabled(reason.is_some())
+                .tooltip(tooltip)
+                .w(px(render_settings.gate_size))
+                .h(px(render_settings.gate_size))
+                .on_click(on_toggle)
+                .into_any_element()
+        }).collect::<Vec<_>>();
+        let end_toggle_column = div().flex().flex_col().items_center().gap(px(render_settings.row_gap)).children(end_toggles);
+        let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs).child(end_toggle_column);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
         let content = div()
