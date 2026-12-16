@@ -500,7 +500,16 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                     let paths = crate::components::measurement_meter_paths(sw);
                     writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24">{paths}</svg>"#).unwrap();
                 } else {
-                    write_box(&mut svg, Rect { x, y, width, height }, &settings);
+                    let bounds = Rect { x, y, width, height };
+                    if let Some(wire) = gates_by_id.get(&gate.id).and_then(|gate| document.condition_wire(gate)) {
+                        let connector = crate::layout::feedback_connector(&settings, bounds, layout.wire_ys[wire]);
+                        for Rect { x, y, width, height } in connector.rails {
+                            writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
+                        }
+                        let crate::layout::Point { x, y } = connector.control;
+                        writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{}"/>"#, connector.radius).unwrap();
+                    }
+                    write_box(&mut svg, bounds, &settings);
                     if let Some(label) = labels.get(&gate.id) {
                         label.write(&mut svg, index, x + width / 2.0, y + height / 2.0, settings.gate_label_font_size())?;
                     }
@@ -597,19 +606,6 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
             }
         }
-    }
-    // Classical feedback controls are drawn over the ordinary single-qubit gate
-    // geometry so long labels retain their natural box width.
-    for placed in &layout.gates {
-        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
-        let Some(source_id) = gate.condition_source() else { continue };
-        let Some(source) = document.gate(source_id) else { continue };
-        let Some(dest) = source.result_wire() else { continue };
-        let GateShape::Box(bounds) = placed.shape else { continue };
-        let x = bounds.x + bounds.width / 2.0;
-        let y = layout.wire_ys[dest];
-        let r = settings.gate_size * 0.12;
-        writeln!(svg, r#"<path d="M{x} {y}V{}" stroke="black" stroke-width="{stroke}"/><circle cx="{x}" cy="{y}" r="{r}"/>"#, bounds.y + bounds.height / 2.0).unwrap();
     }
     for wire in 0..document.rows() {
         if let Some(label) = wire_labels.get(&wire) {
@@ -1425,6 +1421,50 @@ mod tests {
                     .descendants()
                     .any(|node| node.attribute("id") == Some(id))
             );
+        }
+    }
+
+    #[test]
+    fn feedback_svg_keeps_the_gate_box_and_draws_a_clickable_control_in_both_directions() {
+        let _guard = lock_ids();
+        for (operand, control) in [(0, 3), (3, 0)] {
+            let mut document = CircuitDocument::new(4, 3).unwrap();
+            document.set_wire_classical(control, true);
+            let source = document.place(GateType::Measurement, 0, vec![1], "").unwrap();
+            document.set_result_wire(source, Some(control)).unwrap();
+            let target = document.place(GateType::SingleQubit, 2, vec![operand], "Wide feedback gate").unwrap();
+            let label_size = LabelSize { width: 120.0, height: 18.0 };
+            let sizes = HashMap::from([(target, label_size)]);
+            let labels = HashMap::from([(target, Label::Text {
+                family: "serif".into(),
+                lines: vec![TextLine { text: "Wide feedback gate".into(), width: label_size.width, baseline: 14.0 }],
+                line_height: label_size.height,
+            })]);
+
+            let unconditional = crate::layout::layout(&document, &sizes);
+            document.set_condition_source(target, Some(source)).unwrap();
+            let layout = crate::layout::layout(&document, &sizes);
+            let GateShape::Box(gate) = layout.gates[1].shape else { panic!("expected gate box") };
+            let GateShape::Box(plain) = unconditional.gates[1].shape else { panic!("expected gate box") };
+            assert_eq!(gate, plain);
+            assert!(gate.width > layout.render_settings.gate_size);
+            let centre = gate.x + gate.width / 2.0;
+            let control_y = layout.wire_ys[control];
+            let edge = if control < operand { gate.y } else { gate.y + gate.height };
+            assert_eq!(layout.gate_at_point(crate::layout::Point { x: centre, y: control_y }), Some(target));
+            assert_eq!(layout.gate_at_point(crate::layout::Point { x: centre, y: (edge + control_y) / 2.0 }), Some(target));
+
+            let svg = write_svg(&document, &labels).unwrap();
+            let xml = Document::parse(&svg).unwrap();
+            let number = |node: roxmltree::Node, attr| node.attribute(attr).and_then(|value| value.parse::<f32>().ok());
+            assert!(xml.descendants().any(|node| node.has_tag_name("circle")
+                && number(node, "cx") == Some(centre) && number(node, "cy") == Some(control_y)));
+            let rails: Vec<_> = xml.descendants().filter(|node| node.has_tag_name("rect")
+                && number(*node, "y") == Some(control_y.min(edge))
+                && number(*node, "height") == Some((control_y - edge).abs())).collect();
+            assert_eq!(rails.len(), 2);
+            assert!(number(rails[0], "x").unwrap() < centre);
+            assert!(number(rails[1], "x").unwrap() > centre);
         }
     }
 

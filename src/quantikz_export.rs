@@ -188,9 +188,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         match gate.operation() {
             GateType::SingleQubit => {
                 put(operands[0], format!(r"\gate{{{label}}}"));
-                if let Some(source_id) = gate.condition_source() {
-                    let source = document.gate(source_id).ok_or_else(|| unsupported(gate, operands[0], "has an invalid measurement condition"))?;
-                    let wire = source.result_wire().ok_or_else(|| unsupported(gate, operands[0], "has an unrouted measurement condition"))?;
+                if let Some(wire) = document.condition_wire(gate) {
                     let offset = operands[0] as isize - wire as isize;
                     put(wire, format!(r"\ctrl[vertical wire=c]{{{offset}}}"));
                 }
@@ -697,15 +695,24 @@ mod tests {
             eprintln!("skipping: pdflatex or quantikz.sty not available");
             return;
         };
-        let mut d = doc(4, 6);
+        let mut d = doc(6, 8);
+        d.set_wire_classical(4, true);
         d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
         d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         d.place_cnot(1, vec![0, 1, 2], 2, "").unwrap();
         d.place(GateType::Swap, 2, vec![0, 3], "").unwrap();
         d.place(GateType::CZ, 3, vec![1, 2], "").unwrap();
         d.place(GateType::MultiQubit, 4, vec![0, 1], "U").unwrap();
-        d.place(GateType::Measurement, 5, vec![2], "").unwrap();
+        let measurement = d.place(GateType::Measurement, 5, vec![2], "").unwrap();
+        d.set_result_wire(measurement, Some(4)).unwrap();
+        let above = d.place(GateType::SingleQubit, 6, vec![0], "X").unwrap();
+        d.set_condition_source(above, Some(measurement)).unwrap();
+        let below = d.place(GateType::SingleQubit, 7, vec![5], "Z").unwrap();
+        d.set_condition_source(below, Some(measurement)).unwrap();
         let source = export_quantikz(&d).unwrap();
+        assert!(source.contains(r"\ctrl[vertical wire=c]{-4}"));
+        assert!(source.contains(r"\ctrl[vertical wire=c]{1}"));
+
         let dir = tempfile::tempdir().unwrap();
         let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
         std::fs::write(dir.path().join("c.tex"), tex).unwrap();

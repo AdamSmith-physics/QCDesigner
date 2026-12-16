@@ -393,7 +393,7 @@ impl Circuit {
         let mut start = 0;
         let mut end = self.document.rows() - 1;
         for other in self.document.gates().filter(|other| other.id() != gate.id() && other.column() == gate.column()) {
-            let other_span = other.span();
+            let other_span = self.document.gate_span(other);
             if other_span.end() < span.start() {
                 start = start.max(other_span.end() + 1);
             } else if other_span.start() > span.end() {
@@ -445,6 +445,8 @@ impl Circuit {
             PlacementError::OutsideGrid => "That wire is outside the circuit.".into(),
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
+            PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
+            PlacementError::OverwritesConditionSource => "This wire carries a result used by a later gate’s measurement condition.".into(),
             PlacementError::InvalidConditionSource => "Choose an earlier routed measurement whose result has not been overwritten.".into(),
             PlacementError::Occupied => {
                 "That would cross another gate in this column. Move or delete it first.".into()
@@ -474,7 +476,7 @@ impl Circuit {
         for neighbor in self.document.gates().filter(|other| {
             other.id() != gate.id() && other.column() == gate.column()
         }) {
-            let other_span = neighbor.span();
+            let other_span = self.document.gate_span(neighbor);
             if other_span.end() < span.start() {
                 start = start.max(other_span.end() + 1);
             } else {
@@ -1007,6 +1009,24 @@ mod tests {
         let plain = circuit.place_pending_gate(GateType::Measurement, "").unwrap();
         assert!(circuit.document().gate(plain).unwrap().classical_output());
         assert_eq!(circuit.history.undo_len(), steps + 2);
+    }
+
+    #[test]
+    fn selecting_and_clearing_feedback_are_undoable_with_selection() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document.set_wire_classical(2, true);
+        let source = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_result_wire(source, Some(2)).unwrap();
+        let target = placed(&mut circuit, 1, 2, "X");
+        assert_round_trip(&mut circuit, |c| c.set_selected_condition_source(Some(source)));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().id(), target);
+        assert_eq!(circuit.selected_gate().unwrap().condition_source(), Some(source));
+        assert_round_trip(&mut circuit, |c| c.set_selected_condition_source(None));
+        assert_eq!(circuit.selected_gate().unwrap().condition_source(), Some(source));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().condition_source(), None);
     }
 
     #[test]

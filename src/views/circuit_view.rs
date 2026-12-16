@@ -143,7 +143,7 @@ impl Render for CircuitView {
                 match document.gate_at(coord) {
                     // A multi-row gate is one element at the top row of its
                     // span; the rows it covers get no element of their own.
-                    Some(gate) if *gate.span().start() != row => {}
+                    Some(gate) if *document.gate_span(gate).start() != row => {}
                     Some(gate) => {
                         let gate_id = gate.id();
                         let on_click = cx.listener(move |this: &mut CircuitView, _, _, cx| {
@@ -159,14 +159,15 @@ impl Render for CircuitView {
                         let is_selected = circuit.is_selected(gate_id);
                         let connected = gate.operation().has_connection_style();
                         let operands = gate.operands().to_vec();
-                        let span = gate.span();
+                        let span = document.gate_span(gate);
                         let style = gate.connection_style();
                         let is_measurement = *gate.operation() == GateType::Measurement;
                         let measurement_has_output = is_measurement && gate.classical_output();
                         let measurement_row = gate.operands()[0];
                         let result_wire = if is_measurement { gate.result_wire() } else { None };
                         let result_style = gate.result_style();
-                        let on_connector_click = result_wire.map(|_| cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                        let condition_wire = document.condition_wire(gate);
+                        let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, _, _, cx| {
                             this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                                 circ.select_gate(gate_id);
                                 cx.notify();
@@ -202,9 +203,12 @@ impl Render for CircuitView {
                                 on_click,
                             ),
                         };
-                        let element = match (result_wire, on_connector_click) {
-                            (Some(dest), Some(on_connector_click)) => {
+                        let element = match (result_wire, condition_wire, on_connector_click) {
+                            (Some(dest), _, Some(on_connector_click)) => {
                                 result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
+                            }
+                            (_, Some(control), Some(on_connector_click)) => {
+                                feedback_connector_element(&render_settings, element, row * num_cols + col, measurement_row, control, span.clone(), on_connector_click)
                             }
                             _ => element,
                         };
@@ -401,6 +405,42 @@ impl Render for CircuitView {
     }
 }
 
+
+/// Keep the gate in flow so its label determines the column width.
+fn feedback_connector_element(
+    settings: &crate::models::RenderSettings,
+    gate: AnyElement,
+    id: usize,
+    operand: usize,
+    control: usize,
+    span: std::ops::RangeInclusive<usize>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let pitch = layout::row_pitch(settings);
+    let size = settings.gate_size;
+    let gate_top = (operand - span.start()) as f32 * pitch;
+    let control_y = (control - span.start()) as f32 * pitch + size / 2.0;
+    let bounds = layout::Rect { x: 0.0, y: gate_top, width: size, height: size };
+    let connector = layout::feedback_connector(settings, bounds, control_y);
+    let hit = connector.hit_bounds;
+    let rail = |rail: layout::Rect| div().absolute()
+        .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
+        .w(px(rail.width)).h(px(rail.height)).bg(BUTTON_FG);
+
+    div().relative().flex_none().flex().flex_col()
+        .h(px(layout::span_height(settings, span.count())))
+        .pt(px(gate_top))
+        .child(gate)
+        .child(div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
+            .child(div().id(("measurement-condition", id)).relative()
+                .w(px(hit.width)).h(px(hit.height)).cursor_pointer().on_click(on_click)
+                .children(connector.rails.map(rail))
+                .child(div().absolute()
+                    .left(px(connector.control.x - connector.radius - hit.x))
+                    .top(px(connector.control.y - connector.radius - hit.y))
+                    .size(px(2.0 * connector.radius)).rounded_full().bg(BUTTON_FG))))
+        .into_any_element()
+}
 
 /// A routed measurement is one element spanning every row from the measured
 /// wire to its result wire: the meter sits on its own row and a double-rail

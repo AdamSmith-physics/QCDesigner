@@ -160,6 +160,35 @@ pub struct ResultConnector {
     pub arrow: Option<ArrowHead>,
 }
 
+/// The two classical rails and filled control dot of a conditioned gate.
+pub struct FeedbackConnector {
+    pub rails: [Rect; 2],
+    pub control: Point,
+    pub radius: f32,
+    pub hit_bounds: Rect,
+}
+
+pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: f32) -> FeedbackConnector {
+    let x = gate_box.x + gate_box.width / 2.0;
+    let edge = if control_y < gate_box.y { gate_box.y } else { gate_box.y + gate_box.height };
+    let top = control_y.min(edge);
+    let height = (control_y - edge).abs();
+    let (offset, stroke) = classical_rail_geometry(settings);
+    let radius = (settings.gate_size * 0.12).max(offset + stroke / 2.0);
+    let hit_half_width = radius.max(3.0);
+    FeedbackConnector {
+        rails: [-offset, offset].map(|dx| Rect { x: x + dx - stroke / 2.0, y: top, width: stroke, height }),
+        control: Point { x, y: control_y },
+        radius,
+        hit_bounds: Rect {
+            x: x - hit_half_width,
+            y: top.min(control_y - radius),
+            width: 2.0 * hit_half_width,
+            height: edge.max(control_y + radius) - top.min(control_y - radius),
+        },
+    }
+}
+
 /// Arrowhead length as a fraction of `gate_size`.
 const RESULT_ARROW_LENGTH_FRAC: f32 = 0.24;
 /// Arrowhead half-width as a fraction of `gate_size`.
@@ -708,6 +737,10 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
                 height: if measurement { gs } else { span_height(settings, gate.span().count()) },
             };
             hit_regions.push((rect, gate.id()));
+            if let Some(wire) = document.condition_wire(gate) {
+                let control_y = wire as f32 * pitch + gs / 2.0;
+                hit_regions.push((feedback_connector(settings, rect, control_y).hit_bounds, gate.id()));
+            }
             if measurement && gate.result_wire().is_some() {
                 // The connector selects the measurement too.
                 let (offset, stroke) = classical_rail_geometry_for(gs, settings.line_thickness);

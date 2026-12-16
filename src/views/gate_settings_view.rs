@@ -432,17 +432,40 @@ impl GateSettingsView {
     fn render_condition(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
         let gate = circuit.selected_gate().expect("a gate is selected");
+        let gate_id = gate.id();
         let current = gate.condition_source();
-        let none = Button::new("condition-none").label("Unconditional").selected(current.is_none()).on_click(cx.listener(move |this, _, _, cx| {
-            this.circuit.update(cx, |c, cx| { c.set_selected_condition_source(None); cx.notify(); }); cx.stop_propagation();
-        }));
-        let choices = circuit.condition_source_candidates().into_iter().enumerate().map(|(index, (source, wire, column))| {
-            Button::new(("condition-source", index)).label(format!("wire {wire}, column {column}")).selected(current == Some(source)).on_click(cx.listener(move |this, _, _, cx| {
-                this.circuit.update(cx, |c, cx| { c.set_selected_condition_source(Some(source)); cx.notify(); }); cx.stop_propagation();
-            }))
-        }).collect::<Vec<_>>();
-        v_flex().w_full().gap_1().child("Condition (runs when result is 1)")
-            .child(ButtonGroup::new("condition").small().compact().outline().children([none]).children(choices))
+        let none = Button::new("condition-none")
+            .label("Unconditional")
+            .selected(current.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_condition(gate_id, None, cx);
+                cx.stop_propagation();
+            }));
+        let choices = circuit.condition_source_candidates().into_iter().enumerate()
+            .map(|(index, (source, wire, column))| {
+                Button::new(("condition-source", index))
+                    .label(format!("Wire {wire}, column {column}"))
+                    .selected(current == Some(source))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_condition(gate_id, Some(source), cx);
+                        cx.stop_propagation();
+                    }))
+            }).collect::<Vec<_>>();
+        v_flex().w_full().gap_1()
+            .child("Condition (runs when result is 1)")
+            .child(div().id("condition-scroll").w_full().min_w_0().flex()
+                .child(ButtonGroup::new("condition").small().compact().outline().flex_none()
+                    .child(none).children(choices))
+                .overflow_x_scrollbar())
+    }
+
+    fn set_condition(&mut self, gate_id: crate::utils::GateId, source: Option<crate::utils::GateId>, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |circuit, cx| {
+            if circuit.is_selected(gate_id) {
+                circuit.set_selected_condition_source(source);
+                cx.notify();
+            }
+        });
     }
 
     fn route_result(&mut self, gate_id: crate::utils::GateId, wire: Option<usize>, cx: &mut Context<Self>) {
@@ -539,7 +562,11 @@ impl Render for GateSettingsView {
                 .child(self.render_label_controls(render_latex, cx))
                 .into_any_element(),
             GateType::MultiQubit => self.render_block_operands(notice, cx).into_any_element(),
-            GateType::SingleQubit => v_flex().w_full().gap_2().child(self.render_condition(cx)).child(self.render_label_controls(render_latex, cx)).into_any_element(),
+            GateType::SingleQubit => v_flex().w_full().gap_2()
+                .child(self.render_condition(cx))
+                .child(self.render_label_controls(render_latex, cx))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
+                .into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 
