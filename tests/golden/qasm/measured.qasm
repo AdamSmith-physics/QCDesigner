@@ -1,5 +1,5 @@
 OPENQASM 3.0;
-// Exported by QCDesigner. Qubit order: the top wire of the circuit is q[0], the next wire q[1], and so on.
+// Exported by QCDesigner. q[k] is the k-th quantum wire from the top (counting from 0), with the exceptions listed below.
 // c[0] is circuit wire 3 (counted from 1).
 include "stdgates.inc";
 

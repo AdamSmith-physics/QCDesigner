@@ -31,7 +31,10 @@
 //! | CNOT with several targets | one statement per target (the controls are unchanged, so the result is the same) |
 //! | SWAP, whatever its drawing style | `swap q[a], q[b];` |
 //! | CZ | `cz q[a], q[b];` |
-//! | Reset | `reset q[i];` |
+//! | Reset, label meaning \|0> (or empty) | `reset q[i];` |
+//! | Reset, label meaning \|1> | `reset q[i];` then `x q[i];` |
+//! | Reset, label meaning \|+> | `reset q[i];` then `h q[i];` |
+//! | Reset, label meaning \|-> | `reset q[i];`, `x q[i];` then `h q[i];` |
 //! | Measurement | `c[j] = measure q[i];` |
 //! | A measurement with a routed result (whatever its output mode or result style) | `c[dest] = measure q[i];`, the destination wire's bit |
 //! | A gate conditioned on a routed measurement | `if (c[j]) { ... }` around its statements |
@@ -40,23 +43,28 @@
 //! the program. A control wire with several measurements into the same bit
 //! overwrites it, so a conditioned gate is refused when a later measurement has
 //! replaced the bit it depends on. A Join result style is exported as the same
-//! plain write.
+//! plain write. Deliberately, two measurements routed to one classical wire (for
+//! example with a Join style) both write that wire's single bit, and the later
+//! one overwrites the earlier; no separate bit is created for each.
 //!
 //! # Wire timeline
 //!
 //! A wire is quantum until a meter with classical output makes it classical (from
 //! the next column) or a meter that ends it makes it inactive. A Reset starts a
-//! wire again in its own column; it is exported as `reset q[i];` even on a wire
-//! that has ended. The program has no statement for a wire ending, because the
+//! wire again in its own column; it is exported as `reset q[i];` (followed by
+//! gates preparing the labelled state) even on a wire that has ended. The program has no statement for a wire ending, because the
 //! qubit still exists.
 //!
 //! # Not exported
 //!
 //! * Gate and connector text labels, wire labels, LaTeX settings, connection and
-//!   swap styles, and meter result styles are cosmetic and are not exported. A
-//!   single-qubit gate is identified by its label, as the one exception. A Reset
-//!   label (the state drawn at the restart) is not exported: a Reset is always
-//!   `reset q[i];`, which prepares the zero state.
+//!   swap styles, and meter result styles are cosmetic and are not exported.
+//!   Wire labels, including ones showing an input state such as `|1>`, are
+//!   cosmetic: the program always starts every qubit in the zero state. A
+//!   single-qubit gate is identified by its label, as is a Reset, whose label is
+//!   the state it restarts in. A Reset label (after trimming) is read as `0`,
+//!   `|0>`, `|0\rangle`, `|0⟩`, `\ket{0}` or `\ket0` (or empty) for the zero
+//!   state, likewise `1` for `x`, `+` for `h` and `-` for `x` then `h`.
 //!
 //! # Refusals
 //!
@@ -71,6 +79,7 @@
 //! * A gate on a wire that is classical or has ended at that column, a Reset on a
 //!   classical wire, and a measurement result routed to a wire that is not
 //!   classical there (possible only in files that bypass the editor's checks).
+//! * A Reset whose label is not one of the states above.
 //! * A gate conditioned on a measurement whose bit a later measurement has overwritten.
 
 use std::fmt;
@@ -115,6 +124,19 @@ fn single_qubit_name(label: &str) -> Option<&'static str> {
         "Z" => "z",
         "S" => "s",
         "T" => "t",
+        _ => return None,
+    })
+}
+
+/// The gates that follow `reset` to prepare the state a Reset's label names, or
+/// `None` when the label is not one of |0>, |1>, |+> and |->. An empty label
+/// means |0>.
+fn reset_state(label: &str) -> Option<&'static [&'static str]> {
+    Some(match label {
+        "" | "0" | r"|0\rangle" | "|0⟩" | r"\ket{0}" | r"\ket0" | "|0>" => &[],
+        "1" | r"|1\rangle" | "|1⟩" | r"\ket{1}" | r"\ket1" | "|1>" => &["x"],
+        "+" | r"|+\rangle" | "|+⟩" | r"\ket{+}" | "|+>" => &["h"],
+        "-" | r"|-\rangle" | "|-⟩" | r"\ket{-}" | "|->" => &["x", "h"],
         _ => return None,
     })
 }
@@ -205,7 +227,7 @@ pub fn export_openqasm(document: &CircuitDocument) -> Result<String, QasmError> 
     }
 
     let mut out = String::from("OPENQASM 3.0;\n");
-    out.push_str("// Exported by QCDesigner. Qubit order: the top wire of the circuit is q[0], the next wire q[1], and so on.\n");
+    out.push_str("// Exported by QCDesigner. q[k] is the k-th quantum wire from the top (counting from 0), with the exceptions listed below.\n");
     for (wire, qubit) in registers.qubits.iter().enumerate() {
         if let Some(index) = qubit.filter(|&index| index != wire) {
             out.push_str(&format!("// q[{index}] is circuit wire {} (counted from 1).\n", wire + 1));
@@ -306,7 +328,21 @@ fn statements(
         }
         GateType::Swap => vec![format!("swap {}, {};", q(operands[0])?, q(operands[1])?)],
         GateType::CZ => vec![format!("cz {}, {};", q(operands[0])?, q(operands[1])?)],
-        GateType::Reset => vec![format!("reset {};", q(operands[0])?)],
+        GateType::Reset => {
+            let label = gate.label.trim();
+            let Some(prepare) = reset_state(label) else {
+                return Err(refuse(
+                    gate,
+                    "Reset".into(),
+                    operands[0],
+                    &format!("restarts the wire in the state \"{label}\", which is not |0>, |1>, |+> or |->; only those are exported"),
+                ));
+            };
+            let target = q(operands[0])?;
+            let mut lines = vec![format!("reset {target};")];
+            lines.extend(prepare.iter().map(|name| format!("{name} {target};")));
+            lines
+        }
         GateType::Measurement => {
             let wire = operands[0];
             let source = q(wire)?;
@@ -383,7 +419,7 @@ mod tests {
         assert!(text.ends_with('\n') && !text.ends_with("\n\n"));
         assert!(text.starts_with("OPENQASM 3.0;\n"));
         assert!(text.contains("include \"stdgates.inc\";"));
-        assert!(text.contains("top wire of the circuit is q[0]"));
+        assert!(text.contains("q[k] is the k-th quantum wire from the top"));
         assert_eq!(body(&d), ["x q[0];", "h q[1];"]);
     }
 
@@ -490,6 +526,46 @@ mod tests {
         d.place(GateType::Reset, 1, vec![0], "0").unwrap();
         d.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
         assert_eq!(body(&d), ["c[0] = measure q[0];", "reset q[0];", "h q[0];"]);
+    }
+
+    fn reset_body(label: &str) -> Vec<String> {
+        let mut d = doc(1, 2);
+        d.place(GateType::Reset, 0, vec![0], label).unwrap();
+        body(&d)
+    }
+
+    #[test]
+    fn reset_label_selects_the_prepared_state() {
+        let zero = [r"|0\rangle", "|0⟩", r"\ket{0}", r"\ket0", "|0>", "0", "", "  0 "];
+        let one = ["1", r"|1\rangle", "|1⟩", r"\ket{1}", r"\ket1", "|1>"];
+        let plus = ["+", r"|+\rangle", "|+⟩", r"\ket{+}", "|+>"];
+        let minus = ["-", r"|-\rangle", "|-⟩", r"\ket{-}", "|->"];
+        for label in zero {
+            assert_eq!(reset_body(label), ["reset q[0];"], "{label:?}");
+        }
+        for label in one {
+            assert_eq!(reset_body(label), ["reset q[0];", "x q[0];"], "{label:?}");
+        }
+        for label in plus {
+            assert_eq!(reset_body(label), ["reset q[0];", "h q[0];"], "{label:?}");
+        }
+        for label in minus {
+            assert_eq!(reset_body(label), ["reset q[0];", "x q[0];", "h q[0];"], "{label:?}");
+        }
+    }
+
+    #[test]
+    fn reset_with_an_unknown_label_is_refused() {
+        let mut d = doc(2, 2);
+        d.place(GateType::Reset, 1, vec![1], r"|\psi\rangle").unwrap();
+        let e = error(&d);
+        assert_eq!((e.feature.as_str(), e.column, e.wire), ("Reset", 2, 2));
+        assert!(e.reason.contains(r"|\psi\rangle"), "{}", e.reason);
+    }
+
+    #[test]
+    fn the_editors_default_reset_label_is_a_plain_reset() {
+        assert_eq!(reset_body(crate::utils::gate_preset::RESET_PRESET.label), ["reset q[0];"]);
     }
 
     #[test]
