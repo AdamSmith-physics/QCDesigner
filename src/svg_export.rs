@@ -479,7 +479,7 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
             writeln!(svg, r#"<path d="M{} {}H{}L{} {}Z"/>"#, connector.x - arrow.half_width, arrow.base_y, connector.x + arrow.half_width, arrow.tip.x, arrow.tip.y).unwrap();
         }
     }
-    for (index, gate) in layout.gates.into_iter().enumerate() {
+    for (index, gate) in layout.gates.clone().into_iter().enumerate() {
         match gate.shape {
             GateShape::Box(Rect {
                 x,
@@ -597,6 +597,19 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
             }
         }
+    }
+    // Classical feedback controls are drawn over the ordinary single-qubit gate
+    // geometry so long labels retain their natural box width.
+    for placed in &layout.gates {
+        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
+        let Some(source_id) = gate.condition_source() else { continue };
+        let Some(source) = document.gate(source_id) else { continue };
+        let Some(dest) = source.result_wire() else { continue };
+        let GateShape::Box(bounds) = placed.shape else { continue };
+        let x = bounds.x + bounds.width / 2.0;
+        let y = layout.wire_ys[dest];
+        let r = settings.gate_size * 0.12;
+        writeln!(svg, r#"<path d="M{x} {y}V{}" stroke="black" stroke-width="{stroke}"/><circle cx="{x}" cy="{y}" r="{r}"/>"#, bounds.y + bounds.height / 2.0).unwrap();
     }
     for wire in 0..document.rows() {
         if let Some(label) = wire_labels.get(&wire) {
