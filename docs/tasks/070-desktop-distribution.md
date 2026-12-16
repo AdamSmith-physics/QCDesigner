@@ -10,7 +10,7 @@ Document the decisions and a recommended build and test plan in the roadmap or a
 
 ## Acceptance criteria
 
-- [ ] Explain local ad-hoc signing, downloaded app warnings, and archive formats for three desktop platforms.
+- [ ] Define the download formats as a drag-and-drop macOS DMG, Windows ZIP, and Linux tar.gz, including local ad-hoc signing and downloaded app warnings.
 - [ ] Explain native CI, Mac cross-build options and real desktop checks.
 - [ ] Name exactly what the owner must provide now and later, distinguishing optional inputs and proposed defaults.
 
@@ -20,4 +20,4 @@ Read the rendered structure and check links, scope and consistency with the repo
 
 ## Risks and implementation notes
 
-Keep the distinction between a planned package and a verified release clear. Avoid assuming a trusted signature, universal Linux compatibility or access to testers.
+Keep the distinction between a planned package and a verified release clear. Avoid assuming a trusted signature or universal Linux compatibility.
