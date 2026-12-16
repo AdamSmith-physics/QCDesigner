@@ -10,6 +10,10 @@ use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_but
 // --- end of imports ---
 
 
+/// Size of the small Q/C chip at each wire end, and its text size.
+const WIRE_END_CHIP_SIZE: f32 = 14.0;
+const WIRE_END_CHIP_TEXT_SIZE: f32 = 9.0;
+
 /// Renders the circuit grid with gate buttons and background wires.
 pub struct CircuitView {
     // Models
@@ -455,14 +459,24 @@ impl Render for CircuitView {
                 });
                 cx.stop_propagation();
             });
-            Button::new(("wire-end-toggle", wire))
+            // A full-row hover zone at the wire end. The small chip inside stays transparent
+            // until the zone is hovered, like the plus that reveals a wire label's edit area.
+            let chip = Button::new(("wire-end-toggle", wire))
                 .label(text)
                 .selected(end_state == crate::utils::WireState::Classical)
                 .disabled(reason.is_some())
                 .tooltip(tooltip)
-                .w(px(render_settings.gate_size))
-                .h(px(render_settings.gate_size))
-                .on_click(on_toggle)
+                .w(px(WIRE_END_CHIP_SIZE))
+                .h(px(WIRE_END_CHIP_SIZE))
+                .text_size(px(WIRE_END_CHIP_TEXT_SIZE))
+                .on_click(on_toggle);
+            div().id(("wire-end-zone", wire)).group("wire-end-zone").relative()
+                .w(px(render_settings.gate_size)).h(px(render_settings.gate_size))
+                .child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
+                    .flex().items_center().justify_center()
+                    .opacity(0.0)
+                    .group_hover("wire-end-zone", |style| style.opacity(0.8))
+                    .child(chip))
                 .into_any_element()
         }).collect::<Vec<_>>();
         let end_toggle_column = div().flex_none().flex().flex_col().items_center().gap(px(render_settings.row_gap)).children(end_toggles);
