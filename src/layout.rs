@@ -192,15 +192,6 @@ pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: 
 pub const CONNECTOR_LABEL_FONT_SIZE: f32 = 12.0;
 const CONNECTOR_LABEL_GAP: f32 = 3.0;
 
-/// Leave room for a label above the classical rails, including on the first row.
-pub fn fit_connector_labels(mut settings: RenderSettings, label_height: f32) -> RenderSettings {
-    if label_height > 0.0 {
-        let clearance = settings.line_thickness + 1.0 + CONNECTOR_LABEL_GAP;
-        settings.gate_size = settings.gate_size.max((2.0 * (label_height + clearance)).ceil());
-    }
-    settings
-}
-
 /// Labels sit above the rails and to the right of the widest part of the endpoint.
 pub fn connector_label_bounds(settings: &RenderSettings, endpoint: Point, size: LabelSize) -> Rect {
     let (offset, stroke) = classical_rail_geometry(settings);

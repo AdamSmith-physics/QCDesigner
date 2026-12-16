@@ -381,6 +381,12 @@ fn write_svg_with_connectors(
         view_bottom = view_bottom.max(cy + label.size().height / 2.0);
     }
     for gate in &layout.gates {
+        if let Some(bounds) = gate.connector_label {
+            view_x = view_x.min(bounds.x);
+            view_y = view_y.min(bounds.y);
+            view_right = view_right.max(bounds.x + bounds.width);
+            view_bottom = view_bottom.max(bounds.y + bounds.height);
+        }
         match &gate.shape {
             GateShape::Box(bounds) => {
                 if let Some(label) = labels.get(&gate.id) {
@@ -1530,7 +1536,7 @@ mod tests {
             let GateShape::Box(symbol) = gate.shape else { panic!("a gate box is expected"); };
             let column = geometry.columns[doc.gate(gate.id).unwrap().column()];
             assert!(bounds.x > symbol.x + symbol.width / 2.0);
-            assert!(bounds.y >= 0.0);
+            assert!(bounds.y < geometry.wire_ys[0] - offset - stroke / 2.0);
             assert!(bounds.y + bounds.height < geometry.wire_ys[0] - offset - stroke / 2.0);
             assert!(bounds.x + bounds.width <= column.x + column.width);
             assert!(svg.contains(&format!(r#"<text x="{}" y="{}""#, bounds.x, bounds.y + 11.0)));
