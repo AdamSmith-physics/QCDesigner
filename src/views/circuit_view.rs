@@ -20,7 +20,8 @@ pub struct CircuitView {
     /// ScrollCenter so content doesn't collapse when the viewport is narrower.
     content_width: Option<Pixels>,
     label_style: TextStyle,
-    wire_math_labels: HashMap<usize, (String, Entity<LatexLabel>)>,
+    /// Per wire: the LaTeX source, its math font family and the compiled label.
+    wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
     wire_edit_request: Option<usize>,
 }
 
@@ -89,16 +90,17 @@ impl Render for CircuitView {
        
         
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
+        let math_font = self.circuit.read(cx).document().math_font().to_string();
         for (wire, label) in wire_labels.iter().enumerate() {
             if !label.render_latex || label.text.is_empty() { continue; }
-            if self.wire_math_labels.get(&wire).is_some_and(|(source, _)| source == &label.text) { continue; }
+            if self.wire_math_labels.get(&wire).is_some_and(|(source, family, _)| source == &label.text && family == &math_font) { continue; }
             let source = label.text.clone();
-            if let Some((_, entity)) = self.wire_math_labels.get(&wire) {
-                entity.update(cx, |math, cx| math.set_latex(source.clone(), cx));
-                self.wire_math_labels.insert(wire, (source, entity.clone()));
+            if let Some((_, _, entity)) = self.wire_math_labels.get(&wire) {
+                entity.update(cx, |math, cx| math.set_source(source.clone(), WIRE_LABEL_FONT_SIZE, math_font.clone(), cx));
+                self.wire_math_labels.insert(wire, (source, math_font.clone(), entity.clone()));
             } else {
-                let entity = cx.new(|_| LatexLabel::new(source.clone(), WIRE_LABEL_FONT_SIZE, crate::utils::constants::gate_button::BUTTON_FG));
-                self.wire_math_labels.insert(wire, (source, entity));
+                let entity = cx.new(|_| LatexLabel::new(source.clone(), WIRE_LABEL_FONT_SIZE, math_font.clone(), crate::utils::constants::gate_button::BUTTON_FG));
+                self.wire_math_labels.insert(wire, (source, math_font.clone(), entity));
             }
         }
         self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
@@ -328,7 +330,7 @@ impl Render for CircuitView {
         let mut label_width: f32 = 0.0;
         for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&wire).and_then(|(_, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
+                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
             } else {
                 let shaped = window.text_system().shape_text(label.text.clone().into(), px(WIRE_LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
@@ -346,7 +348,7 @@ impl Render for CircuitView {
             let label_content = if label.text.is_empty() {
                 div().w_full().h(px(render_settings.gate_size))
             } else if label.render_latex {
-                if let Some((_, math)) = self.wire_math_labels.get(&wire) {
+                if let Some((_, _, math)) = self.wire_math_labels.get(&wire) {
                     div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element())
                 } else {
                     div().w_full().h(px(render_settings.gate_size))

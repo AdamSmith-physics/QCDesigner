@@ -250,7 +250,7 @@ pub fn circuit_svg(
     let line_height = crate::components::label_line_height(style, font_size, window);
     for (wire, label) in document.wire_labels().iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
         let rendered = if label.render_latex {
-            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, WIRE_LABEL_FONT_SIZE)
+            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, WIRE_LABEL_FONT_SIZE, document.math_font())
                 .map_err(|error| anyhow::anyhow!("LaTeX label on wire {}: {error}", wire + 1))?;
             Label::Math { size: LabelSize { width: compiled.width_pt, height: compiled.height_pt }, svg: Arc::from(compiled.svg_bytes) }
         } else {
@@ -794,7 +794,7 @@ mod tests {
         let mut document = CircuitDocument::new(2, 1).unwrap();
         document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false, classical: false });
         document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
-        let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE).unwrap();
+        let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let wire_labels = HashMap::from([
             (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
             (1, Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),
@@ -929,7 +929,7 @@ mod tests {
 
         let draw = |document: &CircuitDocument| {
             let gate = document.gates().find(|gate| gate.render_latex).unwrap();
-            let math = latex_to_svg(&gate.label, LABEL_FONT_SIZE).unwrap();
+            let math = latex_to_svg(&gate.label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
             let labels = HashMap::from([(gate.id(), Label::Math {
                 size: LabelSize { width: math.width_pt, height: math.height_pt },
                 svg: math.svg_bytes.into(),
@@ -956,7 +956,7 @@ mod tests {
                 let id = document.place(operation.clone(), 1, vec![2, 0], &label).unwrap();
                 document.set_gate_latex(id, true);
                 document.set_connection_style(id, style);
-                let math = latex_to_svg(&label, LABEL_FONT_SIZE).unwrap();
+                let math = latex_to_svg(&label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
                 let labels = HashMap::from([(id, Label::Math {
                     size: LabelSize { width: math.width_pt, height: math.height_pt },
                     svg: math.svg_bytes.into(),
@@ -1020,7 +1020,7 @@ mod tests {
         document.place(GateType::SingleQubit, 2, vec![3], "X").unwrap();
         let id = document.place(GateType::RYY, 1, vec![4, 2], r"R_{YY}(\theta)").unwrap();
         document.set_gate_latex(id, true);
-        let math = latex_to_svg(r"R_{YY}(\theta)", LABEL_FONT_SIZE).unwrap();
+        let math = latex_to_svg(r"R_{YY}(\theta)", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let labels = HashMap::from([(id, Label::Math {
             size: LabelSize { width: math.width_pt, height: math.height_pt },
             svg: math.svg_bytes.into(),
@@ -1055,7 +1055,7 @@ mod tests {
                 document.set_gate_latex(id, true);
             }
             labels.insert(id, if rotations.contains(&label) {
-                let math = latex_to_svg(label, LABEL_FONT_SIZE).unwrap();
+                let math = latex_to_svg(label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
                 Label::Math {
                     size: LabelSize { width: math.width_pt, height: math.height_pt },
                     svg: math.svg_bytes.into(),
@@ -1367,7 +1367,7 @@ mod tests {
         let mut doc = CircuitDocument::default();
         let first = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         let second = doc.place(GateType::SingleQubit, 1, vec![1], "H").unwrap();
-        let math = latex_to_svg("H", LABEL_FONT_SIZE).unwrap();
+        let math = latex_to_svg("H", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let bytes = Arc::from(math.svg_bytes);
         let labels = [first, second]
             .into_iter()

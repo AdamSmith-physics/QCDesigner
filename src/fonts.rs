@@ -74,6 +74,62 @@ pub const DEFAULT_FAMILY: &str = "NewComputerModern10";
 /// Family used for generic sans-serif text in SVG, PNG and PDF export.
 pub const SANS_FAMILY: &str = "NewComputerModernSans10";
 
+/// A math font compiled into the binary, used by Typst for LaTeX labels.
+pub struct BundledMathFont {
+    /// Family name as stored in the font's name table. Saved projects record this name.
+    pub family: &'static str,
+    /// Name shown in the math font chooser.
+    pub label: &'static str,
+    /// OpenType data for the regular face, including its MATH table.
+    pub data: &'static [u8],
+}
+
+/// Family of the default math font: LaTeX's New Computer Modern Math.
+pub const DEFAULT_MATH_FAMILY: &str = "NewComputerModernMath";
+
+/// Every bundled math font, in the order the math font chooser lists them.
+/// The first entry is the default.
+pub const BUNDLED_MATH_FONTS: &[BundledMathFont] = &[
+    BundledMathFont {
+        family: "NewComputerModernMath",
+        label: "New Computer Modern Math (LaTeX default)",
+        data: include_bytes!("assets/fonts/NewCMMath-Regular.otf"),
+    },
+    BundledMathFont {
+        family: "TeX Gyre Termes Math",
+        label: "TeX Gyre Termes Math (Times-style)",
+        data: include_bytes!("assets/fonts/texgyretermes-math.otf"),
+    },
+    BundledMathFont {
+        family: "STIX Two Math",
+        label: "STIX Two Math",
+        data: include_bytes!("assets/fonts/STIXTwoMath-Regular.otf"),
+    },
+];
+
+/// The bundled math fonts, in chooser order.
+pub fn math_fonts() -> &'static [BundledMathFont] {
+    BUNDLED_MATH_FONTS
+}
+
+/// The bundled math font named `family`, ignoring ASCII case, or `None`.
+pub fn bundled_math_font(family: &str) -> Option<&'static BundledMathFont> {
+    BUNDLED_MATH_FONTS.iter().find(|font| font.family.eq_ignore_ascii_case(family))
+}
+
+/// The math font drawn for `family`: the named bundled math font, or the
+/// default when the name is unknown, so labels always render.
+pub fn math_font(family: &str) -> &'static BundledMathFont {
+    bundled_math_font(family).unwrap_or(&BUNDLED_MATH_FONTS[0])
+}
+
+/// The muted line shown under the math font chooser when the saved name is not
+/// a bundled math font, or `None` when it is.
+pub fn math_fallback_notice(name: &str) -> Option<String> {
+    let default_label = math_font(DEFAULT_MATH_FAMILY).label;
+    bundled_math_font(name).is_none().then(|| format!("{name} is not a bundled math font; using {default_label}."))
+}
+
 /// The bundled fonts, in chooser order.
 pub fn bundled_fonts() -> &'static [BundledFont] {
     BUNDLED_FONTS
@@ -341,6 +397,53 @@ mod tests {
         assert_eq!(
             fallback_notice("Georgia", false).as_deref(),
             Some("Georgia is not installed; using New Computer Modern."),
+        );
+    }
+
+    #[test]
+    fn bundled_math_family_names_resolve_in_fontdb() {
+        for font in BUNDLED_MATH_FONTS {
+            let mut database = Database::new();
+            database.load_font_data(font.data.to_vec());
+            let found = database.query(&Query {
+                families: &[Family::Name(font.family)],
+                ..Default::default()
+            });
+            assert!(found.is_some(), "{} should resolve by its family name {:?}", font.label, font.family);
+        }
+    }
+
+    #[test]
+    fn math_fonts_default_is_the_existing_new_computer_modern_math() {
+        assert_eq!(math_fonts()[0].family, DEFAULT_MATH_FAMILY);
+        assert_eq!(math_fonts()[0].label, "New Computer Modern Math (LaTeX default)");
+        assert_eq!(math_font(DEFAULT_MATH_FAMILY).family, "NewComputerModernMath");
+        let labels: Vec<&str> = math_fonts().iter().map(|font| font.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "New Computer Modern Math (LaTeX default)",
+                "TeX Gyre Termes Math (Times-style)",
+                "STIX Two Math",
+            ],
+        );
+    }
+
+    #[test]
+    fn math_font_lookup_ignores_case_and_falls_back_to_the_default() {
+        assert_eq!(math_font("stix two math").family, "STIX Two Math");
+        assert_eq!(math_font("TEX GYRE TERMES MATH").family, "TeX Gyre Termes Math");
+        assert_eq!(math_font("Not A Math Font").family, DEFAULT_MATH_FAMILY);
+        assert!(bundled_math_font("Cambria Math").is_none());
+    }
+
+    #[test]
+    fn math_fallback_notice_appears_only_for_unknown_names() {
+        assert_eq!(math_fallback_notice("STIX Two Math"), None);
+        assert_eq!(math_fallback_notice(DEFAULT_MATH_FAMILY), None);
+        assert_eq!(
+            math_fallback_notice("Cambria Math").as_deref(),
+            Some("Cambria Math is not a bundled math font; using New Computer Modern Math (LaTeX default)."),
         );
     }
 
