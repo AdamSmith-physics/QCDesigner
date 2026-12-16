@@ -148,6 +148,24 @@ fn write_math(
     Ok(())
 }
 
+/// A CSS `font-family` list naming `family` as one quoted string, then the
+/// sans-serif fallback. Backslashes, quotes and control characters are escaped
+/// for the CSS string; the caller XML-escapes the attribute.
+fn css_font_family(family: &str) -> String {
+    let mut css = String::with_capacity(family.len() + 16);
+    css.push('\'');
+    for ch in family.chars() {
+        match ch {
+            '\\' => css.push_str("\\\\"),
+            '\'' => css.push_str("\\'"),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => write!(css, "\\{:x} ", ch as u32).unwrap(),
+            _ => css.push(ch),
+        }
+    }
+    css.push_str("', sans-serif");
+    css
+}
+
 fn escape_xml(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -175,7 +193,7 @@ pub fn circuit_svg(
     let document = circuit.document();
     let font_size = px(document.render_settings.gate_label_font_size());
     let line_height = crate::components::label_line_height(style, font_size, window);
-    let family = format!("'{}', sans-serif", style.font_family);
+    let family = css_font_family(&style.font_family);
     let mut labels = HashMap::new();
     for gate in document
         .gates()
@@ -714,6 +732,23 @@ mod tests {
             assert!(label_has_ink(0..height / 2), "plain text missing from {encoded_format:?}");
             assert!(label_has_ink(height / 2..height), "LaTeX missing from {encoded_format:?}");
         }
+    }
+
+    #[test]
+    fn text_font_family_is_escaped_for_css_and_xml() {
+        let family = r#"A&B "C" <D> 'E' \F"#;
+        let label = Label::Text {
+            family: css_font_family(family),
+            lines: vec![TextLine { text: "x".to_string(), width: 10.0, baseline: 5.0 }],
+            line_height: 10.0,
+        };
+        let mut svg = String::new();
+        label.write(&mut svg, 0, 20.0, 20.0, 12.0).unwrap();
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">{svg}</svg>"#);
+        let document = Document::parse(&source).expect("escaped labels must stay well formed");
+        let text = document.descendants().find(|node| node.has_tag_name("text")).unwrap();
+        assert_eq!(text.attribute("font-family"), Some(r#"'A&B "C" <D> \'E\' \\F', sans-serif"#));
+        assert_eq!(text.text(), Some("x"));
     }
 
     #[test]
