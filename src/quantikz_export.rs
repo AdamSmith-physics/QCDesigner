@@ -287,6 +287,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let label = document.wire_label(wire).map(|l| {
             let label = label_math(&l.text, l.render_latex);
             if l.render_latex && !label.is_empty() {
+                // `\lstick` starts in text mode; keep user-supplied LaTeX in math mode.
                 format!(r"\ensuremath{{{label}}}")
             } else {
                 label
@@ -312,7 +313,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
     } else {
         out.push_str("\\begin{quantikz}\n");
     }
-    for row in cells.iter() {
+    for (index, row) in cells.iter().enumerate() {
         let mut line = String::from("  ");
         for (c, cell) in row.iter().enumerate() {
             let cell = cell.as_deref().unwrap_or("");
@@ -324,9 +325,9 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 line.extend(std::iter::repeat_n(' ', widths[c] - cell.chars().count()));
             }
         }
-        // Quantikz parses each wire as a matrix row; the final row also needs
-        // its terminator before the environment closes.
-        line.push_str(r" \\");
+        if index + 1 < rows {
+            line.push_str(r" \\");
+        }
         out.push_str(line.trim_end());
         out.push('\n');
     }
@@ -377,7 +378,7 @@ mod tests {
         ]);
         // Only the first row ends in \\.
         let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("  ")).collect();
-        assert!(lines.iter().all(|line| line.ends_with(r"\\")));
+        assert!(lines[0].ends_with(r"\\") && !lines[1].ends_with(r"\\"));
     }
 
     #[test]
