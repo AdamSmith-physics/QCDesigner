@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           # Only main saves caches, so PR runs cannot evict them from the 10 GiB quota.
@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           # Only main saves caches, so PR runs cannot evict them from the 10 GiB quota.
@@ -111,7 +111,7 @@ jobs:
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           # Only main saves caches, so PR runs cannot evict them from the 10 GiB quota.

@@ -14,7 +14,7 @@ use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 ///
 /// # Layout
 /// ```
-/// [outer div]          flex_1, relative, flex_col, on_scroll_wheel
+/// [outer div]          flex_1, relative, flex_col, on_scroll
 ///   [scroll area]      flex_1, min_h(0), overflow_scroll, track_scroll, flex_col
 ///     [content wrapper]  my_auto + mx_auto + padding
 ///       [child]
@@ -101,7 +101,7 @@ impl RenderOnce for ScrollCenter {
             // Capture scroll events over the full div so gestures over empty
             // padding still scroll. stop_propagation prevents double-handling
             // by the inner overflow_scroll.
-            .on_scroll_wheel(move |event: &ScrollWheelEvent, _window, cx| {
+            .on_scroll(move |event: &ScrollEvent, _window, cx| {
                 let delta = event.delta.pixel_delta(line_height);
                 let mut offset = scroll_handle.offset();
                 offset.x += delta.x;
