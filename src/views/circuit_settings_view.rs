@@ -77,12 +77,10 @@ impl SearchableListDelegate for FontSections {
         Some(
             div()
                 .w_full()
-                .when(section > 0, |heading| heading.mt_2().border_t_1().border_color(cx.theme().border))
+                .when(section > 0, |heading| heading.mt_2())
                 .px_2()
                 .pt_1()
                 .pb_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
