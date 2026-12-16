@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{ConnectionStyle, GateType, ResultStyle, SwapStyle, dimensions::render_settings as limits},
+    utils::{ConnectionStyle, GateType, MeterOutput, ResultStyle, SwapStyle, dimensions::render_settings as limits},
 };
 
 const LEGACY_VERSION: u32 = 1;
@@ -28,7 +28,11 @@ const CLASSICAL_VERSION: u32 = 8;
 const RESULT_WIRE_VERSION: u32 = 9;
 const FEEDBACK_VERSION: u32 = 10;
 const CONNECTOR_LABEL_VERSION: u32 = 11;
-const VERSION: u32 = CONNECTOR_LABEL_VERSION;
+/// Measurements that end their wire and the Reset gate. Version 12 adds
+/// `meter_output` to a measurement (`classical_output` is still written for the
+/// quantum and classical cases) and the `reset` operation.
+const WIRE_LIFETIME_VERSION: u32 = 12;
+const VERSION: u32 = WIRE_LIFETIME_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -74,6 +78,10 @@ struct ProjectGate {
     connection_style: Option<ConnectionStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     classical_output: Option<bool>,
+    /// What a measurement does to its wire: `quantum`, `classical` or `end`.
+    /// Absent in files before version 12, where `classical_output` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meter_output: Option<MeterOutput>,
     /// Destination wire a measurement routes its result to. Only meaningful for
     /// a Measurement. Absent or `null` means the result stays on the measured wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +119,7 @@ impl Project {
                     swap_style: (*gate.operation() == GateType::Swap).then(|| gate.swap_style()),
                     connection_style: gate.operation().has_connection_style().then(|| gate.connection_style()),
                     classical_output: (*gate.operation() == GateType::Measurement).then(|| gate.classical_output()),
+                    meter_output: (*gate.operation() == GateType::Measurement).then(|| gate.meter_output()),
                     result_wire: (*gate.operation() == GateType::Measurement).then(|| gate.result_wire()).flatten(),
                     // Arrow is implicit, so only a routed measurement's Join is stored.
                     result_style: (*gate.operation() == GateType::Measurement
@@ -190,7 +199,7 @@ impl Project {
             ensure!(
                 matches!(
                     gate.operation,
-                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit | GateType::Measurement
+                    GateType::SingleQubit | GateType::CNOT | GateType::Swap | GateType::CZ | GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit | GateType::Measurement | GateType::Reset
                 ),
                 "Unsupported gate type for gate {}: {}",
                 index + 1,
@@ -215,6 +224,14 @@ impl Project {
                 "Block for gate {} needs project version {BLOCK_VERSION}", index + 1);
             ensure!(gate.operation != GateType::Measurement || self.version >= CLASSICAL_VERSION,
                 "Measurement for gate {} needs project version {CLASSICAL_VERSION}", index + 1);
+            ensure!(gate.operation != GateType::Reset || self.version >= WIRE_LIFETIME_VERSION,
+                "Reset for gate {} needs project version {WIRE_LIFETIME_VERSION}", index + 1);
+            ensure!(gate.operation == GateType::Measurement || gate.meter_output.is_none(), "Unexpected meter_output for gate {}", index + 1);
+            ensure!(gate.meter_output.is_none() || self.version >= WIRE_LIFETIME_VERSION,
+                "meter_output for gate {} needs project version {WIRE_LIFETIME_VERSION}", index + 1);
+            if let (Some(output), Some(classical)) = (gate.meter_output, gate.classical_output) {
+                ensure!(classical == (output == MeterOutput::Classical), "classical_output disagrees with meter_output for gate {}", index + 1);
+            }
             // SWAP and CZ carry no label or LaTeX flag.
             let has_label = !matches!(gate.operation, GateType::Swap | GateType::CZ);
             let is_swap = gate.operation == GateType::Swap;
@@ -285,7 +302,11 @@ impl Project {
                 connector_labels.push((index, id, gate.connector_label));
             }
             if is_measurement {
-                document.set_classical_output(id, gate.classical_output.unwrap_or(true));
+                document.set_meter_output(id, gate.meter_output.unwrap_or(if gate.classical_output.unwrap_or(true) {
+                    MeterOutput::Classical
+                } else {
+                    MeterOutput::Quantum
+                }));
                 document.set_result_style(id, gate.result_style.unwrap_or_default());
                 if let Some(wire) = gate.result_wire {
                     routed.push((index, id, wire));
@@ -314,6 +335,12 @@ impl Project {
         for (index, id, source_index) in conditions {
             let source = document.gates().nth(source_index).map(|g| g.id()).with_context(|| format!("Invalid condition source for gate {}", index + 1))?;
             document.set_condition_source(id, Some(source)).map_err(|error| anyhow::anyhow!("Invalid condition source for gate {}: {error:?}", index + 1))?;
+        }
+        // Ended wires and Resets exist only from this version on, so a gate on an ended
+        // wire or a Reset on a classical one means a damaged file. Gates after a
+        // classical-output meter stay accepted for older files, which may hold them.
+        if self.version >= WIRE_LIFETIME_VERSION {
+            document.check_lifetimes().map_err(|error| anyhow::anyhow!("Invalid wire lifetime: {error:?}"))?;
         }
         for (index, id, label) in connector_labels {
             ensure!(document.gate(id).is_some_and(|gate| gate.has_connector()), "Connector label for gate {} requires a connector", index + 1);
@@ -393,7 +420,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().text_font(), "Serif");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], WIRE_LIFETIME_VERSION);
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         legacy.as_object_mut().unwrap().remove("text_font");
@@ -422,7 +449,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().math_font(), "STIX Two Math");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(serde_json::to_value(&expected).unwrap()["math_font"], "STIX Two Math");
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
@@ -492,7 +519,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -507,7 +534,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -536,7 +563,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -590,7 +617,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
         assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -617,7 +644,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["operands"], serde_json::json!([0, 2, 4]));
         assert_eq!(stored["gates"][0]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -639,7 +666,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -701,7 +728,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
         let mut legacy = stored.clone();
         legacy["version"] = serde_json::json!(7);
@@ -726,7 +753,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         assert_eq!(stored["gates"][0]["classical_output"], false);
         assert_eq!(stored["wire_labels"][1]["classical"], true);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -765,7 +792,7 @@ mod tests {
         expected.write(&path).unwrap();
 
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
         // The routed measurement stores its destination wire; the plain gate does not.
         assert_eq!(stored["gates"][0]["result_wire"], 2);
         assert!(stored["gates"][1].get("result_wire").is_none());
@@ -831,6 +858,9 @@ mod tests {
         assert!(error.contains("Connector label for gate 3 requires a connector"), "{error}");
 
         let mut legacy = saved;
+        for gate in legacy["gates"].as_array_mut().unwrap() {
+            gate.as_object_mut().unwrap().remove("meter_output");
+        }
         legacy["version"] = serde_json::json!(10);
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let error = Project::read(&path).unwrap_err().to_string();
@@ -1232,5 +1262,118 @@ mod tests {
             let error = Project::read(&path).err().unwrap().to_string();
             assert!(error.contains(reason), "{field}: {error}");
         }
+    }
+
+    fn lifetime_project(gates: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "version": VERSION,
+            "rows": 2,
+            "columns": 6,
+            "figure": serde_json::to_value(RenderSettings::default()).unwrap(),
+            "wire_labels": result_wire_labels(2, &[]),
+            "gates": gates,
+        })
+    }
+
+    fn read_value(value: &serde_json::Value) -> Result<CircuitDocument> {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lifetime.qcd");
+        std::fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        Project::read(&path)
+    }
+
+    #[test]
+    fn ended_and_restarted_wires_round_trip() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lifetime.qcd");
+        let mut document = CircuitDocument::new(2, 6).unwrap();
+        let meter = document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        document.set_meter_output(meter, MeterOutput::End);
+        let reset = document.place(GateType::Reset, 3, vec![0], r"|+\rangle").unwrap();
+        document.set_gate_latex(reset, true);
+        document.place(GateType::SingleQubit, 4, vec![0], "H").unwrap();
+        let classical = document.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        assert!(document.gate(classical).unwrap().classical_output());
+
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["gates"][0]["meter_output"], "end");
+        assert_eq!(stored["gates"][0]["classical_output"], false);
+        assert_eq!(stored["gates"][1]["operation"], "reset");
+        assert_eq!(stored["gates"][3]["meter_output"], "classical");
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), expected);
+        let gates: Vec<_> = reopened.gates().collect();
+        assert_eq!(gates[0].meter_output(), MeterOutput::End);
+        assert_eq!(*gates[1].operation(), GateType::Reset);
+        assert!(gates[1].render_latex);
+        assert_eq!(reopened.wire_state(0, 2), crate::utils::WireState::Inactive);
+        assert_eq!(reopened.wire_state(0, 4), crate::utils::WireState::Quantum);
+    }
+
+    #[test]
+    fn files_before_wire_lifetimes_open_with_the_meter_output_they_implied() {
+        let _guard = lock_ids();
+        for (version, flag, expected) in [(11, true, MeterOutput::Classical), (11, false, MeterOutput::Quantum), (8, true, MeterOutput::Classical)] {
+            let mut file = lifetime_project(serde_json::json!([
+                {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": flag},
+            ]));
+            file["version"] = serde_json::json!(version);
+            let document = read_value(&file).unwrap();
+            assert_eq!(document.gates().next().unwrap().meter_output(), expected);
+            let saved = Project::capture(&document);
+            assert_eq!(serde_json::to_value(&saved).unwrap()["gates"][0]["classical_output"], flag);
+        }
+        // A saved legacy file re-opens even with a gate after a classical meter.
+        let mut legacy = lifetime_project(serde_json::json!([
+            {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true},
+            {"operation": "single_qubit", "column": 2, "operands": [0], "label": "H", "render_latex": false},
+        ]));
+        legacy["version"] = serde_json::json!(11);
+        let document = read_value(&legacy).unwrap();
+        let resaved = serde_json::to_value(Project::capture(&document)).unwrap();
+        assert_eq!(read_value(&resaved).unwrap().gates().count(), 2);
+    }
+
+    #[test]
+    fn malformed_wire_lifetime_files_are_rejected_without_panicking() {
+        let _guard = lock_ids();
+        let meter = |output: &str| serde_json::json!({"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": false, "meter_output": output});
+        let gate = |column: usize| serde_json::json!({"operation": "single_qubit", "column": column, "operands": [0], "label": "H", "render_latex": false});
+        let reset = |column: usize, operands: serde_json::Value| serde_json::json!({"operation": "reset", "column": column, "operands": operands, "label": "", "render_latex": false});
+
+        // A gate in an inactive span.
+        let error = read_value(&lifetime_project(serde_json::json!([meter("end"), gate(2)]))).err().unwrap().to_string();
+        assert!(error.contains("Invalid wire lifetime") && error.contains("InactiveWire"), "{error}");
+        // The same gate after a Reset is fine, listed in either order.
+        assert!(read_value(&lifetime_project(serde_json::json!([gate(3), reset(2, serde_json::json!([0])), meter("end")]))).is_ok());
+        // A Reset with the wrong operand count, or none.
+        for operands in [serde_json::json!([0, 1]), serde_json::json!([])] {
+            let error = read_value(&lifetime_project(serde_json::json!([reset(1, operands)]))).err().unwrap().to_string();
+            assert!(error.contains("WrongOperandCount"), "{error}");
+        }
+        // A Reset on a classical wire.
+        let mut classical = lifetime_project(serde_json::json!([reset(1, serde_json::json!([1]))]));
+        classical["wire_labels"] = result_wire_labels(2, &[1]);
+        let error = read_value(&classical).err().unwrap().to_string();
+        assert!(error.contains("Invalid wire lifetime"), "{error}");
+        // meter_output disagreeing with classical_output, unknown, or on another gate.
+        let mut disagree = meter("classical");
+        disagree["classical_output"] = serde_json::json!(false);
+        assert!(read_value(&lifetime_project(serde_json::json!([disagree]))).err().unwrap().to_string().contains("disagrees"));
+        assert!(read_value(&lifetime_project(serde_json::json!([meter("forever")]))).is_err());
+        let mut stray = gate(0);
+        stray["meter_output"] = serde_json::json!("end");
+        assert!(read_value(&lifetime_project(serde_json::json!([stray]))).err().unwrap().to_string().contains("Unexpected meter_output"));
+        // Version gates: older versions know neither the field nor Reset.
+        let mut old = lifetime_project(serde_json::json!([meter("end")]));
+        old["version"] = serde_json::json!(11);
+        assert!(read_value(&old).err().unwrap().to_string().contains("needs project version 12"));
+        let mut old = lifetime_project(serde_json::json!([reset(1, serde_json::json!([0]))]));
+        old["version"] = serde_json::json!(11);
+        assert!(read_value(&old).err().unwrap().to_string().contains("Reset for gate 1 needs project version 12"));
     }
 }

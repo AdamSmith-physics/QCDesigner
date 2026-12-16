@@ -1,4 +1,4 @@
-use crate::utils::{ConnectionStyle, GateId, GateType, ResultStyle, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, MeterOutput, ResultStyle, SwapStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,8 @@ pub struct Gate {
     /// Display style; only meaningful for a SWAP.
     pub(super) swap_style: SwapStyle,
     pub(super) connection_style: ConnectionStyle,
-    pub(super) classical_output: bool,
+    /// What a measurement does to its wire afterwards. Only meaningful for a Measurement.
+    pub(super) meter_output: MeterOutput,
     /// Destination wire for a measurement's result. Only meaningful for a
     /// Measurement; it must differ from the measured wire.
     pub(super) result_wire: Option<usize>,
@@ -56,7 +57,10 @@ impl Gate {
         self.connection_style
     }
 
-    pub fn classical_output(&self) -> bool { self.classical_output }
+    pub fn meter_output(&self) -> MeterOutput { self.meter_output }
+
+    /// Whether this is a measurement that turns its wire classical.
+    pub fn classical_output(&self) -> bool { self.meter_output == MeterOutput::Classical }
 
     /// Destination wire for the measurement result, or `None` when the result
     /// is not routed to another wire.

@@ -7,10 +7,10 @@ use gpui_kit::component::{
 };
 use crate::components::{paint_cnot, paint_swap, measurement_meter};
 use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
-use crate::utils::{GateType, SwapStyle};
+use crate::utils::{GateType, SwapStyle, WireState};
 use crate::models::Circuit;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET};
+use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET, RESET_PRESET};
 use crate::utils::constants::{self, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -299,8 +299,13 @@ impl GateSelectorView {
 impl Render for GateSelectorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
-        let on_classical = circuit.pending_on_classical_wire();
-        let has_pending = circuit.pending_cell().is_some() && !on_classical;
+        let wire_state = circuit.pending_wire_state();
+        let on_classical = wire_state == Some(WireState::Classical);
+        let ended = wire_state == Some(WireState::Inactive);
+        let has_pending = wire_state == Some(WireState::Quantum);
+        // A Reset restarts an ended wire and resets a live one; only a classical wire refuses it.
+        let reset_enabled = wire_state.is_some() && !on_classical;
+        let reset_tooltip = on_classical.then_some(constants::gate_selector::RESET_ON_CLASSICAL);
         let cnot_reason = circuit.cnot_unavailable_reason();
         let swap_reason = circuit.swap_unavailable_reason();
         let cz_reason = circuit.pair_unavailable_reason(&GateType::CZ);
@@ -309,6 +314,8 @@ impl Render for GateSelectorView {
         let block_reason = circuit.block_unavailable_reason();
         let hint = if on_classical {
             constants::gate_selector::CLASSICAL_WIRE_HINT
+        } else if ended {
+            constants::gate_selector::ENDED_WIRE_HINT
         } else if has_pending {
             constants::gate_selector::PENDING_HINT
         } else {
@@ -334,7 +341,9 @@ impl Render for GateSelectorView {
                     .gap_1()
                     .child(hint)
                     .child(h_flex().flex_wrap().gap_1().children(self.entries(&FIXED_PRESETS, has_pending, cx)))
-                    .child(self.palette_entry(&MEASUREMENT_PRESET, Self::measurement_glyph, None, has_pending, cx))
+                    .child(h_flex().flex_wrap().gap_1()
+                        .child(self.palette_entry(&MEASUREMENT_PRESET, Self::measurement_glyph, None, has_pending, cx))
+                        .child(self.palette_entry(&RESET_PRESET, |_| "|0⟩".into_any_element(), reset_tooltip, reset_enabled, cx)))
                     .child(
                         h_flex()
                             .flex_wrap()

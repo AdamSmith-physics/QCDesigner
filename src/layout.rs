@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 
 use crate::models::{CircuitDocument, Gate, RenderSettings};
-use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, ResultStyle, SwapStyle, defaults::render_settings::GATE_LABEL_FONT_SIZE};
+use crate::models::LifetimeEvent;
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, ResultStyle, SwapStyle, WireState, defaults::render_settings::GATE_LABEL_FONT_SIZE};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
 pub const LABEL_PADDING: f32 = 6.0;
@@ -282,6 +283,96 @@ pub fn subtract_ranges(start: f32, end: f32, cuts: &[(f32, f32)]) -> Vec<(f32, f
     }
     if end > at { segments.push((at, end)); }
     segments
+}
+
+/// A stretch of one wire in a single state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WireRun {
+    pub start: f32,
+    pub end: f32,
+    pub state: WireState,
+}
+
+/// The state of a wire from `left` to `right`: it starts in `initial` and takes
+/// each `(x, state)` of `transitions` (in left-to-right order) at its `x`.
+/// Runs are non-empty and ordered; adjacent runs may share a state.
+pub fn wire_runs(left: f32, right: f32, initial: WireState, transitions: &[(f32, WireState)]) -> Vec<WireRun> {
+    let mut runs = Vec::new();
+    let (mut x, mut state) = (left, initial);
+    for &(at, next) in transitions {
+        let at = at.clamp(left, right);
+        if at > x {
+            runs.push(WireRun { start: x, end: at, state });
+            x = at;
+        }
+        state = next;
+    }
+    if right > x {
+        runs.push(WireRun { start: x, end: right, state });
+    }
+    runs
+}
+
+/// The parts of `segment` that fall in each of `runs`, in order and non-empty.
+pub fn clip_runs(segment: (f32, f32), runs: &[WireRun]) -> Vec<WireRun> {
+    runs.iter()
+        .map(|run| WireRun { start: run.start.max(segment.0), end: run.end.min(segment.1), state: run.state })
+        .filter(|run| run.end > run.start)
+        .collect()
+}
+
+/// The `(x, state)` changes along every wire, in left-to-right order, for
+/// `document` laid out as `layout`: a meter changes the wire at its right edge
+/// and a Reset leaves a gap over its own cell, restarting the quantum wire at
+/// its right edge. Feed each row, with `document.initial_wire_state`, to `wire_runs`.
+pub fn wire_transitions(document: &CircuitDocument, layout: &CircuitLayout) -> Vec<Vec<(f32, WireState)>> {
+    let bounds_of = |id: GateId| layout.gates.iter().find(|placed| placed.id == id).and_then(|placed| match placed.shape {
+        GateShape::Box(rect) | GateShape::Reset(rect) => Some(rect),
+        _ => None,
+    });
+    (0..document.rows()).map(|wire| {
+        let mut events = document.lifetime_events(wire);
+        events.sort_by_key(|&(column, _, _)| column);
+        let mut transitions = Vec::new();
+        for (_, id, event) in events {
+            let Some(rect) = bounds_of(id) else { continue };
+            match event {
+                LifetimeEvent::Classical => transitions.push((rect.x + rect.width, WireState::Classical)),
+                LifetimeEvent::End => transitions.push((rect.x + rect.width, WireState::Inactive)),
+                LifetimeEvent::Reset => {
+                    transitions.push((rect.x, WireState::Inactive));
+                    transitions.push((rect.x + rect.width, WireState::Quantum));
+                }
+            }
+        }
+        transitions
+    }).collect()
+}
+
+/// The small vertical bar that marks where a live quantum wire ends against a Reset
+/// cell whose left edge is at `cell_left`, for the wire centred at `wire_y`.
+/// It sits just left of the edge, so the wire's end and the bar meet.
+pub fn wire_end_tick(settings: &RenderSettings, cell_left: f32, wire_y: f32) -> Rect {
+    let height = settings.gate_size * 0.5;
+    Rect { x: cell_left - settings.line_thickness, y: wire_y - height / 2.0, width: settings.line_thickness, height }
+}
+
+/// Whether a Reset gate `id` restarts a wire that was still quantum just before it,
+/// so the old wire's end is marked with a tick.
+pub fn reset_ends_live_wire(document: &CircuitDocument, id: GateId) -> bool {
+    document.gate(id).is_some_and(|gate| {
+        *gate.operation() == GateType::Reset
+            && document.wire_state_ignoring(gate.operands()[0], gate.column(), Some(id)) == WireState::Quantum
+    })
+}
+
+/// The end-of-wire ticks for every Reset on a live wire.
+pub fn wire_end_ticks(document: &CircuitDocument, layout: &CircuitLayout) -> Vec<Rect> {
+    layout.gates.iter().filter_map(|placed| {
+        let GateShape::Reset(rect) = placed.shape else { return None };
+        let wire = document.gate(placed.id)?.operands()[0];
+        reset_ends_live_wire(document, placed.id).then(|| wire_end_tick(&layout.render_settings, rect.x, layout.wire_ys[wire]))
+    }).collect()
 }
 
 /// Height of an element spanning `rows` adjacent rows.
@@ -630,6 +721,8 @@ pub struct ColumnLayout {
 #[derive(Debug, Clone, PartialEq)]
 pub enum GateShape {
     Box(Rect),
+    /// A Reset's cell: its label drawn borderless, with the wire restarting at its right edge.
+    Reset(Rect),
     ConnectedBox(BoxConnectionGeometry),
     Cnot(CnotGeometry),
     Swap(SwapGeometry),
@@ -757,6 +850,15 @@ pub fn layout_with_connector_labels(
             let geometry = geometry.translate(column.x + (column.width - shell_width) / 2.0, top);
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::ConnectedBox(geometry)
+        } else if *gate.operation() == GateType::Reset {
+            let rect = Rect {
+                x: column.x + (column.width - box_width(settings, label_of(gate.id()))) / 2.0,
+                y: top,
+                width: box_width(settings, label_of(gate.id())),
+                height: gs,
+            };
+            hit_regions.push((rect, gate.id()));
+            GateShape::Reset(rect)
         } else if is_box(gate) {
             let w = if *gate.operation() == GateType::Measurement {
                 measurement_box_width(settings)
@@ -1325,5 +1427,86 @@ mod tests {
         assert!(approx(c.y_end, 5.0 - classical_rail_geometry_for(40.0, 2.0).0 - 1.0));
         let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
         assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
+    }
+
+    fn lifetime_doc() -> (CircuitDocument, GateId, GateId) {
+        let mut doc = CircuitDocument::new(2, 6).unwrap();
+        doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let meter = doc.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        doc.set_meter_output(meter, crate::utils::MeterOutput::End);
+        let reset = doc.place(GateType::Reset, 3, vec![0], r"|0\rangle").unwrap();
+        doc.place(GateType::SingleQubit, 4, vec![0], "X").unwrap();
+        (doc, meter, reset)
+    }
+
+    #[test]
+    fn wire_runs_split_at_each_transition_and_clip_to_segments() {
+        use WireState::{Classical, Inactive, Quantum};
+        let runs = wire_runs(0.0, 100.0, Quantum, &[(20.0, Inactive), (60.0, Quantum), (80.0, Classical)]);
+        assert_eq!(runs.iter().map(|r| (r.start, r.end, r.state)).collect::<Vec<_>>(), [
+            (0.0, 20.0, Quantum), (20.0, 60.0, Inactive), (60.0, 80.0, Quantum), (80.0, 100.0, Classical),
+        ]);
+        // A transition at the very start or past the end adds no empty run.
+        assert_eq!(wire_runs(0.0, 10.0, Quantum, &[(0.0, Classical), (30.0, Quantum)]).len(), 1);
+        let clipped = clip_runs((10.0, 70.0), &runs);
+        assert_eq!(clipped.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>(), [(10.0, 20.0), (20.0, 60.0), (60.0, 70.0)]);
+        assert!(clip_runs((20.0, 20.0), &runs).is_empty());
+    }
+
+    #[test]
+    fn reset_cell_is_a_borderless_box_sized_by_its_label_and_marks_the_wire_lifetime() {
+        let (doc, meter, reset) = lifetime_doc();
+        let mut sizes = HashMap::new();
+        sizes.insert(reset, LabelSize { width: 60.0, height: 14.0 });
+        let layout = layout(&doc, &sizes);
+        let placed = |id| layout.gates.iter().find(|g| g.id == id).unwrap();
+        let GateShape::Reset(rect) = placed(reset).shape else { panic!("a reset cell is expected") };
+        let GateShape::Box(meter_box) = placed(meter).shape else { panic!("a meter box is expected") };
+        let settings = layout.render_settings;
+        assert!(approx(rect.width, box_width(&settings, LabelSize { width: 60.0, height: 14.0 })));
+        assert!(approx(rect.height, settings.gate_size) && approx(rect.y, 0.0));
+        let column = layout.columns[3];
+        assert!(approx(rect.x + rect.width / 2.0, column.x + column.width / 2.0));
+        assert_eq!(layout.gate_at_point(Point { x: rect.x + 1.0, y: 1.0 }), Some(reset));
+
+        let transitions = wire_transitions(&doc, &layout);
+        assert_eq!(transitions[1], []);
+        assert_eq!(transitions[0], [
+            (meter_box.x + meter_box.width, WireState::Inactive),
+            (rect.x, WireState::Inactive),
+            (rect.x + rect.width, WireState::Quantum),
+        ]);
+        let runs = wire_runs(0.0, layout.width, doc.initial_wire_state(0), &transitions[0]);
+        let drawn: Vec<_> = runs.iter().filter(|run| run.state == WireState::Quantum).map(|run| (run.start, run.end)).collect();
+        assert_eq!(drawn, [(0.0, meter_box.x + meter_box.width), (rect.x + rect.width, layout.width)]);
+    }
+
+    #[test]
+    fn only_a_reset_on_a_live_wire_gets_an_end_tick() {
+        let (doc, _, ended_reset) = lifetime_doc();
+        let ended_layout = layout(&doc, &HashMap::new());
+        assert!(!reset_ends_live_wire(&doc, ended_reset));
+        assert!(wire_end_ticks(&doc, &ended_layout).is_empty());
+
+        let mut live = CircuitDocument::new(1, 3).unwrap();
+        live.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let reset = live.place(GateType::Reset, 1, vec![0], "").unwrap();
+        let layout = layout(&live, &HashMap::new());
+        let GateShape::Reset(rect) = layout.gates.iter().find(|g| g.id == reset).unwrap().shape else { panic!() };
+        let ticks = wire_end_ticks(&live, &layout);
+        assert_eq!(ticks.len(), 1);
+        let tick = ticks[0];
+        assert!(approx(tick.x + tick.width, rect.x), "the tick abuts the cell's left edge");
+        assert!(approx(tick.y + tick.height / 2.0, layout.wire_ys[0]));
+        assert!(tick.height < layout.render_settings.gate_size);
+    }
+
+    #[test]
+    fn a_classical_meter_still_starts_its_rails_at_the_meter_edge() {
+        let mut doc = CircuitDocument::new(1, 3).unwrap();
+        let meter = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let layout = layout(&doc, &HashMap::new());
+        let GateShape::Box(bounds) = layout.gates.iter().find(|g| g.id == meter).unwrap().shape else { panic!() };
+        assert_eq!(wire_transitions(&doc, &layout)[0], [(bounds.x + bounds.width, WireState::Classical)]);
     }
 }

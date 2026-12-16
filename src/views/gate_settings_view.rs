@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{ConnectionStyle, GateId, GateType, ResultStyle, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, MeterOutput, ResultStyle, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -466,6 +466,40 @@ impl GateSettingsView {
                 })))
     }
 
+    /// What the wire does after the meter: stay quantum, turn classical, or end.
+    fn render_meter_output(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let circuit = self.circuit.read(cx);
+        let gate = circuit.selected_gate().expect("a gate is selected");
+        let (gate_id, current) = (gate.id(), gate.meter_output());
+        let options = [
+            ("Quantum", "meter-output-quantum", MeterOutput::Quantum),
+            ("Classical", "meter-output-classical", MeterOutput::Classical),
+            ("End wire", "meter-output-end", MeterOutput::End),
+        ];
+        let reasons: Vec<_> = options.iter().map(|&(_, _, option)| (option != current).then(|| circuit.meter_output_disabled_reason(option)).flatten()).collect();
+        let shown = reasons.iter().flatten().next().cloned();
+        let buttons = options.into_iter().zip(reasons).map(|((name, id, option), reason)| {
+            Button::new(id)
+                .label(name)
+                .selected(current == option)
+                .disabled(reason.is_some())
+                .when_some(reason, |button, reason| button.tooltip(reason))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.circuit.update(cx, |circuit, cx| {
+                        if circuit.is_selected(gate_id) {
+                            circuit.set_selected_meter_output(option);
+                            cx.notify();
+                        }
+                    });
+                    cx.stop_propagation();
+                }))
+        });
+        v_flex().w_full().gap_1()
+            .child("Wire after the meter")
+            .child(ButtonGroup::new("meter-output").small().compact().outline().children(buttons))
+            .children(shown.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+    }
+
     fn render_condition(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
         let gate = circuit.selected_gate().expect("a gate is selected");
@@ -583,7 +617,6 @@ impl Render for GateSettingsView {
                  .child("Please select a gate!");
         };
         let render_latex = selected_gate.render_latex;
-        let classical_output = selected_gate.classical_output();
         let has_result_wire = selected_gate.result_wire().is_some();
         let operation = selected_gate.operation().clone();
         let selected_id = selected_gate.id();
@@ -592,17 +625,11 @@ impl Render for GateSettingsView {
         let has_condition = selected_gate.condition_source().is_some();
         let properties = match operation {
             GateType::Measurement => {
-                let output_reason = circuit.classical_output_disabled_reason(!classical_output);
                 v_flex().w_full().gap_2()
                 .child(self.render_result_wire(cx))
                 .children(has_result_wire.then(|| self.render_result_style(cx)))
                 .children(has_result_wire.then(|| self.render_connector_label("Result label")))
-                .child(h_flex().w_full().justify_between().child("Classical output")
-                    .child(Switch::new("classical-output-switch").small().checked(classical_output)
-                        .disabled(output_reason.is_some())
-                        .when_some(output_reason.clone(), |switch, reason| switch.tooltip(reason))
-                        .on_click(cx.listener(|this, checked: &bool, _window, cx| { let checked = *checked; this.circuit.update(cx, |c, cx| { c.set_selected_classical_output(checked); cx.notify(); }); }))))
-                .children(output_reason.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+                .child(self.render_meter_output(cx))
                 .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
                 .into_any_element()
             }
@@ -618,6 +645,10 @@ impl Render for GateSettingsView {
             GateType::SingleQubit => v_flex().w_full().gap_2()
                 .child(self.render_condition(cx))
                 .children(has_condition.then(|| self.render_connector_label("Condition label")))
+                .child(self.render_label_controls(render_latex, cx))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
+                .into_any_element(),
+            GateType::Reset => v_flex().w_full().gap_2()
                 .child(self.render_label_controls(render_latex, cx))
                 .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
                 .into_any_element(),
