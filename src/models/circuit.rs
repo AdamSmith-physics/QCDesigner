@@ -654,6 +654,23 @@ impl Circuit {
         if self.document != before { self.record(before); }
     }
 
+    /// The state `wire` is in after its last column: what the wire-end toggle shows.
+    pub fn wire_end_state(&self, wire: usize) -> WireState {
+        self.document.wire_state(wire, self.document.columns())
+    }
+
+    /// Why the wire-end toggle cannot switch `wire`, if it cannot. A meter or an
+    /// ended wire sets the state at the end of the row, which the label flag
+    /// cannot change, so those are refused with their own reason.
+    pub fn wire_end_disabled_reason(&self, wire: usize) -> Option<SharedString> {
+        let label_classical = self.document.is_classical_wire(wire);
+        match self.wire_end_state(wire) {
+            WireState::Inactive => Some("A measurement ends this wire. Change the measurement's output to switch it.".into()),
+            WireState::Classical if !label_classical => Some("A measurement makes this wire classical. Change the measurement's output to switch it.".into()),
+            _ => self.wire_classical_disabled_reason(wire, !label_classical),
+        }
+    }
+
     pub fn swap_selected_operands(&mut self) {
         if let Some(gate) = self.selected_gate().filter(|gate| {
             *gate.operation() == GateType::CNOT && gate.operands().len() == 2
@@ -961,6 +978,90 @@ mod tests {
         assert_eq!(
             circuit.wire_classical_disabled_reason(2, false).as_deref(),
             Some("A measurement sends its result to this wire.")
+        );
+    }
+
+    #[test]
+    fn wire_end_toggle_follows_the_end_of_row_and_the_same_blocking_rules() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        // Wire 0 becomes classical at the end of the row through its meter, not its label.
+        circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        // Wire 1 ends at a meter with End output.
+        let ended = circuit.document.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        circuit.document.set_meter_output(ended, MeterOutput::End);
+        // Wire 2 is plain quantum with a gate on it.
+        circuit.document.place(GateType::SingleQubit, 1, vec![2], "H").unwrap();
+
+        assert_eq!(circuit.wire_end_state(0), WireState::Classical);
+        assert!(circuit.wire_end_disabled_reason(0).is_some());
+        assert_eq!(circuit.wire_end_state(1), WireState::Inactive);
+        assert!(circuit.wire_end_disabled_reason(1).is_some());
+        assert_eq!(circuit.wire_end_state(2), WireState::Quantum);
+        assert_eq!(circuit.wire_end_disabled_reason(2), circuit.wire_classical_disabled_reason(2, true));
+        assert!(circuit.wire_end_disabled_reason(2).is_some());
+
+        // A plain quantum wire with no gates switches in one undo step and matches the settings switch.
+        let mut plain = Circuit::default();
+        plain.document = CircuitDocument::new(2, 2).unwrap();
+        assert_eq!(plain.wire_end_state(1), WireState::Quantum);
+        assert!(plain.wire_end_disabled_reason(1).is_none());
+        let before = plain.document.clone();
+        let steps = plain.history.undo_len();
+        plain.set_wire_classical(1, true);
+        assert_eq!(plain.wire_end_state(1), WireState::Classical);
+        assert_eq!(plain.history.undo_len(), steps + 1);
+        assert!(plain.restore(true));
+        assert_eq!(plain.document, before);
+        assert!(plain.restore(false));
+        assert_eq!(plain.wire_end_state(1), WireState::Classical);
+    }
+
+    #[test]
+    fn wire_end_toggle_switches_a_label_classical_wire_back_to_quantum() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 2).unwrap();
+        circuit.set_wire_classical(1, true);
+        assert_eq!(circuit.wire_end_state(1), WireState::Classical);
+        assert!(circuit.wire_end_disabled_reason(1).is_none());
+        circuit.set_wire_classical(1, false);
+        assert_eq!(circuit.wire_end_state(1), WireState::Quantum);
+        assert!(circuit.wire_end_disabled_reason(1).is_none());
+    }
+
+    #[test]
+    fn wire_end_toggle_reports_the_routing_reason_for_a_label_classical_wire() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        let measured = circuit.document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(circuit.document.set_wire_classical(2, true));
+        assert!(circuit.document.set_result_wire(measured, Some(2)).is_ok());
+        assert_eq!(
+            circuit.wire_end_disabled_reason(2).as_deref(),
+            Some("A measurement sends its result to this wire.")
+        );
+        let before = circuit.document.clone();
+        circuit.set_wire_classical(2, false);
+        assert_eq!(circuit.document, before);
+    }
+
+    #[test]
+    fn wire_end_toggle_after_an_ended_wire_is_reset_to_quantum_and_blocked_by_the_reset() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 4).unwrap();
+        // A Reset cannot follow a classical meter (it is refused on a classical wire), so the
+        // wire is ended by an End meter first; the Reset then restarts it as quantum.
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_meter_output(meter, MeterOutput::End);
+        circuit.document.place(GateType::Reset, 2, vec![0], r"|0\rangle").unwrap();
+        assert_eq!(circuit.wire_end_state(0), WireState::Quantum);
+        assert_eq!(
+            circuit.wire_end_disabled_reason(0).as_deref(),
+            Some("Remove the gates on this wire first.")
         );
     }
 

@@ -1,4 +1,6 @@
 use gpui_kit::*;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
@@ -8,6 +10,10 @@ use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_but
 
 // --- end of imports ---
 
+
+/// Size of the small Q/C chip at each wire end, and its text size.
+const WIRE_END_CHIP_SIZE: f32 = 14.0;
+const WIRE_END_CHIP_TEXT_SIZE: f32 = 9.0;
 
 /// Renders the circuit grid with gate buttons and background wires.
 pub struct CircuitView {
@@ -435,6 +441,52 @@ impl Render for CircuitView {
         });
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
+        // One toggle just past the right end of each wire. It is a sibling of the grid, not a
+        // grid column, so the wires still end where they did and the exports are unaffected.
+        let end_toggles = (0..num_rows).map(|wire| {
+            let end_state = circuit.wire_end_state(wire);
+            let label_classical = document.is_classical_wire(wire);
+            let reason = circuit.wire_end_disabled_reason(wire);
+            let text = match end_state {
+                crate::utils::WireState::Classical => "C",
+                crate::utils::WireState::Quantum => "Q",
+                crate::utils::WireState::Inactive => "End",
+            };
+            let tooltip: SharedString = reason.clone().unwrap_or_else(|| if label_classical { "Switch to quantum".into() } else { "Switch to classical".into() });
+            let on_toggle = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
+                    circ.set_wire_classical(wire, !label_classical);
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            });
+            // A full-row hover zone at the wire end. The small chip inside stays transparent
+            // until the zone is hovered, like the plus that reveals a wire label's edit area.
+            // A plain div rather than a Button: the canvas is white in both modes, and a themed
+            // Button's colours and padding hid the letter here.
+            let disabled = reason.is_some();
+            let chip_colour = if disabled { rgb(0xaaaaaa) } else { rgb(0x555555) };
+            let chip = div().id(("wire-end-toggle", wire))
+                .w(px(WIRE_END_CHIP_SIZE.max(18.0))).h(px(WIRE_END_CHIP_SIZE))
+                .flex().items_center().justify_center()
+                .rounded(px(3.0)).border_1().border_color(chip_colour)
+                .text_size(px(WIRE_END_CHIP_TEXT_SIZE)).text_color(chip_colour)
+                .line_height(px(WIRE_END_CHIP_SIZE - 2.0)).whitespace_nowrap()
+                .child(text)
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .when(!disabled, |chip| chip.cursor_pointer()
+                    .hover(|style| style.bg(rgb(0xeeeeee)))
+                    .on_click(on_toggle));
+            div().id(("wire-end-zone", wire)).group("wire-end-zone").relative()
+                .w(px(render_settings.gate_size)).h(px(render_settings.gate_size))
+                .child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
+                    .flex().items_center().justify_center()
+                    .opacity(0.0)
+                    .group_hover("wire-end-zone", |style| style.opacity(0.8))
+                    .child(chip))
+                .into_any_element()
+        }).collect::<Vec<_>>();
+        let end_toggle_column = div().flex_none().flex().flex_col().items_center().gap(px(render_settings.row_gap)).children(end_toggles);
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
@@ -445,7 +497,8 @@ impl Render for CircuitView {
             .items_start()
             .text_color(BUTTON_FG)
             .child(wire_label_gutter)
-            .child(circuit_grid);
+            .child(circuit_grid)
+            .child(end_toggle_column);
     
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     
