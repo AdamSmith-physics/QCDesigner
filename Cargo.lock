@@ -6860,6 +6860,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e50dc062439cc1a396181059c80932a6e6bd731b130e674c597c0c8874b6df22"
 dependencies = [
  "fontdb",
+ "image",
  "log",
  "miniz_oxide",
  "once_cell",

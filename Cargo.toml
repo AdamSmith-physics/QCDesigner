@@ -22,7 +22,7 @@ tex2typst-rs = "0.4.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 resvg = { version = "0.47.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 futures-channel = "0.3.34"
-svg2pdf = { version = "0.13.0", default-features = false, features = ["text"] }
+svg2pdf = { version = "0.13.0", default-features = false, features = ["text", "image"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

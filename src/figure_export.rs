@@ -117,6 +117,10 @@ fn save_file(
 
 /// Convert the circuit SVG to a single-page PDF whose page is the SVG's logical size
 /// (one SVG pixel is one point, as svg2pdf's default 72 dpi page options assume).
+///
+/// Text is embedded as selectable fonts, except when it contains emoji: colour emoji
+/// fonts are bitmap-only and would vanish from an embedded font, so such figures
+/// convert their text to outlines and images instead.
 fn convert_to_pdf(svg: &str) -> Result<Vec<u8>> {
     // svg2pdf re-exports its own usvg, which shares the fontdb crate with resvg.
     let options = svg2pdf::usvg::Options {
@@ -124,8 +128,22 @@ fn convert_to_pdf(svg: &str) -> Result<Vec<u8>> {
         ..Default::default()
     };
     let tree = svg2pdf::usvg::Tree::from_str(svg, &options).context("parse circuit SVG")?;
-    svg2pdf::to_pdf(&tree, ConversionOptions::default(), PageOptions { dpi: 72.0 })
+    let conversion = ConversionOptions {
+        embed_text: !contains_emoji(svg),
+        ..ConversionOptions::default()
+    };
+    svg2pdf::to_pdf(&tree, conversion, PageOptions { dpi: 72.0 })
         .map_err(|error| anyhow!("convert circuit SVG to PDF: {error}"))
+}
+
+/// Whether `text` holds a character that renders from a colour emoji font.
+fn contains_emoji(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE0F | 0x200D | 0x20E3
+        )
+    })
 }
 
 fn rasterize(svg: &str, background: Option<tiny_skia::Color>) -> Result<tiny_skia::Pixmap> {
@@ -276,12 +294,19 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-"));
 
         let text = String::from_utf8_lossy(&pdf);
-        let pages = text.match_indices("/Type /Page").filter(|(index, _)| {
-            text.as_bytes().get(index + "/Type /Page".len()) != Some(&b's')
-        }).count();
+        let pages = text
+            .match_indices("/Type /Page")
+            .filter(|(index, _)| text.as_bytes().get(index + "/Type /Page".len()) != Some(&b's'))
+            .count();
         assert_eq!(pages, 1);
-        assert!(text.contains("/MediaBox [0 0 120 60]"), "unexpected media box");
-        assert!(text.contains("/FontFile") || text.contains("/Type /Font"), "no embedded font");
+        assert!(
+            text.contains("/MediaBox [0 0 120 60]"),
+            "unexpected media box"
+        );
+        assert!(
+            text.contains("/FontFile"),
+            "text should use an embedded font file"
+        );
     }
 
     #[test]
@@ -294,5 +319,20 @@ mod tests {
         let error = save_figure(&path, "<svg", FigureFormat::Pdf).unwrap_err();
         assert!(error.to_string().contains("parse circuit SVG"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn emoji_figures_convert_text_to_outlines_so_the_emoji_still_show() {
+        assert!(contains_emoji("A😀B") && contains_emoji("☀️") && !contains_emoji("Input ½ ψ"));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+          <text x="10" y="30" font-family="system-ui, sans-serif" font-size="16">A😀B</text>
+        </svg>"#;
+        let pdf = convert_to_pdf(svg).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(
+            !text.contains("/FontFile"),
+            "emoji text must not rely on an embedded font"
+        );
     }
 }
