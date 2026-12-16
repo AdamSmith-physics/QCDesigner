@@ -10,7 +10,7 @@ This task bundles an open text font, makes it the default figure font, and lets 
 
 ## Scope
 
-1. **Bundle Inter Regular** (SIL OFL 1.1). The files `src/assets/fonts/Inter-Regular.otf` and `src/assets/fonts/Inter-LICENSE.txt` are already in the worktree. Add `THIRD_PARTY_FONTS.md` at the repo root listing Inter and the existing New Computer Modern Math (OFL) with their licences and sources, and mention it in the README if the README has a licence or credits section.
+1. **Bundle Inter Regular** (SIL OFL 1.1). The files `src/assets/fonts/Inter-Regular.otf` and `src/assets/fonts/Inter-LICENSE.txt` are already in the worktree. Add `THIRD_PARTY_FONTS.md` at the repo root listing Inter and the existing New Computer Modern Math (GUST Font License) with their licences and sources, and mention it in the README if the README has a licence or credits section.
 2. **A figure text font setting.** `RenderSettings` is `Copy` and used by value in many places, so do not add a `String` to it. Add `text_font: String` to `CircuitDocument` (`src/models/circuit_document.rs`) beside `render_settings`, default `"Inter"`, with a getter `text_font()` and a setter that trims the value and ignores an empty or whitespace-only name. `Circuit::set_text_font(name, cx)` records one undo step only when the value changes (model it on `set_gate_label_font_size`). It is saved in the project file as a top-level `text_font` field next to `figure`; a project without the field loads with the default; an empty or whitespace-only value is rejected on load. Keep the project version at 9 (unreleased); add round-trip, legacy-load and bad-value tests.
 3. **Font registry.** Add a small module (for example `src/fonts.rs`) that: exposes the bundled font bytes; registers Inter with GPUI's text system at startup (`TextSystem::add_fonts`); lists selectable families (the bundled family first, then installed system families, sorted and de-duplicated, excluding names starting with `.`); and tells whether a family is available. The system family list comes from GPUI's text system if it offers one, otherwise from the shared fontdb in `src/figure_export.rs`.
 4. **Use the font everywhere figure text is drawn.**
@@ -51,4 +51,4 @@ Expected: all tests pass except the known pdflatex test. Manual check on a Mac: 
 - Text widths feed layout, so any mismatch between the family measured by GPUI and the family rendered by resvg shows up as clipped or loose labels. The SVG already uses `textLength` to pin widths; keep that.
 - The fontdb in `src/figure_export.rs` currently removes placeholder faces and sets a sans-serif fallback. Keep that logic working with Inter added.
 - Binary size grows by about 0.6 MB (Inter Regular only).
-- Inter ships under OFL 1.1: keep the licence file next to the font and do not rename the font.
+- Inter ships under OFL 1.1 and New Computer Modern Math under the GUST Font License 1.0: keep each licence file next to its font and do not rename the fonts.
