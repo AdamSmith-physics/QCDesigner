@@ -1,28 +1,90 @@
-//! Fonts shipped inside the binary. See THIRD_PARTY_FONTS.md for licences.
+//! Fonts shipped inside the binary, and the figure text font chooser. See THIRD_PARTY_FONTS.md for licences.
 
 use std::{borrow::Cow, sync::OnceLock};
 
 use anyhow::Result;
 use gpui_kit::{TextStyle, TextSystem};
 
-/// Family name of the bundled text font.
-pub const BUNDLED_FAMILY: &str = "Inter";
-
-/// Raw OpenType data for the bundled Inter Regular face.
-pub fn bundled_font_data() -> &'static [u8] {
-    include_bytes!("assets/fonts/Inter-Regular.otf")
+/// A font file compiled into the binary.
+pub struct BundledFont {
+    /// Family name as stored in the font's name table. Saved projects record this name.
+    pub family: &'static str,
+    /// Name shown in the font chooser.
+    pub label: &'static str,
+    /// What the font is styled after. Kept with the table as documentation of each choice.
+    #[allow(dead_code)]
+    pub description: &'static str,
+    /// OpenType data for the regular face.
+    pub data: &'static [u8],
 }
 
-/// Register the bundled fonts with GPUI's text system. Call once at startup,
+/// Every bundled font, in the order the font chooser lists them.
+pub const BUNDLED_FONTS: &[BundledFont] = &[
+    BundledFont {
+        family: "NewComputerModern10",
+        label: "New Computer Modern",
+        description: "LaTeX default serif",
+        data: include_bytes!("assets/fonts/NewCM10-Regular.otf"),
+    },
+    BundledFont {
+        family: "NewComputerModernSans10",
+        label: "New Computer Modern Sans",
+        description: "LaTeX default sans-serif",
+        data: include_bytes!("assets/fonts/NewCMSans10-Regular.otf"),
+    },
+    BundledFont {
+        family: "TeX Gyre Heros",
+        label: "TeX Gyre Heros",
+        description: "Helvetica-style",
+        data: include_bytes!("assets/fonts/texgyreheros-regular.otf"),
+    },
+    BundledFont {
+        family: "TeX Gyre Termes",
+        label: "TeX Gyre Termes",
+        description: "Times-style",
+        data: include_bytes!("assets/fonts/texgyretermes-regular.otf"),
+    },
+    BundledFont {
+        family: "TeX Gyre Pagella",
+        label: "TeX Gyre Pagella",
+        description: "Palatino-style",
+        data: include_bytes!("assets/fonts/texgyrepagella-regular.otf"),
+    },
+    BundledFont {
+        family: "Inter",
+        label: "Inter",
+        description: "open sans-serif",
+        data: include_bytes!("assets/fonts/Inter-Regular.otf"),
+    },
+];
+
+/// Family of the default figure text font: LaTeX's default serif. It is the
+/// family name from the font file, which is what GPUI and fontdb match on.
+pub const DEFAULT_FAMILY: &str = "NewComputerModern10";
+
+/// Family used for generic sans-serif text in SVG, PNG and PDF export.
+pub const SANS_FAMILY: &str = "NewComputerModernSans10";
+
+/// The bundled fonts, in chooser order.
+pub fn bundled_fonts() -> &'static [BundledFont] {
+    BUNDLED_FONTS
+}
+
+/// The bundled font named `family`, ignoring ASCII case.
+pub fn bundled_font(family: &str) -> Option<&'static BundledFont> {
+    BUNDLED_FONTS.iter().find(|font| font.family.eq_ignore_ascii_case(family))
+}
+
+/// Register all bundled fonts with GPUI's text system. Call once at startup,
 /// before any font list is read: the installed families are read on first use
 /// and cached.
 pub fn register_bundled(text_system: &TextSystem) -> Result<()> {
-    text_system.add_fonts(vec![Cow::Borrowed(bundled_font_data())])
+    text_system.add_fonts(BUNDLED_FONTS.iter().map(|font| Cow::Borrowed(font.data)).collect())
 }
 
-/// Whether `family` names the bundled font, ignoring ASCII case.
+/// Whether `family` names a bundled font, ignoring ASCII case.
 pub fn is_bundled(family: &str) -> bool {
-    family.eq_ignore_ascii_case(BUNDLED_FAMILY)
+    bundled_font(family).is_some()
 }
 
 /// The installed family names reported by GPUI, read once and then reused, so
@@ -37,8 +99,8 @@ fn installed_families(text_system: &TextSystem) -> &'static [String] {
 /// names: the bundled family, or an installed family matched without regard to
 /// case (so "arial" resolves to "Arial"). `None` when neither matches.
 pub fn resolve_in(family: &str, installed: &[String]) -> Option<String> {
-    if is_bundled(family) {
-        return Some(BUNDLED_FAMILY.to_string());
+    if let Some(font) = bundled_font(family) {
+        return Some(font.family.to_string());
     }
     let wanted = family.to_lowercase();
     installed
@@ -52,27 +114,31 @@ pub fn canonical_family(family: &str, text_system: &TextSystem) -> Option<String
     resolve_in(family, installed_families(text_system))
 }
 
-/// Whether `family` can be drawn on this machine: the bundled font, or an
+/// Whether `family` can be drawn on this machine: a bundled font, or an
 /// installed family known to GPUI's text system.
 pub fn available(family: &str, text_system: &TextSystem) -> bool {
     canonical_family(family, text_system).is_some()
 }
 
-/// Label shown for `family` in the font chooser.
+/// Label shown for `family` in the font chooser: "<label> (bundled)" for a
+/// bundled font, otherwise the family name.
 pub fn choice_label(family: &str) -> String {
-    if is_bundled(family) { format!("{family} (bundled)") } else { family.to_string() }
+    match bundled_font(family) {
+        Some(font) => format!("{} (bundled)", font.label),
+        None => family.to_string(),
+    }
 }
 
 /// The families offered in the font chooser, given the names GPUI reports as
-/// installed: the bundled family first, then the rest sorted
-/// case-insensitively, without duplicates and without names starting with '.'
-/// (system UI faces) or a second copy of the bundled family.
+/// installed: the bundled families in table order, then the rest sorted
+/// case-insensitively, without duplicates, without names starting with '.'
+/// (system UI faces) and without a second copy of a bundled family.
 pub fn selectable_families_from(installed: Vec<String>) -> Vec<String> {
     let mut names: Vec<String> =
         installed.into_iter().filter(|name| !name.starts_with('.') && !is_bundled(name)).collect();
     names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut families = vec![BUNDLED_FAMILY.to_string()];
+    let mut families: Vec<String> = bundled_fonts().iter().map(|font| font.family.to_string()).collect();
     families.extend(names);
     families
 }
@@ -85,30 +151,72 @@ pub fn selectable_families(text_system: &TextSystem) -> Vec<String> {
 /// The muted line shown under the font chooser when the saved family is not
 /// available, or `None` when it is.
 pub fn fallback_notice(name: &str, available: bool) -> Option<String> {
-    (!available).then(|| format!("{name} is not installed; using {BUNDLED_FAMILY}."))
+    (!available).then(|| format!("{name} is not installed; using {DEFAULT_FAMILY}."))
 }
 
 /// `base` with its family set to `requested` when that family is available,
-/// otherwise to the bundled font, so figure text is measured and drawn in the
+/// otherwise to the default font, so figure text is measured and drawn in the
 /// same family.
 pub fn figure_text_style(base: &TextStyle, requested: &str, text_system: &TextSystem) -> TextStyle {
     let mut style = base.clone();
-    let family = canonical_family(requested, text_system).unwrap_or_else(|| BUNDLED_FAMILY.to_string());
+    let family = canonical_family(requested, text_system).unwrap_or_else(|| DEFAULT_FAMILY.to_string());
     style.font_family = family.into();
     style
+}
+
+/// Loads every bundled font into a fontdb database used for SVG, PNG and PDF
+/// export, so figures render the same without the fonts being installed.
+pub fn load_bundled_into(database: &mut resvg::usvg::fontdb::Database) {
+    for font in BUNDLED_FONTS {
+        database.load_font_data(font.data.to_vec());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use resvg::usvg::fontdb::{Database, Family, Query};
 
     #[test]
-    fn selectable_families_lists_inter_first_then_sorted_unique_names() {
+    fn bundled_family_names_are_the_names_fontdb_reads_from_each_file() {
+        for font in BUNDLED_FONTS {
+            let mut database = Database::new();
+            database.load_font_data(font.data.to_vec());
+            let found = database.query(&Query {
+                families: &[Family::Name(font.family)],
+                ..Default::default()
+            });
+            assert!(found.is_some(), "{} should resolve by its family name {:?}", font.label, font.family);
+        }
+        assert_eq!(bundled_font(DEFAULT_FAMILY).map(|font| font.label), Some("New Computer Modern"));
+        assert_eq!(bundled_font(SANS_FAMILY).map(|font| font.label), Some("New Computer Modern Sans"));
+    }
+
+    #[test]
+    fn bundled_fonts_are_in_chooser_order_with_the_default_first() {
+        let labels: Vec<&str> = BUNDLED_FONTS.iter().map(|font| font.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "New Computer Modern",
+                "New Computer Modern Sans",
+                "TeX Gyre Heros",
+                "TeX Gyre Termes",
+                "TeX Gyre Pagella",
+                "Inter",
+            ],
+        );
+        assert_eq!(BUNDLED_FONTS[0].family, DEFAULT_FAMILY);
+    }
+
+    #[test]
+    fn selectable_families_lists_bundled_fonts_first_then_sorted_unique_names() {
         let installed = vec![
             "Helvetica".to_string(),
             ".SF NS".to_string(),
             "arial".to_string(),
             "Inter".to_string(),
+            "tex gyre heros".to_string(),
             "Arial".to_string(),
             "Arial".to_string(),
             "zapf dingbats".to_string(),
@@ -116,9 +224,19 @@ mod tests {
         ];
         assert_eq!(
             selectable_families_from(installed),
-            ["Inter", "Arial", "Helvetica", "zapf dingbats"],
+            [
+                "NewComputerModern10",
+                "NewComputerModernSans10",
+                "TeX Gyre Heros",
+                "TeX Gyre Termes",
+                "TeX Gyre Pagella",
+                "Inter",
+                "Arial",
+                "Helvetica",
+                "zapf dingbats",
+            ],
         );
-        assert_eq!(selectable_families_from(Vec::new()), ["Inter"]);
+        assert_eq!(selectable_families_from(Vec::new()).len(), BUNDLED_FONTS.len());
     }
 
     #[test]
@@ -126,36 +244,39 @@ mod tests {
         let installed = vec!["Arial".to_string(), "Georgia".to_string()];
         assert_eq!(resolve_in("arial", &installed).as_deref(), Some("Arial"));
         assert_eq!(resolve_in("GEORGIA", &installed).as_deref(), Some("Georgia"));
-        assert_eq!(resolve_in("inter", &installed).as_deref(), Some(BUNDLED_FAMILY));
+        assert_eq!(resolve_in("inter", &installed).as_deref(), Some("Inter"));
+        assert_eq!(resolve_in("newcomputermodern10", &installed).as_deref(), Some(DEFAULT_FAMILY));
         assert_eq!(resolve_in("Comic Sans", &installed), None);
         assert!(is_bundled("INTER"));
-        assert_eq!(selectable_families_from(vec!["inter".to_string(), "Arial".to_string()]), ["Inter", "Arial"]);
+        assert!(is_bundled("tex gyre termes"));
+        assert!(!is_bundled("Arial"));
     }
 
     #[test]
-    fn choice_labels_mark_the_bundled_family() {
-        assert_eq!(choice_label(BUNDLED_FAMILY), "Inter (bundled)");
+    fn choice_labels_mark_bundled_fonts() {
+        assert_eq!(choice_label(DEFAULT_FAMILY), "New Computer Modern (bundled)");
+        assert_eq!(choice_label("TeX Gyre Heros"), "TeX Gyre Heros (bundled)");
         assert_eq!(choice_label("Georgia"), "Georgia");
     }
 
     #[test]
-    fn fallback_notice_names_the_missing_family_only_when_unavailable() {
+    fn fallback_notice_names_the_default_family_only_when_unavailable() {
         assert_eq!(fallback_notice("Georgia", true), None);
         assert_eq!(
             fallback_notice("Georgia", false).as_deref(),
-            Some("Georgia is not installed; using Inter."),
+            Some("Georgia is not installed; using NewComputerModern10."),
         );
     }
 
     #[gpui::test]
-    fn figure_text_style_keeps_available_families_and_falls_back_to_inter(cx: &mut gpui::TestAppContext) {
+    fn figure_text_style_keeps_available_families_and_falls_back_to_the_default(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             let base = TextStyle::default();
             let text_system = cx.text_system().clone();
-            assert!(available(BUNDLED_FAMILY, &text_system));
+            assert!(available(DEFAULT_FAMILY, &text_system));
             assert!(available("inter", &text_system));
-            assert_eq!(figure_text_style(&base, "Not A Real Font Family", &text_system).font_family, BUNDLED_FAMILY);
-            assert_eq!(figure_text_style(&base, BUNDLED_FAMILY, &text_system).font_family, BUNDLED_FAMILY);
+            assert_eq!(figure_text_style(&base, "Not A Real Font Family", &text_system).font_family, DEFAULT_FAMILY);
+            assert_eq!(figure_text_style(&base, "TeX Gyre Heros", &text_system).font_family, "TeX Gyre Heros");
             if let Some(installed) = text_system.all_font_names().into_iter().find(|name| !name.starts_with('.')) {
                 assert_eq!(figure_text_style(&base, &installed, &text_system).font_family, installed.as_str());
             }

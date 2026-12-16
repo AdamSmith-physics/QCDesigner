@@ -693,7 +693,7 @@ mod tests {
             });
             let mut circuit = Circuit::default();
             circuit.replace_document(document, cx);
-            let style = crate::fonts::figure_text_style(&TextStyle::default(), crate::fonts::BUNDLED_FAMILY, cx.text_system());
+            let style = crate::fonts::figure_text_style(&TextStyle::default(), crate::fonts::DEFAULT_FAMILY, cx.text_system());
             circuit_svg(&circuit, &style, window, cx).unwrap()
         }).unwrap();
 
@@ -704,7 +704,7 @@ mod tests {
         let view_x = root.attribute("viewBox").unwrap().split_whitespace().next().unwrap().parse::<f32>().unwrap();
         assert!(view_x > 0.0, "the figure should stay cropped around column 2");
         let text = root.children().find(|node| node.text() == Some("Input")).unwrap();
-        assert_eq!(text.attribute("font-family"), Some("'Inter', sans-serif"));
+        assert_eq!(text.attribute("font-family"), Some("'NewComputerModern10', sans-serif"));
         let gutter_end = ((text.attribute("x").unwrap().parse::<f32>().unwrap() - view_x) * 2.0).ceil() as u32;
 
         let directory = tempfile::tempdir().unwrap();

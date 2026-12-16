@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn text_font_round_trips_and_legacy_files_open_with_inter() {
+    fn text_font_round_trips_and_legacy_files_open_with_the_default() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("font.qcd");
@@ -360,7 +360,7 @@ mod tests {
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         legacy.as_object_mut().unwrap().remove("text_font");
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        assert_eq!(Project::read(&path).unwrap().text_font(), "Inter");
+        assert_eq!(Project::read(&path).unwrap().text_font(), crate::fonts::DEFAULT_FAMILY);
     }
 
     #[test]

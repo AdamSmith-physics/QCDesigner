@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn unavailable_text_font_keeps_its_name_and_draws_inter(cx: &mut gpui::TestAppContext) {
+    fn unavailable_text_font_keeps_its_name_and_draws_the_default(cx: &mut gpui::TestAppContext) {
         use gpui_kit::TextStyle;
         let _guard = lock_ids();
         let name = "Not A Real Font Family";
@@ -1328,9 +1328,9 @@ mod tests {
         cx.update(|cx| {
             let text_system = cx.text_system().clone();
             assert!(!crate::fonts::available(name, &text_system));
-            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using Inter."));
+            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using NewComputerModern10."));
             let style = crate::fonts::figure_text_style(&TextStyle::default(), reopened.text_font(), &text_system);
-            assert_eq!(style.font_family, "Inter");
+            assert_eq!(style.font_family, crate::fonts::DEFAULT_FAMILY);
         });
     }
 
@@ -1347,7 +1347,7 @@ mod tests {
         cx.update(|cx| circuit.set_text_font("Serif", cx));
         assert_eq!(circuit.history.undo_len(), steps + 1);
         assert!(circuit.restore(true));
-        assert_eq!(circuit.document.text_font(), "Inter");
+        assert_eq!(circuit.document.text_font(), crate::fonts::DEFAULT_FAMILY);
         assert!(circuit.restore(false));
         assert_eq!(circuit.document.text_font(), "Serif");
     }

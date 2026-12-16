@@ -519,16 +519,16 @@ mod tests {
     use crate::models::test_support::{lock_ids, raw};
 
     #[test]
-    fn text_font_defaults_to_inter_and_trims_changes() {
+    fn text_font_defaults_to_the_bundled_serif_and_trims_changes() {
         let mut doc = CircuitDocument::new(2, 2).unwrap();
-        assert_eq!(doc.text_font(), "Inter");
+        assert_eq!(doc.text_font(), crate::fonts::DEFAULT_FAMILY);
         let before = doc.clone();
         assert!(!doc.set_text_font("   "));
         assert!(!doc.set_text_font(""));
-        assert!(!doc.set_text_font("  Inter "));
+        assert!(!doc.set_text_font(&format!("  {}  ", crate::fonts::DEFAULT_FAMILY)));
         assert_eq!(doc, before);
-        assert!(doc.set_text_font("  New Computer Modern  "));
-        assert_eq!(doc.text_font(), "New Computer Modern");
+        assert!(doc.set_text_font("  Arial  "));
+        assert_eq!(doc.text_font(), "Arial");
     }
 
     #[test]

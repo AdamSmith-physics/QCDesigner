@@ -2,8 +2,8 @@
 
 pub mod render_settings {
     pub const GATE_SIZE: f32 = 40.0;
-    /// Family name of the bundled text font used for plain-text labels.
-    pub const TEXT_FONT: &str = "Inter";
+    /// Family name of the bundled font used for plain-text labels in new and legacy projects.
+    pub const TEXT_FONT: &str = crate::fonts::DEFAULT_FAMILY;
     /// Plain text uses logical pixels and LaTeX is typeset at the same size in points.
     pub const GATE_LABEL_FONT_SIZE: f32 = 16.0;
     pub const WIRE_LABEL_FONT_SIZE: f32 = 16.0;

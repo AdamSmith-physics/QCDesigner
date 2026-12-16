@@ -194,16 +194,14 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
         for id in placeholder_faces {
             fonts.remove_face(id);
         }
-        if fonts.faces().next().is_none() {
-            fonts.load_font_data(include_bytes!("assets/fonts/NewCMMath-Regular.otf").to_vec());
-        }
-        // The bundled text font works without being installed, and is the sans-serif fallback.
-        fonts.load_font_data(crate::fonts::bundled_font_data().to_vec());
+        // The bundled fonts work without being installed. The default serif is the
+        // serif fallback, and the bundled sans is preferred for generic sans-serif.
+        crate::fonts::load_bundled_into(&mut fonts);
 
-        // usvg recognizes sans-serif but not the CSS system-ui alias. Prefer an
-        // installed UI font and keep a fallback on machines with a lean font set.
+        // usvg recognizes sans-serif but not the CSS system-ui alias. Keep the
+        // bundled sans first, then installed UI fonts for lean font sets.
         let family = [
-            crate::fonts::BUNDLED_FAMILY,
+            crate::fonts::SANS_FAMILY,
             ".SF NS",
             "Segoe UI",
             "Helvetica Neue",
@@ -230,6 +228,7 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
         if let Some(family) = family {
             fonts.set_sans_serif_family(family);
         }
+        fonts.set_serif_family(crate::fonts::DEFAULT_FAMILY);
         Arc::new(fonts)
     })
 }
@@ -330,23 +329,61 @@ mod tests {
         names
     }
 
+    /// A one-line figure label in `family`, on a white background for ink checks.
+    fn label_svg(family: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60" viewBox="0 0 160 60">
+          <rect width="160" height="60" fill="white"/>
+          <text x="10" y="40" font-family="'{family}', sans-serif" font-size="30">Hamburg</text>
+        </svg>"#
+        )
+    }
+
+    /// Pixels in `pixels` that are dark enough to count as ink on a white background.
+    fn ink_pixels(pixels: &tiny_skia::Pixmap) -> usize {
+        pixels.data().chunks_exact(4).filter(|pixel| pixel[0] < 128).count()
+    }
+
     #[test]
-    fn pdf_embeds_bundled_inter_for_the_default_text_font() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
-          <text x="30" y="30" font-family="'Inter', sans-serif" font-size="12">Wire</text>
-        </svg>"#;
-        let pdf = convert_to_pdf(svg).unwrap();
+    fn pdf_embeds_the_default_bundled_family_and_no_system_face() {
+        let pdf = convert_to_pdf(&label_svg(crate::fonts::DEFAULT_FAMILY)).unwrap();
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/FontFile"), "text should use an embedded font file");
 
         let names = pdf_font_names(&pdf);
-        assert!(names.iter().any(|name| name.contains("Inter")), "the embedded font should be Inter: {names:?}");
+        assert!(
+            // The embedded PostScript name is NewCM10-Regular (subset-tagged), not the family name.
+            names.iter().any(|name| name.contains("NewCM10-Regular")),
+            "the embedded font should be New Computer Modern: {names:?}"
+        );
         for system_face in ["SF", "SystemUI"] {
             assert!(
                 names.iter().all(|name| !name.contains(system_face)),
                 "no system UI face may be embedded ({system_face}): {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_non_default_bundled_font_is_used_by_svg_png_and_pdf() {
+        let svg = label_svg("TeX Gyre Heros");
+        assert!(svg.contains("font-family=\"'TeX Gyre Heros', sans-serif\""));
+
+        let pdf = convert_to_pdf(&svg).unwrap();
+        let names = pdf_font_names(&pdf);
+        assert!(
+            names.iter().any(|name| name.contains("TeXGyreHeros")),
+            "the embedded font should be TeX Gyre Heros: {names:?}"
+        );
+
+        let heros = rasterize(&svg, Some(tiny_skia::Color::WHITE)).unwrap();
+        let default = rasterize(&label_svg(crate::fonts::DEFAULT_FAMILY), Some(tiny_skia::Color::WHITE)).unwrap();
+        assert!(ink_pixels(&heros) > 0, "the label should draw ink");
+        assert_ne!(
+            heros.data(),
+            default.data(),
+            "a different bundled family should change the rendered glyphs"
+        );
     }
 
     #[test]
