@@ -49,6 +49,8 @@ pub mod gate_selector {
     pub const CPHASE_GLYPH_BOX_HEIGHT: f32 = 16.0;
     pub const NO_PENDING_HINT: &str = "Click an empty cell to place a gate";
     pub const CLASSICAL_WIRE_HINT: &str = "This wire is classical, so gates can't go here. Results can be sent to it.";
+    pub const ENDED_WIRE_HINT: &str = "This wire has ended. Only a Reset can go here, to start it again.";
+    pub const RESET_ON_CLASSICAL: &str = "A classical wire can't be reset";
     pub const PENDING_HINT: &str = "Choose a gate for the marked cell";
 }
 

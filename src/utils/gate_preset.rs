@@ -82,6 +82,8 @@ pub const BLOCK_PRESET: GatePreset = GatePreset {
 
 pub const MEASUREMENT_PRESET: GatePreset = GatePreset { id: "palette-measurement", operation: GateType::Measurement, label: "M", render_latex: false, subscript: None, tooltip: "Measurement" };
 
+pub const RESET_PRESET: GatePreset = GatePreset { id: "palette-reset", operation: GateType::Reset, label: r"|0\rangle", render_latex: true, subscript: None, tooltip: "Reset: restart the wire with a fresh state" };
+
 pub const INTERACTION_PRESETS: [GatePreset; 3] = [
     GatePreset { id: "palette-rxx", operation: GateType::RXX, label: r"R_{XX}(\theta)", render_latex: true, subscript: Some("XX"), tooltip: "Rotation about XX" },
     GatePreset { id: "palette-ryy", operation: GateType::RYY, label: r"R_{YY}(\theta)", render_latex: true, subscript: Some("YY"), tooltip: "Rotation about YY" },

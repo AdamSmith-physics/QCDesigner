@@ -100,3 +100,25 @@ pub enum ResultStyle {
     /// The rails merge into the destination wire.
     Join,
 }
+
+/// What a measurement does to its own wire after the meter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterOutput {
+    /// The wire stays quantum.
+    #[default]
+    Quantum,
+    /// The rest of the wire is classical.
+    Classical,
+    /// The quantum wire ends here. Nothing is drawn after the meter until a Reset.
+    End,
+}
+
+/// What a wire holds in one column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireState {
+    Quantum,
+    Classical,
+    /// Not drawn: the wire has ended and no Reset has restarted it yet.
+    Inactive,
+}
