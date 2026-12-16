@@ -47,8 +47,7 @@ the `wasm-opt` output running in the browser, Export PNG/PDF (they would hit the
 - `cargo build --release` wasm, after wasm-bindgen: 69,979,582 bytes raw (66.7 MiB); gzip -9 22.3 MB; brotli 13.2 MB.
 - After `wasm-opt -Oz`: 49,887,470 raw; gzip 20.4 MB; brotli 13.0 MB. Not run in a browser.
 - Icons: 7.1 MB for all 1,830 SVGs, fetched on demand (could ship only the ones used).
-- No LTO, `opt-level` 3, no strip. Bundled fonts total about 12 MB of source and typst/resvg dominate the rest;
-  I did not profile with twiggy.
+- No LTO, `opt-level` 3, no strip. Bundled app fonts are 4.7 MB; typst, resvg and gpui make up the rest. I did not profile with twiggy.
 - First load is slow (tens of MB); I did not measure load time.
 
 ## Remaining work for a GitHub Pages deploy (ordered)
@@ -59,7 +58,7 @@ the `wasm-opt` output running in the browser, Export PNG/PDF (they would hit the
 2. Fonts: bundle a proper system-font replacement; replace `fontdb.load_system_fonts()` in `figure_export.rs`
    with the bundled fonts for PNG/PDF export (not exercised here).
 3. Size: release profile (`lto`, `opt-level = "z"` or "s", `codegen-units = 1`, `strip`), `wasm-opt -Oz`, check what
-   Pages compresses (Pages serves gzip, not brotli, for wasm, so about 20 MB), lazy-load or drop fonts/icons.
+   Pages compresses (I believe Pages serves gzip rather than brotli, which would mean about 20 MB; not checked), lazy-load or drop fonts/icons.
 4. Loading page: progress indicator, `WebAssembly.instantiateStreaming`, canvas sizing/CSS, favicon, title.
 5. CI: a workflow building with the pinned nightly and wasm-bindgen-cli, publishing `target/web` to Pages
    (project pages sit under `/QCDesigner/`; the icon base URL already derives from the page URL).
