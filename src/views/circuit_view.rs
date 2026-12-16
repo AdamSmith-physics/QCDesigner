@@ -436,8 +436,8 @@ impl Render for CircuitView {
         });
         let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
             .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
-        // One toggle past the last column of each wire, centred on the wire. It is an
-        // editing control only: it sits in the editor grid and never reaches the exports.
+        // One toggle just past the right end of each wire. It is a sibling of the grid, not a
+        // grid column, so the wires still end where they did and the exports are unaffected.
         let end_toggles = (0..num_rows).map(|wire| {
             let end_state = circuit.wire_end_state(wire);
             let label_classical = document.is_classical_wire(wire);
@@ -465,8 +465,8 @@ impl Render for CircuitView {
                 .on_click(on_toggle)
                 .into_any_element()
         }).collect::<Vec<_>>();
-        let end_toggle_column = div().flex().flex_col().items_center().gap(px(render_settings.row_gap)).children(end_toggles);
-        let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs).child(end_toggle_column);
+        let end_toggle_column = div().flex_none().flex().flex_col().items_center().gap(px(render_settings.row_gap)).children(end_toggles);
+        let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
         let content = div()
@@ -476,7 +476,8 @@ impl Render for CircuitView {
             .items_start()
             .text_color(BUTTON_FG)
             .child(wire_label_gutter)
-            .child(circuit_grid);
+            .child(circuit_grid)
+            .child(end_toggle_column);
     
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     

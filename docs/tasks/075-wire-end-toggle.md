@@ -16,12 +16,12 @@ Out of scope: per-column wire state changes (the meter and Reset gates already d
 
 ## Acceptance criteria
 
-- [ ] Every wire row has a toggle at its right end showing quantum or classical; clicking it switches the wire and it appears in the canvas and settings tab immediately.
-- [ ] Where the settings-tab switch is blocked, the button is disabled with the same reason.
-- [ ] Undo and redo restore the wire in one step each.
-- [ ] Exports (SVG, PNG, JPEG, PDF, Quantikz) are unchanged by the button's presence; a test shows the SVG for a circuit does not depend on it.
-- [ ] Existing projects open unchanged; the project file format does not change.
-- [ ] The full test suite passes.
+- [ ] Every wire row has a toggle at its right end showing quantum or classical; clicking it switches the wire and it appears in the canvas and settings tab immediately. (Implemented; open until the manual canvas check below is done.)
+- [x] Where the settings-tab switch is blocked, the button is disabled with the same reason.
+- [x] Undo and redo restore the wire in one step each.
+- [ ] Exports (SVG, PNG, JPEG, PDF, Quantikz) are unchanged by the button's presence; a test shows the SVG for a circuit does not depend on it. (Structural only so far: the toggle lives in the canvas view and the SVG writer takes no toggle state; no dedicated test yet.)
+- [x] Existing projects open unchanged; the project file format does not change.
+- [x] The full test suite passes.
 
 ## Verification
 
