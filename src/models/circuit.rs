@@ -947,6 +947,52 @@ mod tests {
         assert_eq!(circuit.selected_gate().unwrap().result_wire(), None);
     }
 
+    #[test]
+    fn meter_placement_defaults_its_output_by_whether_a_later_gate_sits_on_its_wire() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 3).unwrap();
+        circuit.document.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+        let steps = circuit.history.undo_len();
+
+        // A later gate sits on wire 0, so the meter is placed with output off and records one step.
+        circuit.click_empty_cell(Coordinate { row: 0, column: 1 });
+        let early = circuit.place_pending_gate(GateType::Measurement, "").unwrap();
+        assert!(!circuit.document().gate(early).unwrap().classical_output());
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+
+        // No later gate on wire 1, so the output defaults to on.
+        circuit.click_empty_cell(Coordinate { row: 1, column: 1 });
+        let plain = circuit.place_pending_gate(GateType::Measurement, "").unwrap();
+        assert!(circuit.document().gate(plain).unwrap().classical_output());
+        assert_eq!(circuit.history.undo_len(), steps + 2);
+    }
+
+    #[test]
+    fn refused_removal_explains_itself_and_records_no_history() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        let source = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let routed = circuit.document.place(GateType::Measurement, 1, vec![2], "").unwrap();
+        circuit.document.set_result_wire(routed, Some(0)).unwrap();
+        let steps = circuit.history.undo_len();
+        let before = circuit.document.clone();
+
+        circuit.remove_gate(source);
+        assert_eq!(
+            circuit.operand_notice().map(|notice| notice.as_ref()),
+            Some("A later measurement sends its result to this wire.")
+        );
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
+
+        // A removal that is allowed clears the notice and records one step.
+        circuit.remove_gate(routed);
+        assert!(circuit.operand_notice().is_none());
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+    }
+
     fn placed(circuit: &mut Circuit, row: usize, column: usize, label: &str) -> GateId {
         circuit.click_empty_cell(Coordinate { row, column });
         circuit.place_pending_gate(GateType::SingleQubit, label).unwrap()
