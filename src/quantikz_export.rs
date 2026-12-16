@@ -8,8 +8,13 @@
 //! * A wire is classical from its label, or from the cell after a measurement with
 //!   classical output on it. A wire classical from the start is declared with the
 //!   environment option `wire types={c,q,..}`. Otherwise `\setwiretype{c}` goes in
-//!   the cell that follows the earliest such meter (placed after any command
-//!   already in that cell), so the wire entering it is classical.
+//!   the cell that follows the meter (placed after any command already in that
+//!   cell), so the wire entering it is classical.
+//! * A measurement that ends its wire switches the wire to type `n` (no wire) in the
+//!   cell after it. A Reset is `\lstick{label}` in its own cell, which has no wire
+//!   entering it (type `n`, so a live wire breaks before it); the cell after it
+//!   switches the wire back to `q`. Each switch is written only where the type
+//!   entering a cell differs from the one before it.
 //! * A routed measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}`
 //!   in the meter's cell, ending on the destination wire. The destination may be
 //!   classical from its label or from an earlier meter, and is drawn the same way
@@ -34,8 +39,8 @@
 use std::fmt;
 
 use crate::{
-    models::{CircuitDocument, Gate},
-    utils::{ConnectionStyle, GateType, SwapStyle},
+    models::{CircuitDocument, Gate, LifetimeEvent},
+    utils::{ConnectionStyle, GateType, SwapStyle, WireState},
 };
 
 /// A gate or feature with no faithful Quantikz translation. Columns and wires
@@ -167,6 +172,19 @@ fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(u
     best.map(|(_, drawn)| drawn)
 }
 
+/// An `\lstick` for `text`, or nothing when it is blank.
+fn lstick(text: &str, latex: bool) -> String {
+    let label = label_math(text, latex);
+    if label.is_empty() {
+        String::new()
+    } else if latex {
+        // `\lstick` starts in text mode; keep user-supplied LaTeX in math mode.
+        format!(r"\lstick{{\ensuremath{{{label}}}}}")
+    } else {
+        format!(r"\lstick{{{label}}}")
+    }
+}
+
 /// Build the `quantikz` source for `document`, or name what cannot be translated.
 pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzError> {
     let rows = document.rows();
@@ -272,7 +290,8 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                     put(row, String::new());
                 }
             }
-            GateType::Reset | GateType::Toffoli => {
+            GateType::Reset => put(operands[0], lstick(&gate.label, gate.render_latex)),
+            GateType::Toffoli => {
                 return Err(unsupported(gate, top, "has no quantikz translation"));
             }
         }
@@ -285,30 +304,34 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         }
     }
 
-    // Classical wires: declared up front when classical from the start,
-    // otherwise `\setwiretype{c}` in the cell after the first classical meter.
-    // A meter is never cropped away, so its following cell always exists.
+    // Wire types: declared up front when classical from the start, then switched
+    // with `\setwiretype` in the first cell whose entering wire differs from the
+    // previous cell's. A Reset cell has no wire entering it. A meter is never cropped
+    // away, so the cell following it always exists.
     let mut wire_types = Vec::with_capacity(rows);
     for (wire, row) in cells.iter_mut().enumerate() {
-        match document.classical_start(wire) {
-            Some(0) => wire_types.push('c'),
-            Some(start) => {
-                wire_types.push('q');
-                let cell = row[start - first + 1].get_or_insert_with(String::new);
-                cell.push_str(r"\setwiretype{c}");
+        let type_of = |state: WireState| match state {
+            WireState::Quantum => 'q',
+            WireState::Classical => 'c',
+            WireState::Inactive => 'n',
+        };
+        let initial = type_of(document.initial_wire_state(wire));
+        wire_types.push(initial);
+        let resets: Vec<usize> = document.lifetime_events(wire).into_iter()
+            .filter(|&(_, _, event)| event == LifetimeEvent::Reset)
+            .map(|(column, _, _)| column)
+            .collect();
+        let mut previous = initial;
+        for cell in 1..columns + 2 {
+            let column = first + cell - 1;
+            let entering = if resets.contains(&column) { 'n' } else { type_of(document.wire_state(wire, column)) };
+            if entering != previous {
+                row[cell].get_or_insert_with(String::new).push_str(&format!(r"\setwiretype{{{entering}}}"));
+                previous = entering;
             }
-            None => wire_types.push('q'),
         }
-        let label = document.wire_label(wire).map(|l| {
-            let label = label_math(&l.text, l.render_latex);
-            if l.render_latex && !label.is_empty() {
-                // `\lstick` starts in text mode; keep user-supplied LaTeX in math mode.
-                format!(r"\ensuremath{{{label}}}")
-            } else {
-                label
-            }
-        }).unwrap_or_default();
-        row[0] = Some(if label.is_empty() { String::new() } else { format!(r"\lstick{{{label}}}") });
+        let label = document.wire_label(wire).map(|l| lstick(&l.text, l.render_latex)).unwrap_or_default();
+        row[0] = Some(label);
     }
 
     let widths: Vec<usize> = (0..columns + 2)
@@ -645,15 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_is_unsupported() {
-        let _guard = lock_ids();
-        let mut d = doc(2, 3);
-        d.place(GateType::Reset, 2, vec![1], "").unwrap();
-        let err = export_quantikz(&d).unwrap_err();
-        assert_eq!((err.feature.as_str(), err.column, err.wire), ("Reset", 3, 2));
-    }
-
-    #[test]
     fn arrow_style_adds_a_centred_arrowhead_next_to_the_destination_and_join_does_not() {
         let _guard = lock_ids();
         // Destination two rows down: the arrow sits in the cell between.
@@ -691,6 +705,53 @@ mod tests {
         assert!(!out.contains("wire types"), "no classical wire from the start: {out}");
     }
 
+    fn reset_gate(d: &mut CircuitDocument, column: usize, wire: usize, label: &str) {
+        let id = d.place(GateType::Reset, column, vec![wire], label).unwrap();
+        d.set_gate_latex(id, true);
+    }
+
+    #[test]
+    fn an_ended_wire_has_no_line_until_a_reset_restarts_it() {
+        let _guard = lock_ids();
+        let mut d = doc(2, 6);
+        d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let meter = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        d.set_meter_output(meter, crate::utils::MeterOutput::End);
+        reset_gate(&mut d, 3, 0, r"|0\rangle");
+        d.place(GateType::SingleQubit, 4, vec![0], "X").unwrap();
+        let out = export_quantikz(&d).unwrap();
+        assert!(!out.contains("wire types"), "{out}");
+        assert_eq!(body(&out), vec![
+            row(&["", r"\gate{\text{H}}", r"\meter{}", r"\setwiretype{n}", r"\lstick{\ensuremath{|0\rangle}}", r"\gate{\text{X}}\setwiretype{q}", ""]),
+            row(&["", "", "", "", "", "", ""]),
+        ], "{out}");
+    }
+
+    #[test]
+    fn a_reset_on_a_live_wire_breaks_the_line_before_its_label() {
+        let _guard = lock_ids();
+        let mut d = doc(1, 4);
+        d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        reset_gate(&mut d, 1, 0, r"|+\rangle");
+        d.place(GateType::SingleQubit, 2, vec![0], "X").unwrap();
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![
+            row(&["", r"\gate{\text{H}}", r"\lstick{\ensuremath{|+\rangle}}\setwiretype{n}", r"\gate{\text{X}}\setwiretype{q}", ""]),
+        ]);
+    }
+
+    #[test]
+    fn a_trailing_end_and_a_plain_text_reset_label() {
+        let _guard = lock_ids();
+        let mut d = doc(1, 3);
+        let id = d.place(GateType::Reset, 0, vec![0], "0").unwrap();
+        assert!(!d.gate(id).unwrap().render_latex);
+        let meter = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        d.set_meter_output(meter, crate::utils::MeterOutput::End);
+        assert_eq!(body(&export_quantikz(&d).unwrap()), vec![
+            row(&["", r"\lstick{\text{0}}\setwiretype{n}", r"\meter{}\setwiretype{q}", r"\setwiretype{n}"]),
+        ]);
+    }
+
     /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
     #[test]
     fn compiles_with_pdflatex_when_available() {
@@ -712,6 +773,11 @@ mod tests {
         d.place(GateType::Swap, 2, vec![0, 3], "").unwrap();
         d.place(GateType::CZ, 3, vec![1, 2], "").unwrap();
         d.place(GateType::MultiQubit, 4, vec![0, 1], "U").unwrap();
+        // One wire ends and restarts; another resets mid-circuit.
+        let ended = d.place(GateType::Measurement, 1, vec![5], "").unwrap();
+        d.set_meter_output(ended, crate::utils::MeterOutput::End);
+        reset_gate(&mut d, 4, 5, r"|0\rangle");
+        reset_gate(&mut d, 3, 3, r"|1\rangle");
         let measurement = d.place(GateType::Measurement, 5, vec![2], "").unwrap();
         d.set_result_wire(measurement, Some(4)).unwrap();
         let above = d.place(GateType::SingleQubit, 6, vec![0], "X").unwrap();
