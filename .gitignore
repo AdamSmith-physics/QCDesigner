@@ -32,3 +32,6 @@ HFS+ Extended Data.fork
 .opencode/
 .sofa/credentials.json
 .sofa/
+
+# Local packaging output
+/dist
