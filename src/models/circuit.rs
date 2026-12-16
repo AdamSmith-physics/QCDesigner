@@ -446,7 +446,6 @@ impl Circuit {
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
             PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
-            PlacementError::OverwritesConditionSource => "This wire carries a result used by a later gate’s measurement condition.".into(),
             PlacementError::InvalidConditionSource => "Choose an earlier routed measurement whose result has not been overwritten.".into(),
             PlacementError::Occupied => {
                 "That would cross another gate in this column. Move or delete it first.".into()
@@ -621,8 +620,9 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
-    pub fn set_selected_connector_label(&mut self, label: String) {
-        let Some(id) = self.selected_gate().filter(|g| g.result_wire().is_some() || g.condition_source().is_some()).map(Gate::id) else { return };
+    /// Edit the annotation on the selected result or condition connector.
+    pub fn set_selected_connector_label(&mut self, label: &str) {
+        let Some(id) = self.selected_gate().filter(|gate| gate.has_connector()).map(Gate::id) else { return };
         let before = self.document.clone();
         self.document.set_connector_label(id, label);
         if self.document != before { self.record(before); }
@@ -1016,6 +1016,36 @@ mod tests {
         let plain = circuit.place_pending_gate(GateType::Measurement, "").unwrap();
         assert!(circuit.document().gate(plain).unwrap().classical_output());
         assert_eq!(circuit.history.undo_len(), steps + 2);
+    }
+
+    #[test]
+    fn connector_labels_are_undoable_on_measurements_and_conditions() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 2).unwrap();
+        circuit.document.set_wire_classical(2, true);
+        let source = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let target = circuit.document.place(GateType::SingleQubit, 1, vec![1], "X").unwrap();
+        circuit.document.set_result_wire(source, Some(2)).unwrap();
+        circuit.document.set_condition_source(target, Some(source)).unwrap();
+
+        for (id, typed, expected) in [(source, "  bit_1  ", "bit_1"), (target, "if\nset", "if set")] {
+            circuit.select_gate(id);
+            assert_round_trip(&mut circuit, |c| c.set_selected_connector_label(typed));
+            assert!(circuit.restore(false));
+            assert_eq!(circuit.selected_gate().unwrap().connector_label(), expected);
+            let steps = circuit.history.undo_len();
+            circuit.set_selected_connector_label(typed);
+            assert_eq!(circuit.history.undo_len(), steps);
+            assert_round_trip(&mut circuit, |c| c.set_selected_connector_label("   "));
+        }
+
+        assert_round_trip(&mut circuit, |c| c.set_selected_condition_source(None));
+        assert!(circuit.restore(false));
+        assert!(circuit.selected_gate().unwrap().connector_label().is_empty());
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.selected_gate().unwrap().connector_label(), "if set");
+        assert_eq!(circuit.selected_gate().unwrap().condition_source(), Some(source));
     }
 
     #[test]

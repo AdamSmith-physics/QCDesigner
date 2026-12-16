@@ -21,6 +21,8 @@
 //!   connector ending on the destination.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
+//! * Connector labels use a phantom arrow to the next cell so that the text is
+//!   anchored by the connector endpoint without drawing another wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
 //!
 //! Deliberate approximations (also noted in the output header):
@@ -272,6 +274,13 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             }
             GateType::Reset | GateType::Toffoli => {
                 return Err(unsupported(gate, top, "has no quantikz translation"));
+            }
+        }
+        if let Some(wire) = gate.result_wire().or_else(|| document.condition_wire(gate)) {
+            let label = label_math(gate.connector_label(), false);
+            if !label.is_empty() {
+                let cell = cells[wire][column].get_or_insert_with(String::new);
+                cell.push_str(&format!(r#"\arrow[r,phantom,"{{{label}}}" near start]"#));
             }
         }
     }
@@ -709,9 +718,13 @@ mod tests {
         d.set_condition_source(above, Some(measurement)).unwrap();
         let below = d.place(GateType::SingleQubit, 7, vec![5], "Z").unwrap();
         d.set_condition_source(below, Some(measurement)).unwrap();
+        d.set_connector_label(measurement, "result_1 & 2");
+        d.set_connector_label(below, r#"if "yes", [1]"#);
         let source = export_quantikz(&d).unwrap();
         assert!(source.contains(r"\ctrl[vertical wire=c]{-4}"));
         assert!(source.contains(r"\ctrl[vertical wire=c]{1}"));
+        assert!(source.contains(r#"\arrow[r,phantom,"{\text{result\_1 \& 2}}" near start]"#));
+        assert!(source.contains(r#"\ctrl[vertical wire=c]{1}\arrow[r,phantom"#));
 
         let dir = tempfile::tempdir().unwrap();
         let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
@@ -722,5 +735,17 @@ mod tests {
             .output()
             .unwrap();
         assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stdout));
+
+        if let Ok(extracted) = std::process::Command::new("pdftotext")
+            .args(["c.pdf", "-"])
+            .current_dir(dir.path())
+            .output()
+        {
+            assert!(extracted.status.success());
+            let text = String::from_utf8_lossy(&extracted.stdout);
+            // Computer Modern may draw an underscore as a rule that text extraction omits.
+            assert!(text.replace('_', " ").contains("result 1 & 2"), "{text}");
+            assert!(text.contains("yes") && text.contains("[1]"), "{text}");
+        }
     }
 }

@@ -27,7 +27,8 @@ const CLASSICAL_VERSION: u32 = 8;
 /// to a gate; version 8 files that lack the field still load.
 const RESULT_WIRE_VERSION: u32 = 9;
 const FEEDBACK_VERSION: u32 = 10;
-const VERSION: u32 = FEEDBACK_VERSION + 1;
+const CONNECTOR_LABEL_VERSION: u32 = 11;
+const VERSION: u32 = CONNECTOR_LABEL_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -182,6 +183,7 @@ impl Project {
 
         let mut routed = Vec::new();
         let mut conditions = Vec::new();
+        let mut connector_labels = Vec::new();
         // Saved gates may follow a classical-output meter; the rule guards edits.
         document.set_lenient(true);
         for (index, gate) in self.gates.into_iter().enumerate() {
@@ -278,7 +280,10 @@ impl Project {
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
             document.set_connection_style(id, connection_style);
-            document.set_connector_label(id, gate.connector_label);
+            if !gate.connector_label.is_empty() {
+                ensure!(self.version >= CONNECTOR_LABEL_VERSION, "connector_label for gate {} needs project version {CONNECTOR_LABEL_VERSION}", index + 1);
+                connector_labels.push((index, id, gate.connector_label));
+            }
             if is_measurement {
                 document.set_classical_output(id, gate.classical_output.unwrap_or(true));
                 document.set_result_style(id, gate.result_style.unwrap_or_default());
@@ -309,6 +314,10 @@ impl Project {
         for (index, id, source_index) in conditions {
             let source = document.gates().nth(source_index).map(|g| g.id()).with_context(|| format!("Invalid condition source for gate {}", index + 1))?;
             document.set_condition_source(id, Some(source)).map_err(|error| anyhow::anyhow!("Invalid condition source for gate {}: {error:?}", index + 1))?;
+        }
+        for (index, id, label) in connector_labels {
+            ensure!(document.gate(id).is_some_and(|gate| gate.has_connector()), "Connector label for gate {} requires a connector", index + 1);
+            document.set_connector_label(id, &label);
         }
         Ok(document)
     }
@@ -384,7 +393,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().text_font(), "Serif");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], 10);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], CONNECTOR_LABEL_VERSION);
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         legacy.as_object_mut().unwrap().remove("text_font");
@@ -413,7 +422,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().math_font(), "STIX Two Math");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], 10);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(serde_json::to_value(&expected).unwrap()["math_font"], "STIX Two Math");
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
@@ -483,7 +492,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -498,7 +507,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -527,7 +536,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -581,7 +590,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
         assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -608,7 +617,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["operands"], serde_json::json!([0, 2, 4]));
         assert_eq!(stored["gates"][0]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -630,7 +639,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -692,7 +701,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
         let mut legacy = stored.clone();
         legacy["version"] = serde_json::json!(7);
@@ -717,7 +726,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         assert_eq!(stored["gates"][0]["classical_output"], false);
         assert_eq!(stored["wire_labels"][1]["classical"], true);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -756,7 +765,7 @@ mod tests {
         expected.write(&path).unwrap();
 
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], 10);
+        assert_eq!(stored["version"], CONNECTOR_LABEL_VERSION);
         // The routed measurement stores its destination wire; the plain gate does not.
         assert_eq!(stored["gates"][0]["result_wire"], 2);
         assert!(stored["gates"][1].get("result_wire").is_none());
@@ -782,6 +791,8 @@ mod tests {
         document.set_result_wire(source, Some(3)).unwrap();
         document.place(GateType::Measurement, 1, vec![2], "").unwrap();
         document.set_condition_source(target, Some(source)).unwrap();
+        document.set_connector_label(source, "Result & bit");
+        document.set_connector_label(target, "If bit = 1");
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
 
@@ -789,10 +800,15 @@ mod tests {
         let gates: Vec<_> = reopened.gates().collect();
         assert_ne!(gates[1].id(), source);
         assert_eq!(gates[0].condition_source(), Some(gates[1].id()));
+        assert_eq!(gates[0].connector_label(), "If bit = 1");
+        assert_eq!(gates[1].connector_label(), "Result & bit");
+        assert!(gates[2].connector_label().is_empty());
         assert_eq!(Project::capture(&reopened), expected);
 
         let saved = serde_json::to_value(&expected).unwrap();
         assert_eq!(saved["gates"][0]["condition_source"], 1);
+        assert_eq!(saved["gates"][0]["connector_label"], "If bit = 1");
+        assert!(saved["gates"][2].get("connector_label").is_none());
         for invalid_source in [100, 0, 2] {
             let mut invalid = saved.clone();
             invalid["gates"][0]["condition_source"] = serde_json::json!(invalid_source);
@@ -800,13 +816,33 @@ mod tests {
             let error = Project::read(&path).err().unwrap().to_string();
             assert!(error.contains("Invalid condition source for gate 1"), "{error}");
         }
-        let mut overwritten = saved.clone();
-        overwritten["gates"][2]["result_wire"] = serde_json::json!(3);
-        std::fs::write(&path, serde_json::to_vec(&overwritten).unwrap()).unwrap();
-        let error = Project::read(&path).err().unwrap().to_string();
-        assert!(error.contains("Invalid condition source for gate 1"), "{error}");
+        let mut shared = saved.clone();
+        shared["gates"][2]["result_wire"] = serde_json::json!(3);
+        std::fs::write(&path, serde_json::to_vec(&shared).unwrap()).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        let gates: Vec<_> = reopened.gates().collect();
+        assert_eq!(gates[0].condition_source(), Some(gates[1].id()));
+        assert_eq!(gates[1].result_wire(), gates[2].result_wire());
+
+        let mut invalid = saved.clone();
+        invalid["gates"][2]["connector_label"] = serde_json::json!("No connector");
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let error = Project::read(&path).unwrap_err().to_string();
+        assert!(error.contains("Connector label for gate 3 requires a connector"), "{error}");
 
         let mut legacy = saved;
+        legacy["version"] = serde_json::json!(10);
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let error = Project::read(&path).unwrap_err().to_string();
+        assert!(error.contains("needs project version 11"), "{error}");
+        for gate in legacy["gates"].as_array_mut().unwrap() {
+            gate.as_object_mut().unwrap().remove("connector_label");
+        }
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        assert!(reopened.gates().next().unwrap().condition_source().is_some());
+        assert!(reopened.gates().all(|gate| gate.connector_label().is_empty()));
+
         legacy["version"] = serde_json::json!(9);
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let error = Project::read(&path).err().unwrap().to_string();

@@ -42,7 +42,6 @@ pub enum PlacementError {
     /// The selected feedback source is not an earlier routed measurement.
     InvalidConditionSource,
     UsedMeasurementResult,
-    OverwritesConditionSource,
 }
 
 impl CircuitDocument {
@@ -353,8 +352,10 @@ impl CircuitDocument {
         }
     }
 
-    pub(crate) fn set_connector_label(&mut self, id: GateId, label: String) {
-        if let Some(gate) = self.gate_mut(id) { gate.connector_label = label; }
+    pub(crate) fn set_connector_label(&mut self, id: GateId, label: &str) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| gate.has_connector()) {
+            gate.connector_label = label.replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ").trim().to_string();
+        }
     }
 
     /// Unchecked: the loader uses it. Editing goes through `classical_output_blocker` first.
@@ -443,21 +444,21 @@ impl CircuitDocument {
         }
         let top = (*gate.operands.iter().min().unwrap()).min(wire);
         let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
-        self.check_span(gate.column(), top..=bottom, Some(id))?;
-        Ok(())
+        self.check_span(gate.column(), top..=bottom, Some(id))
     }
 
     /// Route a measurement's result to `wire`, or clear the routing with
     /// `None`. The destination must be inside the grid, differ from the
     /// measured wire, and leave room for the new span. A rejected change
     /// leaves the gate unchanged. Clearing also resets the connector style to
-    /// the default, since an unrouted measurement does not save one.
+    /// the default and removes the connector label.
     pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
         self.check_result_wire(id, wire)?;
         let gate = self.gate_mut(id).unwrap();
         gate.result_wire = wire;
         if wire.is_none() {
             gate.result_style = ResultStyle::default();
+            gate.connector_label.clear();
         }
         Ok(())
     }
@@ -498,7 +499,11 @@ impl CircuitDocument {
             let target_gate = self.gate(target).ok_or(PlacementError::UnknownGate)?;
             self.check_condition_source(source_gate, target_gate)?;
         }
-        self.gate_mut(target).ok_or(PlacementError::UnknownGate)?.condition_source = source;
+        let target = self.gate_mut(target).ok_or(PlacementError::UnknownGate)?;
+        target.condition_source = source;
+        if source.is_none() && *target.operation() == GateType::SingleQubit {
+            target.connector_label.clear();
+        }
         Ok(())
     }
 
@@ -621,19 +626,21 @@ mod tests {
         let older = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
         doc.set_classical_output(older, false);
         let source = doc.place(GateType::Measurement, 1, vec![1], "").unwrap();
-        let overwrite = doc.place(GateType::Measurement, 2, vec![4], "").unwrap();
-        doc.set_classical_output(overwrite, false);
+        let another = doc.place(GateType::Measurement, 2, vec![4], "").unwrap();
+        doc.set_classical_output(another, false);
         let target = doc.place(GateType::SingleQubit, 3, vec![3], "X").unwrap();
         let neighbor = doc.place(GateType::SingleQubit, 3, vec![5], "H").unwrap();
         let after = doc.place(GateType::Measurement, 4, vec![3], "").unwrap();
         doc.set_result_wire(older, Some(0)).unwrap();
         doc.set_result_wire(source, Some(0)).unwrap();
         doc.set_result_wire(after, Some(0)).unwrap();
-        assert_eq!(doc.condition_source_candidates(target).len(), 2);
+        assert_eq!(doc.condition_source_candidates(target), [(older, 0, 2, 0), (source, 0, 1, 1)]);
         for invalid in [target, neighbor, after] {
             assert_eq!(doc.set_condition_source(target, Some(invalid)), Err(PlacementError::InvalidConditionSource));
         }
 
+        doc.set_condition_source(target, Some(older)).unwrap();
+        assert_eq!(doc.gate(target).unwrap().condition_source(), Some(older));
         doc.set_condition_source(target, Some(source)).unwrap();
         assert_eq!(doc.gate_span(doc.gate(target).unwrap()), 0..=3);
         assert_eq!(doc.gate_at(Coordinate { row: 2, column: 3 }).unwrap().id(), target);
@@ -642,8 +649,12 @@ mod tests {
         assert_eq!(doc.set_operands(target, vec![3, 4], 0), Err(PlacementError::WrongOperandCount));
         assert_eq!(doc.set_result_wire(source, None), Err(PlacementError::UsedMeasurementResult));
         assert_eq!(doc.set_result_wire(source, Some(6)), Err(PlacementError::UsedMeasurementResult));
-        assert!(doc.check_result_wire(overwrite, Some(0)).is_ok());
-        assert!(doc.set_result_wire(overwrite, Some(0)).is_ok());
+        assert!(doc.check_result_wire(another, Some(0)).is_ok());
+        doc.set_result_wire(another, Some(0)).unwrap();
+        assert_eq!(doc.gate(target).unwrap().condition_source(), Some(source));
+        let later_target = doc.place(GateType::SingleQubit, 5, vec![4], "Z").unwrap();
+        doc.set_condition_source(later_target, Some(older)).unwrap();
+        assert_eq!(doc.condition_wire(doc.gate(later_target).unwrap()), Some(0));
         let before = doc.clone();
         assert!(doc.removal_blocker(source).unwrap().contains("condition"));
         assert!(doc.remove(source).is_none());
@@ -652,7 +663,7 @@ mod tests {
         doc.set_operands(target, vec![4], 0).unwrap();
         doc.set_operands(neighbor, vec![5], 0).unwrap();
         doc.set_condition_source(target, None).unwrap();
-        doc.set_result_wire(overwrite, Some(0)).unwrap();
+        doc.set_result_wire(source, Some(6)).unwrap();
         doc.remove(source).unwrap();
         doc.place(GateType::SingleQubit, 3, vec![2], "H").unwrap();
     }

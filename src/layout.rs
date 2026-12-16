@@ -189,6 +189,37 @@ pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: 
     }
 }
 
+pub const CONNECTOR_LABEL_FONT_SIZE: f32 = 12.0;
+const CONNECTOR_LABEL_GAP: f32 = 3.0;
+
+/// Leave room for a label above the classical rails, including on the first row.
+pub fn fit_connector_labels(mut settings: RenderSettings, label_height: f32) -> RenderSettings {
+    if label_height > 0.0 {
+        let clearance = settings.line_thickness + 1.0 + CONNECTOR_LABEL_GAP;
+        settings.gate_size = settings.gate_size.max((2.0 * (label_height + clearance)).ceil());
+    }
+    settings
+}
+
+/// Labels sit above the rails and to the right of the widest part of the endpoint.
+pub fn connector_label_bounds(settings: &RenderSettings, endpoint: Point, size: LabelSize) -> Rect {
+    let (offset, stroke) = classical_rail_geometry(settings);
+    let rail_edge = offset + stroke / 2.0;
+    let marker_edge = (settings.gate_size * CNOT_CONTROL_RADIUS_FRAC).max(rail_edge);
+    Rect {
+        x: endpoint.x + marker_edge + CONNECTOR_LABEL_GAP,
+        y: endpoint.y - rail_edge - CONNECTOR_LABEL_GAP - size.height,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+/// The canvas and SVG both center the gate in its column.
+pub fn connector_label_column_width(settings: &RenderSettings, size: LabelSize) -> f32 {
+    let bounds = connector_label_bounds(settings, Point::default(), size);
+    (2.0 * (bounds.x + bounds.width)).ceil()
+}
+
 /// Arrowhead length as a fraction of `gate_size`.
 const RESULT_ARROW_LENGTH_FRAC: f32 = 0.24;
 /// Arrowhead half-width as a fraction of `gate_size`.
@@ -619,6 +650,7 @@ pub enum GateShape {
 pub struct GateLayout {
     pub id: GateId,
     pub shape: GateShape,
+    pub connector_label: Option<Rect>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -677,10 +709,21 @@ pub fn fit_gate_labels(document: &CircuitDocument, mut label_height: impl FnMut(
 
 /// Compute the geometry of `document`. Gates missing from `label_sizes` are
 /// treated as having an empty label.
+#[cfg(test)]
 pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSize>) -> CircuitLayout {
-    let settings = &fit_gate_labels(document, |gate| {
+    layout_with_connector_labels(document, label_sizes, &HashMap::new())
+}
+
+pub fn layout_with_connector_labels(
+    document: &CircuitDocument,
+    label_sizes: &HashMap<GateId, LabelSize>,
+    connector_labels: &HashMap<GateId, LabelSize>,
+) -> CircuitLayout {
+    let settings = fit_gate_labels(document, |gate| {
         label_sizes.get(&gate.id()).map_or(0.0, |size| size.height)
     });
+    let connector_height = connector_labels.values().map(|size| size.height).fold(0.0, f32::max);
+    let settings = &fit_connector_labels(settings, connector_height);
     let gs = settings.gate_size;
     let gap = settings.column_gap;
     let rows = document.rows();
@@ -697,11 +740,14 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             .iter()
             .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
             .map(|gate| {
-                if *gate.operation() == GateType::Measurement {
+                let box_width = if *gate.operation() == GateType::Measurement {
                     measurement_box_width(settings)
                 } else {
                     box_width(settings, label_of(gate.id()))
-                }
+                };
+                connector_labels.get(&gate.id()).map_or(box_width, |size| {
+                    box_width.max(connector_label_column_width(settings, *size))
+                })
             })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
@@ -772,7 +818,12 @@ pub fn layout(document: &CircuitDocument, label_sizes: &HashMap<GateId, LabelSiz
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Cnot(geometry)
         };
-        gate_layouts.push(GateLayout { id: gate.id(), shape });
+        let connector_label = connector_labels.get(&gate.id()).and_then(|size| {
+            let row = gate.result_wire().or_else(|| document.condition_wire(gate))?;
+            let endpoint = Point { x: column.x + column.width / 2.0, y: row as f32 * pitch + gs / 2.0 };
+            Some(connector_label_bounds(settings, endpoint, *size))
+        });
+        gate_layouts.push(GateLayout { id: gate.id(), shape, connector_label });
     }
 
     let mut empty_cells = Vec::new();
@@ -1125,7 +1176,7 @@ mod tests {
         let (_, cell) = layout.empty_cells.iter().find(|(c, _)| *c == Coordinate { row: 0, column: 1 }).unwrap();
         assert_eq!(*cell, Rect { x: 74.0, y: 0.0, width: 40.0, height: 40.0 });
         let rect = Rect { x: 56.0, y: 48.0, width: 76.0, height: 40.0 };
-        assert!(layout.gates.contains(&GateLayout { id: wide, shape: GateShape::Box(rect) }));
+        assert!(layout.gates.contains(&GateLayout { id: wide, shape: GateShape::Box(rect), connector_label: None }));
         assert_eq!(layout.gate_at_point(Point { x: 60.0, y: 60.0 }), Some(wide));
     }
 

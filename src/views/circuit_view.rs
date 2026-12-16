@@ -115,6 +115,20 @@ impl Render for CircuitView {
             // Like GPUI's unwrapped text layout, count blank and trailing lines.
             f32::from(line_height) * gate.label.split('\n').count() as f32
         });
+        let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE);
+        let connector_height = crate::components::label_line_height(&self.label_style, connector_font_size, window);
+        let connector_labels: HashMap<_, _> = document.gates()
+            .filter(|gate| !gate.connector_label().is_empty())
+            .filter_map(|gate| {
+                let label = gate.connector_label();
+                let shaped = window.text_system().shape_text(
+                    label.to_string().into(), connector_font_size, &[self.label_style.to_run(label.len())], None, None,
+                ).ok()?;
+                let width = shaped.iter().map(|line| f32::from(line.unwrapped_layout.width)).fold(0.0, f32::max);
+                Some((gate.id(), layout::LabelSize { width: width.ceil(), height: connector_height.into() }))
+            })
+            .collect();
+        let render_settings = layout::fit_connector_labels(render_settings, if connector_labels.is_empty() { 0.0 } else { connector_height.into() });
         let num_rows = document.rows();
         let num_cols = document.columns();
         let classical_wires: Vec<bool> = (0..num_rows).map(|row| document.wire_label(row).is_some_and(|label| label.classical)).collect();
@@ -212,6 +226,27 @@ impl Render for CircuitView {
                             }
                             _ => element,
                         };
+                        let element = if let Some((endpoint, size)) = result_wire.or(condition_wire)
+                            .zip(connector_labels.get(&gate_id).copied())
+                        {
+                            let endpoint = layout::Point {
+                                x: 0.0,
+                                y: (endpoint - span.start()) as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0,
+                            };
+                            let bounds = layout::connector_label_bounds(&render_settings, endpoint, size);
+                            let width = layout::connector_label_column_width(&render_settings, size);
+                            div().relative().min_w(px(width)).flex().justify_center()
+                                .child(element)
+                                .child(div().absolute().top(px(bounds.y)).left(px(0.0)).w_full().flex().justify_center()
+                                    .child(div().relative().w(px(width)).h(px(bounds.height))
+                                        .child(div().absolute().left(px(width / 2.0 + bounds.x)).top(px(0.0))
+                                            .font_family(figure_family.clone()).text_size(connector_font_size)
+                                            .line_height(px(bounds.height)).text_color(BUTTON_FG).whitespace_nowrap()
+                                            .child(gate.connector_label().to_string()))))
+                                .into_any_element()
+                        } else {
+                            element
+                        };
                         if !is_measurement && !span.clone().any(|row| gap_rows[row]) {
                             col_elems.push(element);
                             continue;
@@ -225,8 +260,9 @@ impl Render for CircuitView {
                             let x = f32::from(bounds.origin.x);
                             let right = x + f32::from(bounds.size.width);
                             if measurement_has_output {
+                                let meter_right = (x + right + layout::measurement_box_width(&render_settings)) / 2.0;
                                 let mut starts = measurement_starts.borrow_mut();
-                                starts[measurement_row] = Some(starts[measurement_row].map_or(right, |previous| previous.min(right)));
+                                starts[measurement_row] = Some(starts[measurement_row].map_or(meter_right, |previous| previous.min(meter_right)));
                             }
                             if let (Some(dest), crate::utils::ResultStyle::Join) = (result_wire, result_style) {
                                 // Open the destination rail nearest the meter between the connector rails.
@@ -471,14 +507,17 @@ fn result_connector_element(
         width / 2.0,
         meter_top,
         meter_bottom,
-        if below { meter_top + gate_size / 2.0 } else { meter_top + gate_size / 2.0 },
+        meter_top + gate_size / 2.0,
         destination_y,
         gate_size,
         settings.line_thickness,
         style,
     );
     let (y_start, y_end) = if below { (connector.y_start, connector.y_end) } else { (connector.y_end, connector.y_start) };
-    let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0);
+    let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0)
+        .max(connector.arrow.map_or(0.0, |arrow| 2.0 * arrow.half_width));
+    let hit_top = y_start.min(destination_y);
+    let hit_bottom = y_end.max(destination_y);
     let rail = |x: f32| div().absolute().left(px(x)).top(px(y_start)).w(px(rail_stroke)).h(px(y_end - y_start)).bg(black());
     div()
         .relative()
@@ -516,9 +555,9 @@ fn result_connector_element(
             div()
                 .absolute()
                 .left(px((width - hit_width) / 2.0))
-                .top(px(y_start))
+                .top(px(hit_top))
                 .w(px(hit_width))
-                .h(px(y_end - y_start))
+                .h(px(hit_bottom - hit_top))
                 .id(("result-connector", id))
                 .cursor_pointer()
                 .on_click(on_click),

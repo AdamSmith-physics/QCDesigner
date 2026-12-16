@@ -5,8 +5,11 @@ use std::{collections::HashMap, fmt::Write as _, sync::Arc};
 use anyhow::{Context as _, Result};
 use gpui_kit::{App, TextStyle, Window, px};
 
+#[cfg(test)]
+use crate::layout::layout;
+
 use crate::{
-    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, layout, row_pitch},
+    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
@@ -259,7 +262,27 @@ pub fn circuit_svg(
         };
         wire_labels.insert(wire, rendered);
     }
-    write_svg_labeled(document, &labels, &wire_labels)
+    let mut connector_labels = HashMap::new();
+    for gate in document.gates().filter(|gate| !gate.connector_label().is_empty()) {
+        let text = gate.connector_label();
+        let font_size = px(CONNECTOR_LABEL_FONT_SIZE);
+        let line_height = crate::components::label_line_height(style, font_size, window);
+        let lines = window.text_system().shape_text(text.to_string().into(), font_size, &[style.to_run(text.len())], None, None)?;
+        let label = Label::Text {
+            family: family.clone(),
+            lines: lines.iter().map(|line| {
+                let metrics = &line.unwrapped_layout;
+                TextLine {
+                    text: line.text.to_string(),
+                    width: metrics.width.into(),
+                    baseline: ((line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent).into(),
+                }
+            }).collect(),
+            line_height: line_height.into(),
+        };
+        connector_labels.insert(gate.id(), label);
+    }
+    write_svg_with_connectors(document, &labels, &wire_labels, &connector_labels)
 }
 
 /// A gate box: SVG centres the border on the path, so inset the path to keep
@@ -293,12 +316,23 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
     write_svg_labeled(document, labels, &HashMap::new())
 }
 
+#[cfg(test)]
 fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>, wire_labels: &HashMap<usize, Label>) -> Result<String> {
+    write_svg_with_connectors(document, labels, wire_labels, &HashMap::new())
+}
+
+fn write_svg_with_connectors(
+    document: &CircuitDocument,
+    labels: &HashMap<GateId, Label>,
+    wire_labels: &HashMap<usize, Label>,
+    connector_labels: &HashMap<GateId, Label>,
+) -> Result<String> {
     let sizes = labels
         .iter()
         .map(|(&id, label)| (id, label.size()))
         .collect();
-    let layout = layout(document, &sizes);
+    let connector_sizes = connector_labels.iter().map(|(&id, label)| (id, label.size())).collect();
+    let layout = layout_with_connector_labels(document, &sizes, &connector_sizes);
     let gates_by_id: HashMap<GateId, &crate::models::Gate> = document.gates().map(|gate| (gate.id(), gate)).collect();
     let settings = layout.render_settings;
     let gap = settings.column_gap;
@@ -480,6 +514,9 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
         }
     }
     for (index, gate) in layout.gates.clone().into_iter().enumerate() {
+        if let Some((label, bounds)) = connector_labels.get(&gate.id).zip(gate.connector_label) {
+            label.write(&mut svg, index, bounds.x + bounds.width / 2.0, bounds.y + bounds.height / 2.0, CONNECTOR_LABEL_FONT_SIZE)?;
+        }
         match gate.shape {
             GateShape::Box(Rect {
                 x,
@@ -1465,6 +1502,39 @@ mod tests {
             assert_eq!(rails.len(), 2);
             assert!(number(rails[0], "x").unwrap() < centre);
             assert!(number(rails[1], "x").unwrap() > centre);
+        }
+    }
+
+    #[test]
+    fn connector_labels_fit_above_the_classical_rails_and_inside_the_last_column() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(3, 4).unwrap();
+        doc.render_settings.set_gate_size(crate::utils::dimensions::render_settings::GATE_SIZE_MIN);
+        doc.set_wire_classical(0, true);
+        let source = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        doc.set_result_wire(source, Some(0)).unwrap();
+        let target = doc.place(GateType::SingleQubit, 3, vec![2], "X").unwrap();
+        doc.set_condition_source(target, Some(source)).unwrap();
+        let label = |text: &str, width| Label::Text {
+            family: "Example".into(),
+            lines: vec![TextLine { text: text.into(), width, baseline: 11.0 }],
+            line_height: 14.0,
+        };
+        let labels = HashMap::from([(source, label("result & bit", 75.0)), (target, label("if <value> is one", 140.0))]);
+        let sizes = labels.iter().map(|(&id, label)| (id, label.size())).collect();
+        let geometry = layout_with_connector_labels(&doc, &HashMap::new(), &sizes);
+        let svg = write_svg_with_connectors(&doc, &HashMap::new(), &HashMap::new(), &labels).unwrap();
+        let (offset, stroke) = crate::layout::classical_rail_geometry(&geometry.render_settings);
+        for (gate, escaped) in geometry.gates.iter().zip(["result &amp; bit", "if &lt;value&gt; is one"]) {
+            let bounds = gate.connector_label.unwrap();
+            let GateShape::Box(symbol) = gate.shape else { panic!("a gate box is expected"); };
+            let column = geometry.columns[doc.gate(gate.id).unwrap().column()];
+            assert!(bounds.x > symbol.x + symbol.width / 2.0);
+            assert!(bounds.y >= 0.0);
+            assert!(bounds.y + bounds.height < geometry.wire_ys[0] - offset - stroke / 2.0);
+            assert!(bounds.x + bounds.width <= column.x + column.width);
+            assert!(svg.contains(&format!(r#"<text x="{}" y="{}""#, bounds.x, bounds.y + 11.0)));
+            assert!(svg.contains(&format!(">{escaped}</text>")));
         }
     }
 
