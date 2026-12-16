@@ -1450,6 +1450,7 @@ mod tests {
             assert_eq!(below, arrow.tip.y < y);
         }
     }
+
     #[test]
     fn join_into_a_destination_made_classical_by_an_earlier_meter_cuts_only_the_near_rail() {
         let _guard = lock_ids();

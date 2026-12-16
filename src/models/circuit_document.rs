@@ -244,7 +244,7 @@ impl CircuitDocument {
         // gate already sits on its wire: that gate would be stranded, so the
         // meter is placed with its output off instead.
         let classical_output = operation == GateType::Measurement
-            && !self.gates.iter().any(|other| other.column() > column && other.operands().contains(&operands[0]));
+            && !operands.first().is_some_and(|wire| self.gates.iter().any(|other| other.column() > column && other.operands().contains(wire)));
         self.validate(&operation, column, &operands, control_count, None, classical_output)?;
 
         let gate = Gate {

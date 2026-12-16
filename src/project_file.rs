@@ -753,7 +753,6 @@ mod tests {
         assert!(stored["gates"][1].get("result_style").is_none());
         let reopened = Project::read(&path).unwrap();
         assert_eq!(Project::capture(&reopened), expected);
-        assert_eq!(Project::capture(&reopened), expected);
         let gates: Vec<_> = reopened.gates().collect();
         assert_eq!(gates[0].result_style(), ResultStyle::Join);
         assert_eq!(gates[1].result_style(), ResultStyle::Arrow);
@@ -781,6 +780,20 @@ mod tests {
         let reopened = Project::read(&path).unwrap();
         assert_eq!(Project::capture(&reopened), Project::capture(&document));
         assert_eq!(reopened.gates().next().unwrap().result_style(), ResultStyle::Arrow);
+    }
+
+    #[test]
+    fn a_measurement_without_operands_is_rejected_not_a_crash() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty-operands.qcd");
+        let mut broken = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        broken["gates"] = serde_json::json!([
+            {"operation": "measurement", "column": 0, "operands": [], "label": "", "render_latex": false, "classical_output": true},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&broken).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("WrongOperandCount"), "{error}");
     }
 
     #[test]

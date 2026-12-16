@@ -536,6 +536,7 @@ impl Circuit {
     /// Change the selected measurement's result connector style; one undo step if it changed.
     pub fn set_selected_result_style(&mut self, style: ResultStyle) {
         let Some(id) = self.selected_gate().filter(|gate| *gate.operation() == GateType::Measurement).map(Gate::id) else { return };
+        self.operand_notice = None;
         let before = self.document.clone();
         self.document.set_result_style(id, style);
         if self.document != before {
@@ -553,6 +554,7 @@ impl Circuit {
     /// no history) while later gates or routed results depend on it.
     pub fn set_selected_classical_output(&mut self, enabled: bool) {
         let Some(id) = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement).map(Gate::id) else { return };
+        self.operand_notice = None;
         if self.document.classical_output_blocker(id, enabled).is_some() { return; }
         let before = self.document.clone(); self.document.set_classical_output(id, enabled);
         if self.document != before { self.record(before); }
