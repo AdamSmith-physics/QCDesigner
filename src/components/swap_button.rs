@@ -190,6 +190,12 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
     }
 }
 
+/// Logical widths of the white break stroke and the visible strand stroke.
+fn crossing_widths(parts: &SwapParts, break_width: f32, scale: f32) -> (f32, f32) {
+    let line = parts.stroke_dp / scale;
+    (break_width.max(line), line)
+}
+
 /// Crossing style: blank the wires inside the element, then draw the under
 /// strand, and the over strand on a white break that also cuts it and any
 /// wire between the operands.
@@ -197,9 +203,9 @@ fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scal
     for rect in parts.erase {
         window.paint_quad(fill(logical_bounds(rect, scale), white()));
     }
-    let line = parts.stroke_dp / scale;
+    let (break_stroke, line) = crossing_widths(parts, break_width, scale);
     for strand in &parts.strands {
-        for (width, color) in [(break_width.max(line), white()), (line, color)] {
+        for (width, color) in [(break_stroke, white()), (line, color)] {
             if let Some(path) = strand_path(strand, width) {
                 window.paint_path(path, color);
             }
@@ -210,7 +216,7 @@ fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scal
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that would import GPUI's `test` attribute macro.
-    use super::swap_parts;
+    use super::{crossing_widths, strand_path, swap_parts};
     use crate::layout::{row_pitch, swap_symbol};
     use crate::models::RenderSettings;
     use crate::utils::SwapStyle;
@@ -312,9 +318,18 @@ mod tests {
                                 assert_eq!(s.control_a.y, s.start.y, "{case}");
                                 assert_eq!(strand.lead_out.y, s.end.y, "{case}");
                                 assert_eq!(s.control_b.y, s.end.y, "{case}");
-                                // (b) The leads carry the caps past the clip edges.
-                                assert!(strand.lead_in.x * scale <= p.clip.x.0 + eps, "{case}: lead_in short");
-                                assert!(strand.lead_out.x * scale >= p.clip.x.1 - eps, "{case}: lead_out short");
+                                // (b) The leads reach past the clip edges by the full
+                                // lead length, which exceeds half the stroke (its caps).
+                                let lead = geometry.break_width.max(geometry.stroke) * scale;
+                                assert!(lead >= p.stroke_dp / 2.0 - eps, "{case}: lead shorter than caps");
+                                assert!(strand.lead_in.x * scale <= p.clip.x.0 - lead + eps, "{case}: lead_in short");
+                                assert!(strand.lead_out.x * scale >= p.clip.x.1 + lead - eps, "{case}: lead_out short");
+                                // Widths passed to the painter are logical px.
+                                let (break_stroke, line) = crossing_widths(&p, geometry.break_width, scale);
+                                assert!((line * scale - p.stroke_dp).abs() < eps, "{case}: line width not /scale");
+                                assert!(break_stroke >= line, "{case}: break narrower than line");
+                                assert!(strand_path(strand, line).is_some(), "{case}: no path");
+                                assert!(strand_path(strand, break_stroke).is_some(), "{case}: no break path");
                                 // (c) The stroke covers the wire's snapped span at each end.
                                 let half = p.stroke_dp / 2.0;
                                 for (y, span) in [(s.start.y, left), (s.end.y, right)] {
