@@ -648,6 +648,10 @@ impl Render for GateSettingsView {
                 .child(self.render_label_controls(render_latex, cx))
                 .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
                 .into_any_element(),
+            GateType::Reset => v_flex().w_full().gap_2()
+                .child(self.render_label_controls(render_latex, cx))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
+                .into_any_element(),
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 

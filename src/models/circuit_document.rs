@@ -252,6 +252,14 @@ impl CircuitDocument {
         edited.violations().into_iter().find(|violation| !before.contains(violation))
     }
 
+    /// Why moving gate `id` to `operands` would leave a later gate, Reset or routed
+    /// result on the wrong kind of wire, if it would.
+    pub(crate) fn move_blocker(&self, id: GateId, operands: &[usize]) -> Option<&'static str> {
+        let mut moved = self.clone();
+        moved.gate_mut(id)?.operands = operands.to_vec();
+        self.new_violation(&moved).map(Violation::reason)
+    }
+
     /// Checks a finished document, as loaded from a project file, for a gate on an
     /// ended wire or a Reset on a classical one. Gates on a classical wire are
     /// tolerated: files from before wire lifetimes may hold gates after a
@@ -1276,7 +1284,7 @@ mod tests {
         // Same column on another wire and earlier columns are fine.
         assert!(doc.place(GateType::SingleQubit, 1, vec![1], "H").is_ok());
         assert!(doc.place(GateType::SingleQubit, 0, vec![0], "H").is_ok());
-                assert!(!doc.is_classical_at(0, 1));
+        assert!(!doc.is_classical_at(0, 1));
         assert!(doc.is_classical_at(0, 2));
         // The label stays the only switch the wire-level UI reads.
         assert!(!doc.is_classical_wire(0));

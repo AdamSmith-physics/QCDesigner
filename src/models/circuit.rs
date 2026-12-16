@@ -430,11 +430,18 @@ impl Circuit {
     fn set_selected_operands(&mut self, operands: Vec<usize>, control_count: usize) {
         let Some(id) = self.editor.selected() else { return };
         let before = self.document.clone();
+        let operands_copy = operands.clone();
         let result = self.document.set_operands(id, operands, control_count);
         if result.is_ok() && self.document != before {
             self.record(before);
         }
-        self.operand_notice = result.err().map(Self::operand_error_text);
+        self.operand_notice = result.err().map(|error| {
+            // A move that strands other gates gets the specific reason.
+            let reason = matches!(error, PlacementError::InactiveWire | PlacementError::ClassicalWire | PlacementError::NotClassicalWire)
+                .then(|| self.document.move_blocker(id, &operands_copy))
+                .flatten();
+            reason.map_or_else(|| Self::operand_error_text(error), Into::into)
+        });
     }
 
     fn operand_error_text(error: PlacementError) -> SharedString {
@@ -1646,5 +1653,21 @@ mod tests {
         circuit.remove_gate(reset);
         assert_eq!(circuit.document, before);
         assert!(circuit.operand_notice().unwrap().contains("Reset"));
+    }
+
+    #[test]
+    fn moving_a_reset_that_strands_a_gate_explains_why() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 6).unwrap();
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_meter_output(meter, MeterOutput::End);
+        let reset = circuit.document.place(GateType::Reset, 1, vec![0], "").unwrap();
+        circuit.document.place(GateType::SingleQubit, 3, vec![0], "H").unwrap();
+        circuit.select_gate(reset);
+        let before = circuit.document.clone();
+        circuit.set_selected_operands(vec![1], 0);
+        assert_eq!(circuit.document, before);
+        assert!(circuit.operand_notice().unwrap().contains("restart the wire with a Reset"), "{:?}", circuit.operand_notice());
     }
 }
