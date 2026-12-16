@@ -130,8 +130,9 @@ impl Render for CircuitView {
             .collect();
         let num_rows = document.rows();
         let num_cols = document.columns();
-        let classical_wires: Vec<bool> = (0..num_rows).map(|row| document.wire_label(row).is_some_and(|label| label.classical)).collect();
-        let measurement_starts = Rc::new(RefCell::new(vec![None::<f32>; num_rows]));
+        let initial_states: Vec<crate::utils::WireState> = (0..num_rows).map(|row| document.initial_wire_state(row)).collect();
+        // Per wire: where a meter or Reset changes its state, measured from the laid-out elements.
+        let wire_transitions = Rc::new(RefCell::new(vec![Vec::<(f32, crate::utils::WireState)>::new(); num_rows]));
         // Per destination wire: x extents where the rail nearest a routed meter is opened (upper rail?).
         let rail_cuts = Rc::new(RefCell::new(vec![Vec::<(f32, f32, bool)>::new(); num_rows]));
         let pending = circuit.pending_cell();
@@ -176,7 +177,8 @@ impl Render for CircuitView {
                         let span = document.gate_span(gate);
                         let style = gate.connection_style();
                         let is_measurement = *gate.operation() == GateType::Measurement;
-                        let measurement_has_output = is_measurement && gate.classical_output();
+                        let meter_output = if is_measurement { gate.meter_output() } else { crate::utils::MeterOutput::Quantum };
+                        let is_reset = *gate.operation() == GateType::Reset;
                         let measurement_row = gate.operands()[0];
                         let result_wire = if is_measurement { gate.result_wire() } else { None };
                         let result_style = gate.result_style();
@@ -249,23 +251,30 @@ impl Render for CircuitView {
                         } else {
                             element
                         };
-                        if !is_measurement && !span.clone().any(|row| gap_rows[row]) {
+                        if !is_measurement && !is_reset && !span.clone().any(|row| gap_rows[row]) {
                             col_elems.push(element);
                             continue;
                         }
                         let gaps = wire_gaps.clone();
                         let occupied = occupied.clone();
                         let gap_rows = gap_rows.clone();
-                        let measurement_starts = measurement_starts.clone();
+                        let wire_transitions = wire_transitions.clone();
                         let rail_cuts = rail_cuts.clone();
                         col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
                             let x = f32::from(bounds.origin.x);
                             let right = x + f32::from(bounds.size.width);
-                            if measurement_has_output {
+                            let mut transitions = wire_transitions.borrow_mut();
+                            if is_measurement && meter_output != crate::utils::MeterOutput::Quantum {
                                 let meter_right = (x + right + layout::measurement_box_width(&render_settings)) / 2.0;
-                                let mut starts = measurement_starts.borrow_mut();
-                                starts[measurement_row] = Some(starts[measurement_row].map_or(meter_right, |previous| previous.min(meter_right)));
+                                let state = if meter_output == crate::utils::MeterOutput::End { crate::utils::WireState::Inactive } else { crate::utils::WireState::Classical };
+                                transitions[measurement_row].push((meter_right, state));
                             }
+                            if is_reset {
+                                // No wire runs through the cell; the quantum wire restarts at its right edge.
+                                transitions[measurement_row].push((x, crate::utils::WireState::Inactive));
+                                transitions[measurement_row].push((right, crate::utils::WireState::Quantum));
+                            }
+                            drop(transitions);
                             if let (Some(dest), crate::utils::ResultStyle::Join) = (result_wire, result_style) {
                                 // Open the destination rail nearest the meter between the connector rails.
                                 let (offset, stroke) = layout::classical_rail_geometry(&render_settings);
@@ -330,36 +339,34 @@ impl Render for CircuitView {
                     let right = left + f32::from(bounds.size.width);
                     let gaps = wire_gaps.borrow();
                     let obstacles = occupied.borrow();
-                    let measured_transitions = measurement_starts.borrow();
-                    for (start, end) in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps[row], &obstacles[row]) {
-                        let x0 = pixel_snap::edge(start, scale) / scale;
-                        let x1 = pixel_snap::edge(end, scale) / scale;
-                        let transition = if classical_wires[row] { Some(left) } else { measured_transitions[row] };
-                        if let Some(transition) = transition {
-                            if start < transition {
-                                let single_end = end.min(transition);
-                                if single_end > start {
-                                    let a = pixel_snap::edge(start, scale) / scale;
-                                    let b = pixel_snap::edge(single_end, scale) / scale;
-                                    window.paint_quad(fill(Bounds { origin: point(px(a), px(top / scale)), size: size(px((b - a).max(0.0)), px((bottom - top) / scale)) }, black()));
+                    let mut transitions = wire_transitions.borrow()[row].clone();
+                    transitions.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let runs = layout::wire_runs(left, right, initial_states[row], &transitions);
+                    for segment in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps[row], &obstacles[row]) {
+                        for run in layout::clip_runs(segment, &runs) {
+                            let (start, end) = (run.start, run.end);
+                            match run.state {
+                                // An ended wire is not drawn.
+                                crate::utils::WireState::Inactive => {}
+                                crate::utils::WireState::Quantum => {
+                                    let x0 = pixel_snap::edge(start, scale) / scale;
+                                    let x1 = pixel_snap::edge(end, scale) / scale;
+                                    window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));
+                                }
+                                crate::utils::WireState::Classical => {
+                                    let (offset, rail_stroke) = layout::classical_rail_geometry(&render_settings);
+                                    for (is_upper, rail_y) in [(true, center - offset), (false, center + offset)] {
+                                        let (rail_top, rail_bottom) = pixel_snap::line_span(rail_y, rail_stroke, scale);
+                                        // The rail nearest a routed meter is opened between the connector rails.
+                                        let cuts: Vec<(f32, f32)> = rail_cuts.borrow()[row].iter().filter(|cut| cut.2 == is_upper).map(|cut| (cut.0, cut.1)).collect();
+                                        for (a, b) in layout::subtract_ranges(start, end, &cuts) {
+                                            let rail_x0 = pixel_snap::edge(a, scale) / scale;
+                                            let rail_x1 = pixel_snap::edge(b, scale) / scale;
+                                            window.paint_quad(fill(Bounds { origin: point(px(rail_x0), px(rail_top / scale)), size: size(px((rail_x1 - rail_x0).max(0.0)), px((rail_bottom - rail_top) / scale)) }, black()));
+                                        }
+                                    }
                                 }
                             }
-                            let rail_start = start.max(transition);
-                            if end > rail_start {
-                            let (offset, rail_stroke) = layout::classical_rail_geometry(&render_settings);
-                            for (is_upper, rail_y) in [(true, center - offset), (false, center + offset)] {
-                                let (rail_top, rail_bottom) = pixel_snap::line_span(rail_y, rail_stroke, scale);
-                                // The rail nearest a routed meter is opened between the connector rails.
-                                let cuts: Vec<(f32, f32)> = rail_cuts.borrow()[row].iter().filter(|cut| cut.2 == is_upper).map(|cut| (cut.0, cut.1)).collect();
-                                for (a, b) in layout::subtract_ranges(rail_start, end, &cuts) {
-                                    let rail_x0 = pixel_snap::edge(a, scale) / scale;
-                                    let rail_x1 = pixel_snap::edge(b, scale) / scale;
-                                    window.paint_quad(fill(Bounds { origin: point(px(rail_x0), px(rail_top / scale)), size: size(px((rail_x1 - rail_x0).max(0.0)), px((rail_bottom - rail_top) / scale)) }, black()));
-                                }
-                            }
-                            }
-                        } else {
-                            window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));
                         }
                     }
                 }

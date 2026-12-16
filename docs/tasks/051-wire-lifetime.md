@@ -1,5 +1,7 @@
 # Task 051 — Measurement can end a wire, and a reset restarts it
 
+**Status:** implemented on `feature/051-wire-lifetime`, awaiting review. The canvas rendering has not been checked in a running editor.
+
 ## Goal and context
 
 Today a measurement either leaves its wire quantum (classical output off) or turns the rest of the wire classical (classical output on). Papers also draw a measurement that simply ends the quantum wire, with a fresh qubit prepared on the same row later (for example ancilla reuse). This task adds that ending and a way to restart the row. It covers both increments of [issue #51](https://github.com/AdamSmith-physics/QCDesigner/issues/51) and roadmap row 14a. The owner chose:
@@ -48,3 +50,15 @@ From the task worktree, always with `< /dev/null` and `--locked`: `cargo test --
 ## Risks and implementation notes
 
 This touches the model, layout, canvas, SVG, Quantikz and project file, so keep one change reviewable: land the model and timeline first, then rendering. Do not break the shared-layout rule between canvas and exports. Quantikz has no native "inactive cell"; an empty cell and `\lstick{...}` on a later column are the likely tools, so verify with pdfLaTeX. The loader's lenient mode (for old files with gates after a classical meter) must not become a way to load gates in an inactive span from new files.
+
+## Implementation notes and decisions
+
+- **Timeline.** `CircuitDocument::wire_state(wire, column)` gives the state a gate in that cell acts on. A meter changes the wire from the next column; a Reset restarts it in its own column; the latest change wins, and a Reset beats a meter taking effect in the same column. `classical_start` is gone; `is_classical_at` remains.
+- **Edit checks.** Placing, moving, deleting or changing a meter or Reset is applied to a copy of the document and refused if it creates a rule violation the document did not already have (a gate on a classical or ended wire, a Reset on a classical wire, a routed result whose destination is not classical). Comparing against the existing violations keeps legacy files, which may hold gates after a classical-output meter, editable.
+- **Reset on a classical wire is blocked** (decision recorded as the spec allows): a Reset is refused on any cell that is classical, whether from the wire label or an earlier classical-output meter, with the existing "wire is classical" notice and a disabled palette entry. This makes the routed-destination rule trivial, because a destination wire is classical there and cannot be reset; a Reset can only appear before the classical meter that feeds a result. Allowing a classical-to-quantum restart is left for a follow-up if wanted.
+- **Default output.** A new meter still defaults to classical output, falling back to quantum when that would strand a later gate or Reset. It never defaults to End.
+- **Saved form.** Version 12 writes `meter_output` (`quantum`, `classical`, `end`) and keeps `classical_output` (true only for classical) so the old boolean stays readable. On load, `meter_output` wins and a disagreeing `classical_output` is rejected. Loading checks only for gates on an ended wire and Resets on a classical wire, so a legacy file with gates after a classical meter still opens and re-saves.
+- **Reset cell geometry.** The Reset label sits centred in its own borderless cell, sized like a gate box. The wire has a gap across that cell and the quantum line restarts at its right edge, in the canvas, SVG and Quantikz alike. A Reset on a live wire therefore draws a break before the label.
+- **Shared layout.** `layout::wire_transitions`, `wire_runs` and `clip_runs` turn the document's lifetime events into the drawn runs for SVG; the canvas feeds the same `wire_runs` and `clip_runs` with transition positions it measures from its laid-out elements.
+- **Quantikz.** Wire type `n` (no wire) is set in the cell after an ending meter. A Reset is `\lstick{label}` in its own cell, entered with type `n`, and the next cell switches back to `q`. A `\setwiretype` is written only where the type entering a cell differs from the previous cell's.
+- **Follow-ups.** Row 14b (wire-end toggle) is untouched. A classical-to-quantum Reset is not supported. The canvas has no distinct visual for an ended cell other than the missing wire.

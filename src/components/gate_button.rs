@@ -56,6 +56,8 @@ pub fn gate_button(
             let metrics = crate::layout::measurement_box_metrics(&render_settings);
             measurement_gate_body(render_settings, is_selected, height, metrics.padding, metrics.border,
                 measurement_meter(metrics.content_size, metrics.border, constants::BUTTON_FG))
+        } else if *gate.operation() == crate::utils::GateType::Reset {
+            reset_body(render_settings, gate, latex_label, height, font_family)
         } else { gate_box_body(render_settings, gate, latex_label, is_selected, height, font_family) })
         .on_click(on_click)
         .into_any_element()
@@ -74,6 +76,26 @@ fn measurement_gate_body(settings: RenderSettings, is_selected: bool, height: f3
         .border(px(border))
         .border_color(if is_selected { constants::BUTTON_SELECTED } else { constants::BUTTON_FG })
         .bg(constants::BUTTON_BG)
+        .child(content)
+        .into_any_element()
+}
+
+/// A Reset's initial-state label with no box. It keeps a gate box's padding and invisible
+/// border, so its width matches `layout::box_width` and the wire restarts at its right edge.
+fn reset_body(render_settings: RenderSettings, gate: &Gate, latex_label: &Entity<LatexLabel>, height: f32, font_family: SharedString) -> AnyElement {
+    let content = if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() };
+    div()
+        .flex_none()
+        .p(dimensions::gate_button::LABEL_PADDING)
+        .text_size(px(render_settings.gate_label_font_size()))
+        .font_family(font_family)
+        .flex()
+        .justify_center()
+        .items_center()
+        .min_w(px(render_settings.gate_size))
+        .h(px(height))
+        .border(px(render_settings.line_thickness))
+        .border_color(gpui_kit::transparent_black())
         .child(content)
         .into_any_element()
 }
