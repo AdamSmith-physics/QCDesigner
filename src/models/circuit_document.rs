@@ -20,6 +20,8 @@ pub struct CircuitDocument {
     gates: Vec<Gate>,
     wire_labels: Vec<WireLabel>,
     pub render_settings: RenderSettings,
+    text_font: String,
+    math_font: String,
     /// Set only while loading a saved file, whose gates may sit after a
     /// classical-output meter. Skips the classical-wire rule for placement.
     lenient: bool,
@@ -54,8 +56,42 @@ impl CircuitDocument {
             gates: Vec::new(),
             wire_labels: vec![WireLabel::default(); rows],
             render_settings: RenderSettings::default(),
+            text_font: crate::utils::defaults::render_settings::TEXT_FONT.to_string(),
+            math_font: crate::utils::defaults::render_settings::MATH_FONT.to_string(),
             lenient: false,
         })
+    }
+
+    /// Family name of the font used for plain-text labels.
+    pub fn text_font(&self) -> &str {
+        &self.text_font
+    }
+
+    /// Sets the text font family. Returns false and changes nothing when the
+    /// trimmed name is empty or already in use.
+    pub fn set_text_font(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name == self.text_font {
+            return false;
+        }
+        self.text_font = name.to_string();
+        true
+    }
+
+    /// Family name of the bundled math font used for LaTeX labels.
+    pub fn math_font(&self) -> &str {
+        &self.math_font
+    }
+
+    /// Sets the math font family. Returns false and changes nothing when the
+    /// trimmed name is empty or already in use.
+    pub fn set_math_font(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name == self.math_font {
+            return false;
+        }
+        self.math_font = name.to_string();
+        true
     }
 
     /// Project loading turns this on while placing saved gates, so older files
@@ -499,6 +535,33 @@ impl Default for CircuitDocument {
 mod tests {
     use super::*;
     use crate::models::test_support::{lock_ids, raw};
+
+    #[test]
+    fn text_font_defaults_to_the_bundled_serif_and_trims_changes() {
+        let mut doc = CircuitDocument::new(2, 2).unwrap();
+        assert_eq!(doc.text_font(), crate::fonts::DEFAULT_FAMILY);
+        let before = doc.clone();
+        assert!(!doc.set_text_font("   "));
+        assert!(!doc.set_text_font(""));
+        assert!(!doc.set_text_font(&format!("  {}  ", crate::fonts::DEFAULT_FAMILY)));
+        assert_eq!(doc, before);
+        assert!(doc.set_text_font("  Arial  "));
+        assert_eq!(doc.text_font(), "Arial");
+    }
+
+    #[test]
+    fn math_font_defaults_to_new_computer_modern_math_and_trims_changes() {
+        let mut doc = CircuitDocument::new(2, 2).unwrap();
+        assert_eq!(doc.math_font(), crate::fonts::DEFAULT_MATH_FAMILY);
+        let before = doc.clone();
+        assert!(!doc.set_math_font("   "));
+        assert!(!doc.set_math_font(""));
+        assert!(!doc.set_math_font(&format!("  {}  ", crate::fonts::DEFAULT_MATH_FAMILY)));
+        assert_eq!(doc, before);
+        assert!(doc.set_math_font("  STIX Two Math  "));
+        assert_eq!(doc.math_font(), "STIX Two Math");
+        assert_eq!(doc.text_font(), crate::fonts::DEFAULT_FAMILY, "the text font is independent");
+    }
 
     #[test]
     fn placement_uses_the_given_label() {

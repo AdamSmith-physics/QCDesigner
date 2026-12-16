@@ -24,6 +24,10 @@ pub struct LatexLabel {
     /// Passed to Typst's `#set text(size: …pt)`.
     font_size: f32,
 
+    /// Family of the bundled math font the equation is typeset with. Part of
+    /// the cache key, so changing it recompiles the label.
+    math_family: SharedString,
+
     /// Tint colour applied by GPUI's `paint_svg` to the SVG.
     /// Because the SVG background is transparent (`fill: none`), this becomes
     /// the foreground colour of the rendered glyphs.
@@ -49,20 +53,27 @@ impl LatexLabel {
     /// `compile` is called here (at construction time) so that `render` never
     /// has to block on Typst.  If compilation fails the error is stored in
     /// `cached` and displayed as red text at render time.
-    pub fn new(latex: impl Into<SharedString>, font_size: f32, color: impl Into<Hsla>) -> Self {
+    pub fn new(
+        latex: impl Into<SharedString>,
+        font_size: f32,
+        math_family: impl Into<SharedString>,
+        color: impl Into<Hsla>,
+    ) -> Self {
         let latex: SharedString = latex.into();
+        let math_family: SharedString = math_family.into();
         // Compile eagerly so the first `render` call has a result ready.
-        let cached = Self::compile(&latex, font_size);
-        Self { latex, font_size, color: color.into(), cached }
+        let cached = Self::compile(&latex, font_size, &math_family);
+        Self { latex, font_size, math_family, color: color.into(), cached }
     }
 
     /// Compile a LaTeX string into an SVG and compute its content-hash cache key.
     fn compile(
         latex: &str,
         font_size: f32,
+        math_family: &str,
     ) -> Result<(SharedString, Arc<[u8]>, f32, f32), String> {
         // Runs the full LaTeX → Typst → SVG pipeline.
-        let svg = latex_to_svg(latex, font_size)?;
+        let svg = latex_to_svg(latex, font_size, math_family)?;
         let mut hasher = DefaultHasher::new();
         svg.svg_bytes.hash(&mut hasher);
         let path: SharedString = format!("latex-svg/{:016x}.svg", hasher.finish()).into();
@@ -86,16 +97,22 @@ impl LatexLabel {
     /// GPUI only re-renders a component when it is explicitly marked dirty.
     /// Without `cx.notify()`, the cached result would update in memory but the
     /// screen would not refresh until something else triggered a repaint.
-    pub fn set_latex(&mut self, latex: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.set_source(latex, self.font_size, cx);
-    }
-
-    pub fn set_source(&mut self, latex: impl Into<SharedString>, font_size: f32, cx: &mut Context<Self>) {
+    /// Recompiles only when the LaTeX, font size or math font differ from the
+    /// current ones, so callers may pass the same values on every sync.
+    pub fn set_source(
+        &mut self,
+        latex: impl Into<SharedString>,
+        font_size: f32,
+        math_family: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         let latex = latex.into();
-        if self.latex != latex || self.font_size != font_size {
+        let math_family: SharedString = math_family.into();
+        if self.latex != latex || self.font_size != font_size || self.math_family != math_family {
             self.latex = latex;
             self.font_size = font_size;
-            self.cached = Self::compile(&self.latex, self.font_size);
+            self.math_family = math_family;
+            self.cached = Self::compile(&self.latex, self.font_size, &self.math_family);
             // Mark this entity dirty so GPUI calls `render` on the next frame.
             cx.notify();
         }

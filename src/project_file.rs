@@ -34,9 +34,25 @@ pub(crate) struct Project {
     rows: usize,
     columns: usize,
     figure: RenderSettings,
+    /// Family name of the plain-text label font. Absent in files saved before
+    /// the font was configurable, which open with the bundled default.
+    #[serde(default = "default_text_font")]
+    text_font: String,
+    /// Family name of the math font for LaTeX labels. Absent in files saved
+    /// before the math font was configurable, which open with the default.
+    #[serde(default = "default_math_font")]
+    math_font: String,
     gates: Vec<ProjectGate>,
     #[serde(default)]
     wire_labels: Vec<crate::models::WireLabel>,
+}
+
+fn default_text_font() -> String {
+    crate::utils::defaults::render_settings::TEXT_FONT.to_string()
+}
+
+fn default_math_font() -> String {
+    crate::utils::defaults::render_settings::MATH_FONT.to_string()
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +88,8 @@ impl Project {
             rows: document.rows(),
             columns: document.columns(),
             figure: document.render_settings,
+            text_font: document.text_font().to_string(),
+            math_font: document.math_font().to_string(),
             wire_labels: document.wire_labels().to_vec(),
             gates: document
                 .gates()
@@ -149,6 +167,10 @@ impl Project {
             );
         }
         document.render_settings = figure;
+        ensure!(!self.text_font.trim().is_empty(), "Invalid text font: name is empty");
+        document.set_text_font(&self.text_font);
+        ensure!(!self.math_font.trim().is_empty(), "Invalid math font: name is empty");
+        document.set_math_font(&self.math_font);
 
         let mut routed = Vec::new();
         // Saved gates may follow a classical-output meter; the rule guards edits.
@@ -332,6 +354,75 @@ mod tests {
         assert_eq!(Project::capture(&reopened), expected);
         assert_eq!(reopened.render_settings.gate_label_font_size(), 24.5);
         assert_eq!(reopened.gates().nth(1).unwrap().operands(), &[1, 0]);
+    }
+
+    #[test]
+    fn text_font_round_trips_and_legacy_files_open_with_the_default() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("font.qcd");
+        let mut original = CircuitDocument::new(2, 2).unwrap();
+        assert!(original.set_text_font("Serif"));
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        assert_eq!(Project::read(&path).unwrap().text_font(), "Serif");
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], 9);
+
+        let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        legacy.as_object_mut().unwrap().remove("text_font");
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(Project::read(&path).unwrap().text_font(), crate::fonts::DEFAULT_FAMILY);
+    }
+
+    #[test]
+    fn empty_text_font_in_a_project_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty-font.qcd");
+        let mut project = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        project["text_font"] = serde_json::json!("   ");
+        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+        let error = Project::read(&path).unwrap_err().to_string();
+        assert!(error.contains("Invalid text font"), "{error}");
+    }
+
+    #[test]
+    fn math_font_round_trips_and_legacy_files_open_with_the_default() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("math-font.qcd");
+        let mut original = CircuitDocument::new(2, 2).unwrap();
+        assert!(original.set_math_font("STIX Two Math"));
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        assert_eq!(Project::read(&path).unwrap().math_font(), "STIX Two Math");
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], 9);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["math_font"], "STIX Two Math");
+
+        let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        legacy.as_object_mut().unwrap().remove("math_font");
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(Project::read(&path).unwrap().math_font(), crate::fonts::DEFAULT_MATH_FAMILY);
+    }
+
+    #[test]
+    fn empty_math_font_in_a_project_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty-math-font.qcd");
+        let mut project = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        project["math_font"] = serde_json::json!("   ");
+        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+        let error = Project::read(&path).unwrap_err().to_string();
+        assert!(error.contains("Invalid math font"), "{error}");
+    }
+
+    #[test]
+    fn unknown_math_font_name_is_kept_on_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("unknown-math-font.qcd");
+        let mut project = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        project["math_font"] = serde_json::json!("Cambria Math");
+        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+        assert_eq!(Project::read(&path).unwrap().math_font(), "Cambria Math");
     }
 
     #[test]

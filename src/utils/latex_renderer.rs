@@ -21,7 +21,8 @@
 //! path-key indirection is required.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use tex2typst_rs::tex2typst;
 use time::OffsetDateTime;
 use typst::diag::{FileError, FileResult};
@@ -32,6 +33,8 @@ use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
+
+use crate::fonts::{self, BundledMathFont};
 
 // ---------------------------------------------------------------------------
 // Public output type
@@ -78,6 +81,9 @@ pub struct LatexSvg {
 ///                    document.
 /// * `font_size_px` – Desired rendered font size in logical pixels / pt.
 ///                    This is forwarded verbatim to Typst's `#set text(size:)`.
+/// * `math_family`  – Family of the bundled math font to typeset with (see
+///                    `fonts::BUNDLED_MATH_FONTS`). An unknown name falls back to
+///                    the default, New Computer Modern Math.
 ///
 /// # Errors
 ///
@@ -90,7 +96,7 @@ pub struct LatexSvg {
 /// GPUI's `paint_svg` handles DPI-aware up-scaling automatically.  The caller
 /// only needs to reserve a logical-pixel rectangle whose size matches the
 /// returned `width_pt` / `height_pt`.
-pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> {
+pub fn latex_to_svg(latex: &str, font_size_px: f32, math_family: &str) -> Result<LatexSvg, String> {
     // Step 1: Translate LaTeX syntax to Typst math syntax.
     // tex2typst is a best-effort converter; obscure LaTeX macros may fail here.
     let typst_math = tex2typst(latex).map_err(|e| e.to_string())?;
@@ -109,19 +115,24 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
     // `$ … $` is Typst's inline-math delimiter (double `$$` for display math).
     // We use inline here so single-line equations stay on one line; the auto
     // page size adjusts regardless.
+    // Typst looks the math face up by family name, and its equations default to
+    // "New Computer Modern Math", so the chosen family is named explicitly.
+    let math_font = fonts::math_font(math_family);
     let document_source = format!(
         r#"
         #set page(width: auto, height: auto, margin: 1pt, fill: none)
         #set text(size: {font_size_px}pt)
+        #show math.equation: set text(font: "{}")
         $ {} $
         "#,
+        typst_family(math_font),
         typst_math
     );
 
     // Step 3: Compile the Typst source through our minimal world stub.
     // `StubWorld` satisfies Typst's `World` trait with the bare minimum needed
     // to compile a self-contained math snippet (one font, no file system).
-    let world = StubWorld::new(document_source);
+    let world = StubWorld::new(document_source, math_font);
     let result = typst::compile::<PagedDocument>(&world);
 
     // `result.output` is `Err` when *any* Typst diagnostic is an error.
@@ -161,6 +172,14 @@ pub fn latex_to_svg(latex: &str, font_size_px: f32) -> Result<LatexSvg, String> 
     })
 }
 
+
+/// The family name Typst looks a math font up by. Typst maps the bundled
+/// New Computer Modern Math file to its own default math family, "New Computer
+/// Modern Math", rather than the name table family, so that name is used here.
+/// Other bundled files are found under their name table family.
+fn typst_family(font: &BundledMathFont) -> &str {
+    if font.family == fonts::DEFAULT_MATH_FAMILY { "New Computer Modern Math" } else { font.family }
+}
 
 /// tex2typst currently emits `angle.l` and `angle.r` for LaTeX's angle
 /// delimiters, but Typst does not expose those as modifiers in math. Replace
@@ -433,8 +452,7 @@ struct StubWorld {
     book: LazyHash<FontBook>,
 
     /// The actual loaded font objects, indexed the same way as `book`.
-    /// We embed a single math font (NewCMMath) which is sufficient to render
-    /// all standard mathematical symbols.
+    /// Holds one bundled math font, the one the label is typeset with.
     fonts: Vec<Font>,
 
     /// The single source file to compile.
@@ -448,31 +466,28 @@ struct StubWorld {
 }
 
 impl StubWorld {
-    /// Create a new `StubWorld` that will compile `source_text`.
+    /// Create a new `StubWorld` that will compile `source_text` with `math_font`.
     ///
-    /// Font loading is performed only **once** per process, regardless of how
-    /// many equations are rendered.  `OnceLock` ensures that the expensive
-    /// `include_bytes!` (which bakes the font into the binary) + font parsing
-    /// happen at most once, and that subsequent calls simply clone the
-    /// already-initialised `Arc`-like handles inside `LazyHash` / `Vec`.
-    fn new(source_text: String) -> Self {
-        // `OnceLock` is the std equivalent of `lazy_static!` for a single
-        // value.  Because `LazyHash<FontBook>` and `Font` are `Clone + Send +
-        // Sync`, storing them in a `'static` OnceLock is safe even when
-        // `latex_to_svg` is called from multiple threads.
-        static FONTS: OnceLock<(LazyHash<FontBook>, Vec<Font>)> = OnceLock::new();
+    /// Each bundled math font is parsed only **once** per process and cached by
+    /// family, so repeated labels only clone the already-loaded handles inside
+    /// `LazyHash` / `Vec`. The world's font book holds that single font, which
+    /// is how Typst resolves the math face (as it did with the default font).
+    fn new(source_text: String, math_font: &'static BundledMathFont) -> Self {
+        // `Font` and `LazyHash<FontBook>` are `Clone + Send + Sync`, so a
+        // process-wide cache is safe when `latex_to_svg` runs on several threads.
+        static FONTS: Mutex<BTreeMap<&'static str, (LazyHash<FontBook>, Vec<Font>)>> =
+            Mutex::new(BTreeMap::new());
 
         let (book, fonts) = FONTS
-            .get_or_init(|| {
-                // Embed the NewCMMath font directly into the binary at compile
-                // time.  This makes the executable fully self-contained — no
-                // font installation required on the end-user's machine.
-                let font_data: &'static [u8] =
-                    include_bytes!("../assets/fonts/NewCMMath-Regular.otf");
-
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(math_font.family)
+            .or_insert_with(|| {
                 // `Font::new` parses the binary font data.  Index 0 selects
-                // the first (and only) face in a single-face OTF file.
-                let font = Font::new(Bytes::new(font_data), 0)
+                // the first (and only) face in a single-face OTF file.  The
+                // font is compiled into the binary, so no font installation is
+                // needed on the end-user's machine.
+                let font = Font::new(Bytes::new(math_font.data), 0)
                     .expect("Failed to load embedded font");
 
                 // Build the font book by registering the font's metadata.
@@ -568,7 +583,7 @@ mod tests {
             r"x \rangle y",
             r"\rangle + \langle",
         ] {
-            let rendered = latex_to_svg(input, 20.0).unwrap_or_else(|error| panic!("{input}: {error}"));
+            let rendered = latex_to_svg(input, 20.0, fonts::DEFAULT_MATH_FAMILY).unwrap_or_else(|error| panic!("{input}: {error}"));
             assert!(rendered.width_pt > 0.0 && rendered.height_pt > 0.0, "{input}");
             assert!(String::from_utf8(rendered.svg_bytes).unwrap().contains("<path"), "{input}");
         }
@@ -584,7 +599,7 @@ mod tests {
 
     #[test]
     fn crops_to_ink_and_keeps_height() {
-        let h = latex_to_svg("H", 20.0).unwrap();
+        let h = latex_to_svg("H", 20.0, fonts::DEFAULT_MATH_FAMILY).unwrap();
         // Uncropped, the page is the advance width plus a 1 pt margin on each side (20.18 pt).
         assert!(h.width_pt < 19.0, "{}", h.width_pt);
         assert!(h.width_pt > 15.0, "{}", h.width_pt);
@@ -594,8 +609,58 @@ mod tests {
         assert_eq!(parse_svg_dimensions(&svg), Some((h.width_pt, h.height_pt)));
 
         // Fractions include their rule; wider content stays wider.
-        let frac = latex_to_svg(r"\frac{a}{b}", 20.0).unwrap();
-        let wide = latex_to_svg(r"\frac{a+b}{c}", 20.0).unwrap();
+        let frac = latex_to_svg(r"\frac{a}{b}", 20.0, fonts::DEFAULT_MATH_FAMILY).unwrap();
+        let wide = latex_to_svg(r"\frac{a+b}{c}", 20.0, fonts::DEFAULT_MATH_FAMILY).unwrap();
         assert!(wide.width_pt > frac.width_pt + 5.0);
+    }
+
+    /// FNV-1a over the bytes, so the golden values below are stable across Rust versions.
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    #[test]
+    fn default_math_font_output_is_unchanged() {
+        // Hashes of the SVG the default math font produced before the math font
+        // setting existed, at 16 pt. Any change here means existing figures change.
+        let golden = [
+            ("H", 0x93d7_42a7_0ffd_0462_u64),
+            (r"\frac{a}{b}", 0x13aa_070c_87f7_6304),
+        ];
+        for (label, expected) in golden {
+            let rendered = latex_to_svg(label, 16.0, fonts::DEFAULT_MATH_FAMILY).unwrap();
+            assert_eq!(fnv1a(&rendered.svg_bytes), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn unknown_math_family_draws_with_the_default_font() {
+        let default = latex_to_svg(r"\theta", 16.0, fonts::DEFAULT_MATH_FAMILY).unwrap();
+        let unknown = latex_to_svg(r"\theta", 16.0, "Not A Math Font").unwrap();
+        assert_eq!(default.svg_bytes, unknown.svg_bytes);
+    }
+
+    #[test]
+    fn each_bundled_math_font_draws_its_own_svg() {
+        let label = r"\theta + \sum_{i} x_i = \frac{a}{b}";
+        let outputs: Vec<(&str, Vec<u8>)> = fonts::math_fonts()
+            .iter()
+            .map(|font| (font.family, latex_to_svg(label, 16.0, font.family).unwrap().svg_bytes))
+            .collect();
+        for (family, svg) in &outputs {
+            assert!(String::from_utf8_lossy(svg).contains("<path"), "{family}");
+        }
+        for (index, (family, svg)) in outputs.iter().enumerate() {
+            for (other_family, other) in &outputs[index + 1..] {
+                assert_ne!(svg, other, "{family} and {other_family} should differ");
+            }
+        }
+    }
+
+    #[test]
+    fn math_family_lookup_is_case_insensitive() {
+        let lower = latex_to_svg(r"\theta", 16.0, "stix two math").unwrap();
+        let exact = latex_to_svg(r"\theta", 16.0, "STIX Two Math").unwrap();
+        assert_eq!(lower.svg_bytes, exact.svg_bytes);
     }
 }

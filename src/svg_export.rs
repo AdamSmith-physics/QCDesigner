@@ -148,6 +148,25 @@ fn write_math(
     Ok(())
 }
 
+/// A CSS `font-family` list naming `family` as one quoted string, then the
+/// generic family from the bundled table (`serif` or `sans-serif`). Backslashes, quotes and control characters are escaped
+/// for the CSS string; the caller XML-escapes the attribute.
+fn css_font_family(family: &str) -> String {
+    let mut css = String::with_capacity(family.len() + 16);
+    css.push('\'');
+    for ch in family.chars() {
+        match ch {
+            '\\' => css.push_str("\\\\"),
+            '\'' => css.push_str("\\'"),
+            '\u{0}'..='\u{1f}' | '\u{7f}' => write!(css, "\\{:x} ", ch as u32).unwrap(),
+            _ => css.push(ch),
+        }
+    }
+    css.push_str("', ");
+    css.push_str(crate::fonts::generic_family(family));
+    css
+}
+
 fn escape_xml(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -175,12 +194,7 @@ pub fn circuit_svg(
     let document = circuit.document();
     let font_size = px(document.render_settings.gate_label_font_size());
     let line_height = crate::components::label_line_height(style, font_size, window);
-    // Browsers expose the platform default under the CSS system-ui family.
-    let family = if style.font_family == ".SystemUIFont" {
-        "system-ui, sans-serif".into()
-    } else {
-        format!("'{}', sans-serif", style.font_family)
-    };
+    let family = css_font_family(&style.font_family);
     let mut labels = HashMap::new();
     for gate in document
         .gates()
@@ -236,7 +250,7 @@ pub fn circuit_svg(
     let line_height = crate::components::label_line_height(style, font_size, window);
     for (wire, label) in document.wire_labels().iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
         let rendered = if label.render_latex {
-            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, WIRE_LABEL_FONT_SIZE)
+            let compiled = crate::utils::latex_renderer::latex_to_svg(&label.text, WIRE_LABEL_FONT_SIZE, document.math_font())
                 .map_err(|error| anyhow::anyhow!("LaTeX label on wire {}: {error}", wire + 1))?;
             Label::Math { size: LabelSize { width: compiled.width_pt, height: compiled.height_pt }, svg: Arc::from(compiled.svg_bytes) }
         } else {
@@ -680,7 +694,8 @@ mod tests {
             });
             let mut circuit = Circuit::default();
             circuit.replace_document(document, cx);
-            circuit_svg(&circuit, &TextStyle::default(), window, cx).unwrap()
+            let style = crate::fonts::figure_text_style(&TextStyle::default(), crate::fonts::DEFAULT_FAMILY, cx.text_system());
+            circuit_svg(&circuit, &style, window, cx).unwrap()
         }).unwrap();
 
         let xml = Document::parse(&svg).unwrap();
@@ -690,7 +705,7 @@ mod tests {
         let view_x = root.attribute("viewBox").unwrap().split_whitespace().next().unwrap().parse::<f32>().unwrap();
         assert!(view_x > 0.0, "the figure should stay cropped around column 2");
         let text = root.children().find(|node| node.text() == Some("Input")).unwrap();
-        assert_eq!(text.attribute("font-family"), Some("system-ui, sans-serif"));
+        assert_eq!(text.attribute("font-family"), Some("'NewComputerModern10', serif"));
         let gutter_end = ((text.attribute("x").unwrap().parse::<f32>().unwrap() - view_x) * 2.0).ceil() as u32;
 
         let directory = tempfile::tempdir().unwrap();
@@ -720,13 +735,66 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn bundled_fonts_name_their_generic_family_in_svg(cx: &mut gpui::TestAppContext) {
+        struct TestView;
+
+        impl gpui::Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let _guard = lock_ids();
+        let window = cx.add_window(|_, _| TestView);
+        // The figure's "Input" label, drawn in each family through circuit_svg.
+        let mut svg_for = |family: &str| {
+            cx.update_window(window.into(), |_, window, cx| {
+                let mut document = CircuitDocument::new(1, 1).unwrap();
+                document.set_wire_label(0, crate::models::WireLabel {
+                    text: "Input".into(), render_latex: false, classical: false,
+                });
+                let mut circuit = Circuit::default();
+                circuit.replace_document(document, cx);
+                let style = crate::fonts::figure_text_style(&TextStyle::default(), family, cx.text_system());
+                circuit_svg(&circuit, &style, window, cx).unwrap()
+            })
+            .unwrap()
+        };
+        let font_family_of_label = |svg: &str| {
+            let xml = Document::parse(svg).unwrap();
+            let text = xml.descendants().find(|node| node.text() == Some("Input")).unwrap();
+            text.attribute("font-family").unwrap().to_string()
+        };
+
+        assert_eq!(font_family_of_label(&svg_for(crate::fonts::DEFAULT_FAMILY)), "'NewComputerModern10', serif");
+        assert_eq!(font_family_of_label(&svg_for("TeX Gyre Heros")), "'TeX Gyre Heros', sans-serif");
+    }
+
+    #[test]
+    fn text_font_family_is_escaped_for_css_and_xml() {
+        let family = r#"A&B "C" <D> 'E' \F"#;
+        let label = Label::Text {
+            family: css_font_family(family),
+            lines: vec![TextLine { text: "x".to_string(), width: 10.0, baseline: 5.0 }],
+            line_height: 10.0,
+        };
+        let mut svg = String::new();
+        label.write(&mut svg, 0, 20.0, 20.0, 12.0).unwrap();
+        let source = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">{svg}</svg>"#);
+        let document = Document::parse(&source).expect("escaped labels must stay well formed");
+        let text = document.descendants().find(|node| node.has_tag_name("text")).unwrap();
+        assert_eq!(text.attribute("font-family"), Some(r#"'A&B "C" <D> \'E\' \\F', sans-serif"#));
+        assert_eq!(text.text(), Some("x"));
+    }
+
     #[test]
     fn wire_labels_render_in_svg_with_math_and_label_only_figures() {
         let _guard = lock_ids();
         let mut document = CircuitDocument::new(2, 1).unwrap();
         document.set_wire_label(0, crate::models::WireLabel { text: "input".into(), render_latex: false, classical: false });
         document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
-        let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE).unwrap();
+        let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let wire_labels = HashMap::from([
             (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
             (1, Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),
@@ -861,7 +929,7 @@ mod tests {
 
         let draw = |document: &CircuitDocument| {
             let gate = document.gates().find(|gate| gate.render_latex).unwrap();
-            let math = latex_to_svg(&gate.label, LABEL_FONT_SIZE).unwrap();
+            let math = latex_to_svg(&gate.label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
             let labels = HashMap::from([(gate.id(), Label::Math {
                 size: LabelSize { width: math.width_pt, height: math.height_pt },
                 svg: math.svg_bytes.into(),
@@ -888,7 +956,7 @@ mod tests {
                 let id = document.place(operation.clone(), 1, vec![2, 0], &label).unwrap();
                 document.set_gate_latex(id, true);
                 document.set_connection_style(id, style);
-                let math = latex_to_svg(&label, LABEL_FONT_SIZE).unwrap();
+                let math = latex_to_svg(&label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
                 let labels = HashMap::from([(id, Label::Math {
                     size: LabelSize { width: math.width_pt, height: math.height_pt },
                     svg: math.svg_bytes.into(),
@@ -952,7 +1020,7 @@ mod tests {
         document.place(GateType::SingleQubit, 2, vec![3], "X").unwrap();
         let id = document.place(GateType::RYY, 1, vec![4, 2], r"R_{YY}(\theta)").unwrap();
         document.set_gate_latex(id, true);
-        let math = latex_to_svg(r"R_{YY}(\theta)", LABEL_FONT_SIZE).unwrap();
+        let math = latex_to_svg(r"R_{YY}(\theta)", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let labels = HashMap::from([(id, Label::Math {
             size: LabelSize { width: math.width_pt, height: math.height_pt },
             svg: math.svg_bytes.into(),
@@ -987,7 +1055,7 @@ mod tests {
                 document.set_gate_latex(id, true);
             }
             labels.insert(id, if rotations.contains(&label) {
-                let math = latex_to_svg(label, LABEL_FONT_SIZE).unwrap();
+                let math = latex_to_svg(label, LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
                 Label::Math {
                     size: LabelSize { width: math.width_pt, height: math.height_pt },
                     svg: math.svg_bytes.into(),
@@ -1299,7 +1367,7 @@ mod tests {
         let mut doc = CircuitDocument::default();
         let first = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
         let second = doc.place(GateType::SingleQubit, 1, vec![1], "H").unwrap();
-        let math = latex_to_svg("H", LABEL_FONT_SIZE).unwrap();
+        let math = latex_to_svg("H", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let bytes = Arc::from(math.svg_bytes);
         let labels = [first, second]
             .into_iter()

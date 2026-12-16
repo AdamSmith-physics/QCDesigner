@@ -137,9 +137,10 @@ impl Circuit {
     /// Replace the document (opening a project or starting a new circuit) and
     /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
+        let math_font = document.math_font().to_string();
         self.labels = document
             .gates()
-            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), cx)))
+            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), &math_font, cx)))
             .collect();
         self.document = document;
         self.editor.clear();
@@ -200,6 +201,7 @@ impl Circuit {
     fn sync_labels(&mut self, cx: &mut App) {
         let mut labels = std::mem::take(&mut self.labels);
         let font_size = self.document.render_settings.gate_label_font_size();
+        let math_font = self.document.math_font().to_string();
         self.labels = self
             .document
             .gates()
@@ -208,19 +210,19 @@ impl Circuit {
                     Some(entity) => {
                         let text = SharedString::from(gate.label.clone());
                         let size = Self::label_font_size(gate, font_size);
-                        entity.update(cx, |label, cx| label.set_source(text, size, cx));
+                        entity.update(cx, |label, cx| label.set_source(text, size, math_font.clone(), cx));
                         entity
                     }
-                    None => Self::label_entity(gate, font_size, cx),
+                    None => Self::label_entity(gate, font_size, &math_font, cx),
                 };
                 (gate.id(), entity)
             })
             .collect();
     }
 
-    fn label_entity(gate: &Gate, font_size: f32, cx: &mut App) -> Entity<LatexLabel> {
+    fn label_entity(gate: &Gate, font_size: f32, math_font: &str, cx: &mut App) -> Entity<LatexLabel> {
         let size = Self::label_font_size(gate, font_size);
-        cx.new(|_| LatexLabel::new(gate.label.clone(), size, gate_button::BUTTON_FG))
+        cx.new(|_| LatexLabel::new(gate.label.clone(), size, math_font.to_string(), gate_button::BUTTON_FG))
     }
 
     fn label_font_size(gate: &Gate, font_size: f32) -> f32 {
@@ -242,6 +244,24 @@ impl Circuit {
         }
     }
 
+    pub fn set_text_font(&mut self, name: &str, cx: &mut App) {
+        let before = self.document.clone();
+        if self.document.set_text_font(name) {
+            self.record(before);
+            self.sync_labels(cx);
+        }
+    }
+
+    /// Sets the math font for LaTeX labels as one undo step. Every LaTeX label
+    /// is recompiled with the new font, because the label cache is keyed on it.
+    pub fn set_math_font(&mut self, name: &str, cx: &mut App) {
+        let before = self.document.clone();
+        if self.document.set_math_font(name) {
+            self.record(before);
+            self.sync_labels(cx);
+        }
+    }
+
     pub fn render_settings_mut(&mut self) -> RenderSettingsEdit<'_> {
         let before = Some(self.document.clone());
         RenderSettingsEdit { circuit: self, before }
@@ -256,7 +276,8 @@ impl Circuit {
         if let Some(id) = self.place_pending_preset(preset) {
             let gate = self.document.gate(id).unwrap();
             let font_size = self.document.render_settings.gate_label_font_size();
-            self.labels.insert(id, Self::label_entity(gate, font_size, cx));
+            let math_font = self.document.math_font().to_string();
+            self.labels.insert(id, Self::label_entity(gate, font_size, &math_font, cx));
         }
     }
 
@@ -627,7 +648,10 @@ impl Circuit {
 
     pub fn set_selected_label(&mut self, text: SharedString, cx: &mut App) {
         if let Some(id) = self.apply_label(&text) {
-            self.labels[&id].update(cx, |label, cx| label.set_latex(text, cx));
+            let gate = self.document.gate(id).unwrap();
+            let size = Self::label_font_size(gate, self.document.render_settings.gate_label_font_size());
+            let math_font = self.document.math_font().to_string();
+            self.labels[&id].update(cx, |label, cx| label.set_source(text, size, math_font, cx));
         }
     }
 
@@ -651,7 +675,8 @@ impl Circuit {
         if let Some(id) = self.apply_render_latex(enabled) {
             let gate = self.document.gate(id).unwrap();
             let size = Self::label_font_size(gate, self.document.render_settings.gate_label_font_size());
-            self.labels[&id].update(cx, |label, cx| label.set_source(gate.label.clone(), size, cx));
+            let math_font = self.document.math_font().to_string();
+            self.labels[&id].update(cx, |label, cx| label.set_source(gate.label.clone(), size, math_font, cx));
         }
     }
 
@@ -1301,6 +1326,76 @@ mod tests {
             assert_eq!(gate.pair_wires(), [0, 1]);
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
         }
+    }
+
+    #[gpui::test]
+    fn unavailable_text_font_keeps_its_name_and_draws_the_default(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::TextStyle;
+        let _guard = lock_ids();
+        let name = "Not A Real Font Family";
+        let mut circuit = Circuit::default();
+        cx.update(|cx| circuit.set_text_font(name, cx));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing-font.qcd");
+        crate::project_file::Project::capture(circuit.document()).write(&path).unwrap();
+        let reopened = crate::project_file::Project::read(&path).unwrap();
+        assert_eq!(reopened.text_font(), name);
+
+        cx.update(|cx| {
+            let text_system = cx.text_system().clone();
+            assert!(!crate::fonts::available(name, &text_system));
+            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using New Computer Modern."));
+            let style = crate::fonts::figure_text_style(&TextStyle::default(), reopened.text_font(), &text_system);
+            assert_eq!(style.font_family, crate::fonts::DEFAULT_FAMILY);
+        });
+    }
+
+    #[gpui::test]
+    fn text_font_change_is_one_undo_step(cx: &mut gpui::TestAppContext) {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let steps = circuit.history.undo_len();
+        cx.update(|cx| circuit.set_text_font(" Serif ", cx));
+        assert_eq!(circuit.document.text_font(), "Serif");
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        // Re-choosing the current name records nothing.
+        cx.update(|cx| circuit.set_text_font("Serif", cx));
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.text_font(), crate::fonts::DEFAULT_FAMILY);
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.text_font(), "Serif");
+    }
+
+    #[gpui::test]
+    fn math_font_change_recompiles_labels_and_is_one_undo_step(cx: &mut gpui::TestAppContext) {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let id = circuit.document.place(GateType::SingleQubit, 0, vec![0], r"\theta").unwrap();
+        let steps = circuit.history.undo_len();
+        let default_svg = cx.update(|cx| {
+            circuit.sync_labels(cx);
+            circuit.latex_label(id).read(cx).compiled_svg().unwrap().0
+        });
+
+        cx.update(|cx| circuit.set_math_font(" STIX Two Math ", cx));
+        assert_eq!(circuit.document.math_font(), "STIX Two Math");
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        let stix_svg = cx.update(|cx| circuit.latex_label(id).read(cx).compiled_svg().unwrap().0);
+        assert_ne!(default_svg, stix_svg, "the label must be typeset again in the new font");
+
+        // Re-choosing the current name records nothing.
+        cx.update(|cx| circuit.set_math_font("STIX Two Math", cx));
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+
+        let restored = cx.update(|cx| {
+            assert!(circuit.undo(cx));
+            circuit.latex_label(id).read(cx).compiled_svg().unwrap().0
+        });
+        assert_eq!(circuit.document.math_font(), crate::fonts::DEFAULT_MATH_FAMILY);
+        assert_eq!(restored, default_svg);
     }
 
     #[test]
