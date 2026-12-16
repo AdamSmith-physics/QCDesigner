@@ -27,7 +27,7 @@ const CLASSICAL_VERSION: u32 = 8;
 /// to a gate; version 8 files that lack the field still load.
 const RESULT_WIRE_VERSION: u32 = 9;
 const FEEDBACK_VERSION: u32 = 10;
-const VERSION: u32 = FEEDBACK_VERSION;
+const VERSION: u32 = FEEDBACK_VERSION + 1;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -83,6 +83,8 @@ struct ProjectGate {
     /// Zero-based index in `gates` of the earlier routed measurement controlling this gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     condition_source: Option<usize>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    connector_label: String,
 }
 
 impl Project {
@@ -115,6 +117,7 @@ impl Project {
                         && gate.result_style() != ResultStyle::Arrow)
                         .then(|| gate.result_style()),
                     condition_source: gate.condition_source().and_then(|source| document.gates().position(|g| g.id() == source)),
+                    connector_label: gate.connector_label().to_string(),
                 })
                 .collect(),
         }
@@ -275,6 +278,7 @@ impl Project {
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
             document.set_connection_style(id, connection_style);
+            document.set_connector_label(id, gate.connector_label);
             if is_measurement {
                 document.set_classical_output(id, gate.classical_output.unwrap_or(true));
                 document.set_result_style(id, gate.result_style.unwrap_or_default());

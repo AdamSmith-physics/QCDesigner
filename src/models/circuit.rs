@@ -621,6 +621,13 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
+    pub fn set_selected_connector_label(&mut self, label: String) {
+        let Some(id) = self.selected_gate().filter(|g| g.result_wire().is_some() || g.condition_source().is_some()).map(Gate::id) else { return };
+        let before = self.document.clone();
+        self.document.set_connector_label(id, label);
+        if self.document != before { self.record(before); }
+    }
+
     /// Why wire `wire` cannot be switched to `enabled`, if it cannot.
     pub fn wire_classical_disabled_reason(&self, wire: usize, enabled: bool) -> Option<SharedString> {
         self.document.wire_classical_blocker(wire, enabled).map(Into::into)

@@ -320,6 +320,7 @@ impl CircuitDocument {
             result_wire: None,
             result_style: ResultStyle::default(),
             condition_source: None,
+            connector_label: String::new(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -350,6 +351,10 @@ impl CircuitDocument {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) {
             gate.result_style = style;
         }
+    }
+
+    pub(crate) fn set_connector_label(&mut self, id: GateId, label: String) {
+        if let Some(gate) = self.gate_mut(id) { gate.connector_label = label; }
     }
 
     /// Unchecked: the loader uses it. Editing goes through `classical_output_blocker` first.
