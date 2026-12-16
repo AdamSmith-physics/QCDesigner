@@ -1328,7 +1328,7 @@ mod tests {
         cx.update(|cx| {
             let text_system = cx.text_system().clone();
             assert!(!crate::fonts::available(name, &text_system));
-            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using NewComputerModern10."));
+            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using New Computer Modern."));
             let style = crate::fonts::figure_text_style(&TextStyle::default(), reopened.text_font(), &text_system);
             assert_eq!(style.font_family, crate::fonts::DEFAULT_FAMILY);
         });
