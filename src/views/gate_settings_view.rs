@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, ResultStyle, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -375,8 +375,71 @@ impl GateSettingsView {
              .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
      }
 
-     /// Label text field and LaTeX switch for gates drawn as labelled boxes.
-     fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Where the selected measurement sends its result: nowhere, or another wire.
+    fn render_result_wire(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let circuit = self.circuit.read(cx);
+        let gate = circuit.selected_gate().expect("a gate is selected");
+        let (gate_id, measured, current) = (gate.id(), gate.operands()[0], gate.result_wire());
+        let options: Vec<(usize, Option<SharedString>)> = (0..circuit.document().rows())
+            .filter(|&wire| wire != measured)
+            .map(|wire| (wire, circuit.result_wire_disabled_reason(wire)))
+            .collect();
+        let none = Button::new("result-wire-none").label("None").selected(current.is_none()).on_click(cx.listener(move |this, _, _, cx| {
+            this.route_result(gate_id, None, cx);
+            cx.stop_propagation();
+        }));
+        let wires = options.into_iter().map(|(wire, reason)| {
+            Button::new(("result-wire", wire))
+                .label(wire.to_string())
+                .selected(current == Some(wire))
+                .disabled(reason.is_some() && current != Some(wire))
+                .when_some(reason, |button, reason| button.tooltip(reason))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.route_result(gate_id, Some(wire), cx);
+                    cx.stop_propagation();
+                }))
+        }).collect::<Vec<_>>();
+        v_flex().w_full().gap_1()
+            .child("Result wire")
+            .child(div().id("result-wire-scroll").w_full().min_w_0().flex()
+                .child(ButtonGroup::new("result-wires").small().compact().outline().flex_none().child(none).children(wires))
+                .overflow_x_scrollbar())
+    }
+
+    /// How a routed measurement's connector ends on its destination wire.
+    fn render_result_style(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let gate = self.circuit.read(cx).selected_gate().expect("a gate is selected");
+        let (gate_id, style) = (gate.id(), gate.result_style());
+        v_flex().w_full().gap_1()
+            .child("Connector end")
+            .child(ButtonGroup::new("result-style").small().compact().outline()
+                .children([("Arrow", "result-style-arrow", ResultStyle::Arrow), ("Join", "result-style-join", ResultStyle::Join)].map(|(name, id, option)| {
+                    Button::new(id)
+                        .label(name)
+                        .selected(style == option)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.circuit.update(cx, |circuit, cx| {
+                                if circuit.is_selected(gate_id) {
+                                    circuit.set_selected_result_style(option);
+                                    cx.notify();
+                                }
+                            });
+                            cx.stop_propagation();
+                        }))
+                })))
+    }
+
+    fn route_result(&mut self, gate_id: crate::utils::GateId, wire: Option<usize>, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |circuit, cx| {
+            if circuit.is_selected(gate_id) {
+                circuit.set_selected_result_wire(wire);
+                cx.notify();
+            }
+        });
+    }
+
+    /// Label text field and LaTeX switch for gates drawn as labelled boxes.
+    fn render_label_controls(&self, render_latex: bool, cx: &mut Context<Self>) -> impl IntoElement {
          v_flex()
              .w_full()
              .gap_2()
@@ -431,16 +494,26 @@ impl Render for GateSettingsView {
         };
         let render_latex = selected_gate.render_latex;
         let classical_output = selected_gate.classical_output();
+        let has_result_wire = selected_gate.result_wire().is_some();
         let operation = selected_gate.operation().clone();
         let selected_id = selected_gate.id();
         let notice = circuit.operand_notice().cloned();
 
         let properties = match operation {
-            GateType::Measurement => v_flex().w_full().gap_2()
+            GateType::Measurement => {
+                let output_reason = circuit.classical_output_disabled_reason(!classical_output);
+                v_flex().w_full().gap_2()
+                .child(self.render_result_wire(cx))
+                .children(has_result_wire.then(|| self.render_result_style(cx)))
                 .child(h_flex().w_full().justify_between().child("Classical output")
                     .child(Switch::new("classical-output-switch").small().checked(classical_output)
+                        .disabled(output_reason.is_some())
+                        .when_some(output_reason.clone(), |switch, reason| switch.tooltip(reason))
                         .on_click(cx.listener(|this, checked: &bool, _window, cx| { let checked = *checked; this.circuit.update(cx, |c, cx| { c.set_selected_classical_output(checked); cx.notify(); }); }))))
-                .into_any_element(),
+                .children(output_reason.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+                .children(notice.map(|text| div().w_full().text_sm().text_color(cx.theme().red).child(text)))
+                .into_any_element()
+            }
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
             GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
             GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ => v_flex()

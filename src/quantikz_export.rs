@@ -5,10 +5,20 @@
 //!
 //! * Every cell already has a quantum wire, so empty cells stay empty (the
 //!   current manual has no `\qw`/`\cw`). A final trailing cell closes the wire.
-//! * A wire that is classical from the start is declared with the environment
-//!   option `wire types={c,q,..}`. After a measurement with classical output,
-//!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
-//!   command already in that cell), so the wire entering it is classical.
+//! * A wire is classical from its label, or from the cell after a measurement with
+//!   classical output on it. A wire classical from the start is declared with the
+//!   environment option `wire types={c,q,..}`. Otherwise `\setwiretype{c}` goes in
+//!   the cell that follows the earliest such meter (placed after any command
+//!   already in that cell), so the wire entering it is classical.
+//! * A routed measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}`
+//!   in the meter's cell, ending on the destination wire. The destination may be
+//!   classical from its label or from an earlier meter, and is drawn the same way
+//!   in either case. The Arrow style adds a centred arrowhead (a line-less one-row
+//!   quantum wire with a `Stealth` tip, in the cell next to the destination). The
+//!   arrow tip sits on the destination's centre line, whereas the canvas and SVG
+//!   stop it at the near rail's outer edge. Quantikz cannot open a gap in the
+//!   destination rail, so the Join style is exported as the plain classical
+//!   connector ending on the destination.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
@@ -155,20 +165,6 @@ fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(u
     best.map(|(_, drawn)| drawn)
 }
 
-/// First column in which each wire is classical, if any: from the start for a
-/// classical wire, otherwise just after its first measurement that has a
-/// classical output. The wire entering the cell at that column is classical.
-fn classical_start(document: &CircuitDocument, wire: usize) -> Option<usize> {
-    if document.wire_label(wire).is_some_and(|label| label.classical) {
-        return Some(0);
-    }
-    document
-        .gates()
-        .filter(|gate| *gate.operation() == GateType::Measurement && gate.classical_output() && gate.operands() == [wire])
-        .map(|gate| gate.column() + 1)
-        .min()
-}
-
 /// Build the `quantikz` source for `document`, or name what cannot be translated.
 pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzError> {
     let rows = document.rows();
@@ -191,7 +187,38 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let mut put = |row: usize, text: String| cells[row][column] = Some(text);
         match gate.operation() {
             GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
-            GateType::Measurement => put(operands[0], r"\meter{}".into()),
+            GateType::Measurement => {
+                let measured = operands[0];
+                // An arrowhead is a one-row, line-less quantum wire ending on the destination's
+                // centre line, so it is centred between the classical rails (quantikz's own
+                // arrow option would put the tip on one rail only).
+                const ARROW: &str = r"-{Stealth[length=2.4mm,width=2.4mm]},line cap=butt,dash pattern=on 0pt off 1cm";
+                let arrow = gate.result_style() == crate::utils::ResultStyle::Arrow;
+                match gate.result_wire() {
+                    Some(dest) if dest > measured => {
+                        let mut text = format!(r"\meter{{}}\wire[d][{}]{{c}}", dest - measured);
+                        if arrow && dest - 1 == measured {
+                            text.push_str(&format!(r"\wire[d][1][{ARROW}]{{q}}"));
+                        }
+                        put(measured, text);
+                    }
+                    Some(dest) if dest < measured => {
+                        let mut text = format!(r"\meter{{}}\wire[u][{}]{{c}}", measured - dest);
+                        if arrow && dest + 1 == measured {
+                            text.push_str(&format!(r"\wire[u][1][{ARROW}]{{q}}"));
+                        }
+                        put(measured, text);
+                    }
+                    _ => put(measured, r"\meter{}".into()),
+                }
+                if arrow {
+                    match gate.result_wire() {
+                        Some(dest) if dest > measured + 1 => put(dest - 1, format!(r"\wire[d][1][{ARROW}]{{q}}")),
+                        Some(dest) if dest + 1 < measured => put(dest + 1, format!(r"\wire[u][1][{ARROW}]{{q}}")),
+                        _ => {}
+                    }
+                }
+            }
             GateType::CNOT => {
                 let (controls, targets) = gate.cnot_wires();
                 let Some(drawn) = control_offsets(operands, controls) else {
@@ -248,7 +275,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
     // A meter is never cropped away, so its following cell always exists.
     let mut wire_types = Vec::with_capacity(rows);
     for (wire, row) in cells.iter_mut().enumerate() {
-        match classical_start(document, wire) {
+        match document.classical_start(wire) {
             Some(0) => wire_types.push('c'),
             Some(start) => {
                 wire_types.push('q');
@@ -499,14 +526,16 @@ mod tests {
         let _guard = lock_ids();
         let mut d = doc(2, 4);
         d.place(GateType::Measurement, 1, vec![0], "").unwrap();
-        let second = d.place(GateType::Measurement, 2, vec![0], "").unwrap();
-        d.place(GateType::Measurement, 1, vec![1], "").unwrap();
-        let off = d.gates().last().unwrap().id();
+        // Wire 1 gets its meter and a later meter with classical output off, so
+        // neither starts a classical wire. A later meter on wire 0 would now be
+        // refused, since that wire is classical after its first meter.
+        let off = d.place(GateType::Measurement, 1, vec![1], "").unwrap();
         d.set_classical_output(off, false);
-        let _ = second;
+        let later = d.place(GateType::Measurement, 2, vec![1], "").unwrap();
+        d.set_classical_output(later, false);
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[0], row(&["", r"\meter{}", r"\meter{}\setwiretype{c}", ""]));
-        assert_eq!(b[1], row(&["", r"\meter{}", "", ""]));
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\setwiretype{c}", ""]));
+        assert_eq!(b[1], row(&["", r"\meter{}", r"\meter{}", ""]));
     }
 
     #[test]
@@ -514,10 +543,57 @@ mod tests {
         let _guard = lock_ids();
         let mut d = doc(1, 3);
         let first = d.place(GateType::Measurement, 0, vec![0], "").unwrap();
-        d.place(GateType::Measurement, 2, vec![0], "").unwrap();
         d.set_classical_output(first, false);
+        d.place(GateType::Measurement, 2, vec![0], "").unwrap();
         let b = body(&export_quantikz(&d).unwrap());
         assert_eq!(b[0], row(&["", r"\meter{}", "", r"\meter{}", r"\setwiretype{c}"]));
+    }
+
+    #[test]
+    fn routed_result_draws_a_downward_wire_to_its_destination() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 4);
+        let measured = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(d.set_wire_classical(2, true));
+        d.set_result_wire(measured, Some(2)).unwrap();
+        let out = export_quantikz(&d).unwrap();
+        let b = body(&out);
+        // Row 0 carries the meter and the wire reaching down two rows; the
+        // destination is classical from the start (declared, not switched) and
+        // its cells stay empty.
+        assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
+        assert_eq!(b[2], row(&["", "", ""]));
+        assert!(out.contains(r"wire types={q,q,c}"), "{out}");
+    }
+
+    #[test]
+    fn routed_result_draws_an_upward_wire_to_its_destination() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 4);
+        let measured = d.place(GateType::Measurement, 1, vec![2], "").unwrap();
+        assert!(d.set_wire_classical(0, true));
+        d.set_result_wire(measured, Some(0)).unwrap();
+        let out = export_quantikz(&d).unwrap();
+        let b = body(&out);
+        assert_eq!(b[2][1], r"\meter{}\wire[u][2]{c}");
+        assert_eq!(b[0], row(&["", "", ""]));
+        assert!(out.contains(r"wire types={c,q,q}"), "{out}");
+    }
+
+    #[test]
+    fn routed_meter_without_classical_output_still_draws_the_connector() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 4);
+        let measured = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(d.set_wire_classical(2, true));
+        d.set_result_wire(measured, Some(2)).unwrap();
+        d.set_classical_output(measured, false);
+        let b = body(&export_quantikz(&d).unwrap());
+        // The routed connector is drawn regardless of the classical-output flag,
+        // and the measured wire keeps its quantum label with no \setwiretype{c}.
+        assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
+        assert_eq!(b[0][2], r"");
+        assert_eq!(b[2][1], "");
     }
 
     #[test]
@@ -552,6 +628,44 @@ mod tests {
         d.place(GateType::Reset, 2, vec![1], "").unwrap();
         let err = export_quantikz(&d).unwrap_err();
         assert_eq!((err.feature.as_str(), err.column, err.wire), ("Reset", 3, 2));
+    }
+
+    #[test]
+    fn arrow_style_adds_a_centred_arrowhead_next_to_the_destination_and_join_does_not() {
+        let _guard = lock_ids();
+        // Destination two rows down: the arrow sits in the cell between.
+        let mut d = doc(3, 4);
+        let m = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(d.set_wire_classical(2, true));
+        d.set_result_wire(m, Some(2)).unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
+        assert!(b[1][1].starts_with(r"\wire[d][1][-{Stealth"), "{}", b[1][1]);
+        d.set_result_style(m, crate::utils::ResultStyle::Join);
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[1][1], "");
+        // Adjacent destination, upward: the arrow shares the meter's cell.
+        let mut d = doc(2, 4);
+        let m = d.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        assert!(d.set_wire_classical(0, true));
+        d.set_result_wire(m, Some(0)).unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert!(b[1][1].starts_with(r"\meter{}\wire[u][1]{c}\wire[u][1][-{Stealth"), "{}", b[1][1]);
+    }
+
+    #[test]
+    fn routed_result_to_a_destination_made_classical_by_an_earlier_meter() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 4);
+        // Wire 2 turns classical after the column-0 meter, so the column-1 result lands on a classical wire.
+        d.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        let routed = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        d.set_result_wire(routed, Some(2)).unwrap();
+        let out = export_quantikz(&d).unwrap();
+        let b = body(&out);
+        assert_eq!(b[0][2], r"\meter{}\wire[d][2]{c}");
+        assert_eq!(b[2], row(&["", r"\meter{}", r"\setwiretype{c}", ""]), "{out}");
+        assert!(!out.contains("wire types"), "no classical wire from the start: {out}");
     }
 
     /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
