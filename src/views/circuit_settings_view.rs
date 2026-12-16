@@ -77,10 +77,12 @@ impl SearchableListDelegate for FontSections {
         Some(
             div()
                 .w_full()
+                // The list measures section 0's header once and gives every header
+                // that height, so all headings must be laid out identically; margin
+                // or padding that differs per section is clipped or shifts the text.
                 .px_2()
-                .pt_1()
-                .when(section > 0, |heading| heading.mt_2().pb_3())
-                .when(section == 0, |heading| heading.pb_1())
+                .pt_3()
+                .pb_1()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().muted_foreground)
