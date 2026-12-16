@@ -722,8 +722,7 @@ pub fn layout_with_connector_labels(
     let settings = fit_gate_labels(document, |gate| {
         label_sizes.get(&gate.id()).map_or(0.0, |size| size.height)
     });
-    let connector_height = connector_labels.values().map(|size| size.height).fold(0.0, f32::max);
-    let settings = &fit_connector_labels(settings, connector_height);
+    let settings = &settings;
     let gs = settings.gate_size;
     let gap = settings.column_gap;
     let rows = document.rows();

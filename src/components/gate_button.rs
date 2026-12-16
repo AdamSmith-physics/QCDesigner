@@ -122,5 +122,5 @@ fn measurement_meter_svg(stroke: f32) -> String {
 }
 
 pub fn measurement_meter_paths(stroke: f32) -> String {
-    format!(r#"<path d="M3 19a9 9 0 0 1 18 0" fill="none" stroke="black" stroke-width="{stroke}"/><path d="M12 19l5-7" stroke="black" stroke-width="{stroke}"/><path d="M3 19h18" stroke="black" stroke-width="{stroke}"/>"#)
+    format!(r#"<path d="M3 19a9 9 0 0 1 18 0H3Z" fill="none" stroke="black" stroke-width="{stroke}"/><path d="M12 19l5-7" stroke="black" stroke-width="{stroke}"/>"#)
 }

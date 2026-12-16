@@ -128,7 +128,7 @@ impl Render for CircuitView {
                 Some((gate.id(), layout::LabelSize { width: width.ceil(), height: connector_height.into() }))
             })
             .collect();
-        let render_settings = layout::fit_connector_labels(render_settings, if connector_labels.is_empty() { 0.0 } else { connector_height.into() });
+        let render_settings = render_settings;
         let num_rows = document.rows();
         let num_cols = document.columns();
         let classical_wires: Vec<bool> = (0..num_rows).map(|row| document.wire_label(row).is_some_and(|label| label.classical)).collect();
