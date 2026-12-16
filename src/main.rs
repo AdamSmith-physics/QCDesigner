@@ -35,42 +35,85 @@ use models::AppSettings;
 // --- End of imports ---
 
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     gpui_kit::application()
-        .with_assets(CompositeAssets)
-        .run(move |cx| {
-            // This must be called before using any GPUI Kit / Component features.
-            gpui_kit::init(cx);
-            if let Err(error) = fonts::register_bundled(cx.text_system()) {
-                eprintln!("Could not register the bundled text font: {error}");
-            }
-            theme::install(cx);
-            Theme::change(ThemeMode::Light, None, cx);
+        .with_assets(CompositeAssets::new())
+        .run(launch);
+}
 
-            cx.activate(true);
-            app::init(cx);
+/// Browser entry point (see docs/spikes/086-web-build.md).
+#[cfg(target_family = "wasm")]
+fn main() {}
 
-            AppSettings::set_global(cx, AppSettings::default());
+/// Absolute URL of the page's directory; the icon loader cannot use relative URLs.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function base_url() { return new URL('.', document.baseURI).href; }")]
+extern "C" {
+    fn base_url() -> String;
+}
 
-            cx.on_window_closed(|cx, _window_id| cx.quit()).detach();  // close app when closing the window.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn web_start() {
+    use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
+    use std::rc::Rc;
+    use std::sync::Arc;
 
-            cx.spawn(async move |cx| {
-                let window_options = TitleBar::window_options();
+    console_error_panic_hook::set_once();
+    gpui_kit::platform::web_init();
+    let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        WebBackendPreference::Auto,
+        CanvasFontFallback::EmojiAndCjk,
+    ));
+    let http_client = Arc::new(platform.fetch_http_client());
+    let app = Application::with_platform(platform)
+        .with_http_client(http_client)
+        .with_assets(CompositeAssets::new(base_url().trim_end_matches('/')));
+    std::mem::forget(app.run_embedded(launch));
+}
 
-                let window = cx
-                    .open_window(window_options, |_window, _cx| {
-                        let view = _cx.new(|cx| RootView::new(_window, cx));
-                        // This first level on the window, should be a Root.
-                        _cx.new(|cx| Root::new(view, _window, cx))
-                    })
-                    .await?;
+fn launch(cx: &mut App) {
+    // This must be called before using any GPUI Kit / Component features.
+    gpui_kit::init(cx);
+    // The web platform resolves GPUI's `.SystemUIFont` alias to IBM Plex Sans and ships no
+    // fonts, so a window cannot be measured until that family exists.
+    #[cfg(target_family = "wasm")]
+    cx.text_system()
+        .add_fonts(vec![std::borrow::Cow::Borrowed(
+            include_bytes!("../web/fonts/IBMPlexSans-Regular.ttf").as_slice(),
+        )])
+        .expect("Failed to load the web system font");
+    if let Err(error) = fonts::register_bundled(cx.text_system()) {
+        eprintln!("Could not register the bundled text font: {error}");
+    }
+    theme::install(cx);
+    Theme::change(ThemeMode::Light, None, cx);
 
-                window.update(cx, |_, window, _| {
-                    window.activate_window();
-                })?;
+    cx.activate(true);
+    app::init(cx);
 
-                Ok::<_, anyhow::Error>(())
+    AppSettings::set_global(cx, AppSettings::default());
+
+    cx.on_window_closed(|cx, _window_id| cx.quit()).detach();  // close app when closing the window.
+
+    cx.spawn(async move |cx| {
+        let window_options = TitleBar::window_options();
+
+        let window = cx
+            .open_window(window_options, |_window, _cx| {
+                let view = _cx.new(|cx| RootView::new(_window, cx));
+                // This first level on the window, should be a Root.
+                _cx.new(|cx| Root::new(view, _window, cx))
             })
-            .detach();
-        });
+            .await?;
+
+        window.update(cx, |_, window, _| {
+            window.activate_window();
+        })?;
+
+        Ok::<_, anyhow::Error>(())
+    })
+    .detach();
 }

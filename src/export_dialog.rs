@@ -14,6 +14,16 @@ pub(crate) fn prompt(window: &Window, cx: &App, directory: &Path, filename: &str
     #[cfg(not(target_os = "macos"))]
     let _ = window;
 
+    // Browsers have no save panel and no file system; a download needs a Blob.
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (cx, directory, filename);
+        let (sender, receiver) = oneshot::channel();
+        let _ = sender.send(Err(anyhow::anyhow!("saving files is not available on the web yet")));
+        return receiver;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     cx.prompt_for_new_path(directory, Some(filename))
 }
 
