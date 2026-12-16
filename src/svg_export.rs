@@ -149,7 +149,7 @@ fn write_math(
 }
 
 /// A CSS `font-family` list naming `family` as one quoted string, then the
-/// sans-serif fallback. Backslashes, quotes and control characters are escaped
+/// generic family from the bundled table (`serif` or `sans-serif`). Backslashes, quotes and control characters are escaped
 /// for the CSS string; the caller XML-escapes the attribute.
 fn css_font_family(family: &str) -> String {
     let mut css = String::with_capacity(family.len() + 16);
@@ -162,7 +162,8 @@ fn css_font_family(family: &str) -> String {
             _ => css.push(ch),
         }
     }
-    css.push_str("', sans-serif");
+    css.push_str("', ");
+    css.push_str(crate::fonts::generic_family(family));
     css
 }
 
@@ -704,7 +705,7 @@ mod tests {
         let view_x = root.attribute("viewBox").unwrap().split_whitespace().next().unwrap().parse::<f32>().unwrap();
         assert!(view_x > 0.0, "the figure should stay cropped around column 2");
         let text = root.children().find(|node| node.text() == Some("Input")).unwrap();
-        assert_eq!(text.attribute("font-family"), Some("'NewComputerModern10', sans-serif"));
+        assert_eq!(text.attribute("font-family"), Some("'NewComputerModern10', serif"));
         let gutter_end = ((text.attribute("x").unwrap().parse::<f32>().unwrap() - view_x) * 2.0).ceil() as u32;
 
         let directory = tempfile::tempdir().unwrap();
@@ -732,6 +733,42 @@ mod tests {
             assert!(label_has_ink(0..height / 2), "plain text missing from {encoded_format:?}");
             assert!(label_has_ink(height / 2..height), "LaTeX missing from {encoded_format:?}");
         }
+    }
+
+    #[gpui::test]
+    fn bundled_fonts_name_their_generic_family_in_svg(cx: &mut gpui::TestAppContext) {
+        struct TestView;
+
+        impl gpui::Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let _guard = lock_ids();
+        let window = cx.add_window(|_, _| TestView);
+        // The figure's "Input" label, drawn in each family through circuit_svg.
+        let mut svg_for = |family: &str| {
+            cx.update_window(window.into(), |_, window, cx| {
+                let mut document = CircuitDocument::new(1, 1).unwrap();
+                document.set_wire_label(0, crate::models::WireLabel {
+                    text: "Input".into(), render_latex: false, classical: false,
+                });
+                let mut circuit = Circuit::default();
+                circuit.replace_document(document, cx);
+                let style = crate::fonts::figure_text_style(&TextStyle::default(), family, cx.text_system());
+                circuit_svg(&circuit, &style, window, cx).unwrap()
+            })
+            .unwrap()
+        };
+        let font_family_of_label = |svg: &str| {
+            let xml = Document::parse(svg).unwrap();
+            let text = xml.descendants().find(|node| node.text() == Some("Input")).unwrap();
+            text.attribute("font-family").unwrap().to_string()
+        };
+
+        assert_eq!(font_family_of_label(&svg_for(crate::fonts::DEFAULT_FAMILY)), "'NewComputerModern10', serif");
+        assert_eq!(font_family_of_label(&svg_for("TeX Gyre Heros")), "'TeX Gyre Heros', sans-serif");
     }
 
     #[test]

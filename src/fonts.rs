@@ -1,6 +1,6 @@
 //! Fonts shipped inside the binary, and the figure text font chooser. See THIRD_PARTY_FONTS.md for licences.
 
-use std::{borrow::Cow, sync::OnceLock};
+use std::{borrow::Cow, sync::{Arc, OnceLock}};
 
 use anyhow::Result;
 use gpui_kit::{TextStyle, TextSystem};
@@ -14,6 +14,9 @@ pub struct BundledFont {
     /// What the font is styled after. Kept with the table as documentation of each choice.
     #[allow(dead_code)]
     pub description: &'static str,
+    /// Whether the face is a serif design. Decides the generic family in SVG
+    /// output, so viewers without the font fall back to a matching style.
+    pub serif: bool,
     /// OpenType data for the regular face.
     pub data: &'static [u8],
 }
@@ -24,36 +27,42 @@ pub const BUNDLED_FONTS: &[BundledFont] = &[
         family: "NewComputerModern10",
         label: "New Computer Modern",
         description: "LaTeX default serif",
+        serif: true,
         data: include_bytes!("assets/fonts/NewCM10-Regular.otf"),
     },
     BundledFont {
         family: "NewComputerModernSans10",
         label: "New Computer Modern Sans",
         description: "LaTeX default sans-serif",
+        serif: false,
         data: include_bytes!("assets/fonts/NewCMSans10-Regular.otf"),
     },
     BundledFont {
         family: "TeX Gyre Heros",
         label: "TeX Gyre Heros",
         description: "Helvetica-style",
+        serif: false,
         data: include_bytes!("assets/fonts/texgyreheros-regular.otf"),
     },
     BundledFont {
         family: "TeX Gyre Termes",
         label: "TeX Gyre Termes",
         description: "Times-style",
+        serif: true,
         data: include_bytes!("assets/fonts/texgyretermes-regular.otf"),
     },
     BundledFont {
         family: "TeX Gyre Pagella",
         label: "TeX Gyre Pagella",
         description: "Palatino-style",
+        serif: true,
         data: include_bytes!("assets/fonts/texgyrepagella-regular.otf"),
     },
     BundledFont {
         family: "Inter",
         label: "Inter",
         description: "open sans-serif",
+        serif: false,
         data: include_bytes!("assets/fonts/Inter-Regular.otf"),
     },
 ];
@@ -68,6 +77,16 @@ pub const SANS_FAMILY: &str = "NewComputerModernSans10";
 /// The bundled fonts, in chooser order.
 pub fn bundled_fonts() -> &'static [BundledFont] {
     BUNDLED_FONTS
+}
+
+/// The generic family to append after a family name in CSS: `serif` for a
+/// bundled serif face, otherwise `sans-serif` (bundled sans faces, and system
+/// or unknown families).
+pub fn generic_family(family: &str) -> &'static str {
+    match bundled_font(family) {
+        Some(font) if font.serif => "serif",
+        _ => "sans-serif",
+    }
 }
 
 /// The bundled font named `family`, ignoring ASCII case.
@@ -151,7 +170,8 @@ pub fn selectable_families(text_system: &TextSystem) -> Vec<String> {
 /// The muted line shown under the font chooser when the saved family is not
 /// available, or `None` when it is.
 pub fn fallback_notice(name: &str, available: bool) -> Option<String> {
-    (!available).then(|| format!("{name} is not installed; using {DEFAULT_FAMILY}."))
+    let default_label = bundled_font(DEFAULT_FAMILY).map_or(DEFAULT_FAMILY, |font| font.label);
+    (!available).then(|| format!("{name} is not installed; using {default_label}."))
 }
 
 /// `base` with its family set to `requested` when that family is available,
@@ -168,7 +188,17 @@ pub fn figure_text_style(base: &TextStyle, requested: &str, text_system: &TextSy
 /// export, so figures render the same without the fonts being installed.
 pub fn load_bundled_into(database: &mut resvg::usvg::fontdb::Database) {
     for font in BUNDLED_FONTS {
-        database.load_font_data(font.data.to_vec());
+        // Share the font's static bytes rather than copying them into the database.
+        database.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(StaticFontData(font.data))));
+    }
+}
+
+/// Font bytes borrowed from the binary, for `fontdb::Source::Binary`.
+struct StaticFontData(&'static [u8]);
+
+impl AsRef<[u8]> for StaticFontData {
+    fn as_ref(&self) -> &[u8] {
+        self.0
     }
 }
 
@@ -253,6 +283,17 @@ mod tests {
     }
 
     #[test]
+    fn generic_family_is_serif_only_for_bundled_serif_faces() {
+        assert_eq!(generic_family(DEFAULT_FAMILY), "serif");
+        assert_eq!(generic_family("tex gyre termes"), "serif");
+        assert_eq!(generic_family("TeX Gyre Pagella"), "serif");
+        assert_eq!(generic_family("TeX Gyre Heros"), "sans-serif");
+        assert_eq!(generic_family(SANS_FAMILY), "sans-serif");
+        assert_eq!(generic_family("Inter"), "sans-serif");
+        assert_eq!(generic_family("Georgia"), "sans-serif");
+    }
+
+    #[test]
     fn choice_labels_mark_bundled_fonts() {
         assert_eq!(choice_label(DEFAULT_FAMILY), "New Computer Modern (bundled)");
         assert_eq!(choice_label("TeX Gyre Heros"), "TeX Gyre Heros (bundled)");
@@ -264,7 +305,7 @@ mod tests {
         assert_eq!(fallback_notice("Georgia", true), None);
         assert_eq!(
             fallback_notice("Georgia", false).as_deref(),
-            Some("Georgia is not installed; using NewComputerModern10."),
+            Some("Georgia is not installed; using New Computer Modern."),
         );
     }
 
