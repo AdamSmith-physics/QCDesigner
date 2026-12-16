@@ -1,5 +1,6 @@
 use gpui_kit::*;
-use gpui_kit::component::{Disableable, Selectable, button::Button};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
@@ -461,15 +462,21 @@ impl Render for CircuitView {
             });
             // A full-row hover zone at the wire end. The small chip inside stays transparent
             // until the zone is hovered, like the plus that reveals a wire label's edit area.
-            let chip = Button::new(("wire-end-toggle", wire))
-                .label(text)
-                .selected(end_state == crate::utils::WireState::Classical)
-                .disabled(reason.is_some())
-                .tooltip(tooltip)
-                .w(px(WIRE_END_CHIP_SIZE))
-                .h(px(WIRE_END_CHIP_SIZE))
-                .text_size(px(WIRE_END_CHIP_TEXT_SIZE))
-                .on_click(on_toggle);
+            // A plain div rather than a Button: the canvas is white in both modes, and a themed
+            // Button's colours and padding hid the letter here.
+            let disabled = reason.is_some();
+            let chip_colour = if disabled { rgb(0xaaaaaa) } else { rgb(0x555555) };
+            let chip = div().id(("wire-end-toggle", wire))
+                .w(px(WIRE_END_CHIP_SIZE.max(18.0))).h(px(WIRE_END_CHIP_SIZE))
+                .flex().items_center().justify_center()
+                .rounded(px(3.0)).border_1().border_color(chip_colour)
+                .text_size(px(WIRE_END_CHIP_TEXT_SIZE)).text_color(chip_colour)
+                .line_height(px(WIRE_END_CHIP_SIZE - 2.0)).whitespace_nowrap()
+                .child(text)
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .when(!disabled, |chip| chip.cursor_pointer()
+                    .hover(|style| style.bg(rgb(0xeeeeee)))
+                    .on_click(on_toggle));
             div().id(("wire-end-zone", wire)).group("wire-end-zone").relative()
                 .w(px(render_settings.gate_size)).h(px(render_settings.gate_size))
                 .child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
