@@ -20,7 +20,7 @@ for tool in cargo rustc codesign hdiutil shasum; do
   command -v "$tool" >/dev/null || { echo "error: $tool not found" >&2; exit 1; }
 done
 
-installed_bundle="$(cargo bundle --version 2>/dev/null | awk '{print $2}' | sed 's/^v//')"
+installed_bundle="$(cargo bundle --version 2>/dev/null | awk '{print $2}' | sed 's/^v//' || true)"
 if [[ "$installed_bundle" != "$CARGO_BUNDLE_VERSION" ]]; then
   echo "error: cargo-bundle $CARGO_BUNDLE_VERSION is required (found: ${installed_bundle:-none})" >&2
   echo "install it with: cargo install cargo-bundle --version $CARGO_BUNDLE_VERSION --locked" >&2
@@ -91,16 +91,16 @@ rm -f "$DMG"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/qcdesigner-dmg.XXXXXX")"
 RW_IMAGE="$WORK/rw.dmg"
 MOUNT_POINT="$WORK/mnt"
+trap 'hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || true; rm -rf "$WORK"' EXIT
 SIZE_MB="$(( $(du -sm "$STAGE" | awk '{print $1}') + 64 ))"
 rm -f "$RW_IMAGE"
 hdiutil create -size "${SIZE_MB}m" -fs HFS+ -volname "$APP_NAME" -ov "$RW_IMAGE" >/dev/null
 mkdir -p "$MOUNT_POINT"
 hdiutil attach -nobrowse -noverify -noautoopen -mountpoint "$MOUNT_POINT" "$RW_IMAGE" >/dev/null
-trap 'hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null || true; rm -rf "$WORK"' EXIT
 ditto "$STAGE" "$MOUNT_POINT"
 hdiutil detach "$MOUNT_POINT" -quiet
-trap - EXIT
 hdiutil convert "$RW_IMAGE" -format UDZO -o "$DMG" >/dev/null
+trap - EXIT
 rm -rf "$WORK"
 
 echo "==> Writing checksum and build metadata"

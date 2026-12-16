@@ -52,8 +52,9 @@ QCDesigner $Version (Windows x64) - first run
 3. If Windows blocks the file itself, right-click the downloaded ZIP, open
    Properties, tick "Unblock" and apply before extracting.
 4. The fonts are built into the program, so no font installation is needed.
-5. QCDesigner uses GPU rendering through Direct3D 12 or Vulkan. Update your
-   graphics driver if the window does not open.
+5. QCDesigner uses GPU rendering through Direct3D 11. Update your graphics
+   driver if the window does not open.
+   A console window may open behind the app; closing it closes the app.
 6. This build has not been tested on a real desktop yet. Report results to the
    project before relying on it.
 

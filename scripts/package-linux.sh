@@ -57,8 +57,13 @@ QCDesigner $VERSION (Linux x86_64) - first run
 3. The fonts are built into the program, so no font installation is needed.
 4. QCDesigner uses GPU rendering through Vulkan or OpenGL-capable drivers, and
    Wayland or X11 for the window. Install your distribution's Vulkan (or Mesa)
-   driver and the runtime libraries listed in the build metadata file if the
-   program fails to start. Running from a terminal shows the missing library.
+   driver and these libraries if the program fails to start: libwayland-client,
+   libxkbcommon, libxkbcommon-x11, libxcb, libvulkan and libfontconfig (Debian
+   and Ubuntu: libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libxcb1
+   libvulkan1 libfontconfig1). The build metadata file lists only some of them.
+   Running from a terminal shows the missing library.
+   This build was made on Ubuntu 24.04 and needs a similarly recent glibc, so
+   older distributions such as Ubuntu 22.04 may not start it.
 5. This build has not been tested on a real desktop yet. Report results to the
    project before relying on it.
 
