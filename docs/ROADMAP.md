@@ -47,17 +47,17 @@ Each row is one issue. Deliver each new gate family with its inspector, canvas d
 
 ## Desktop distribution notes
 
-These are packaging notes for when task 15 resumes, not a release claim. The proposed default is three native GitHub Actions runners: macOS ARM64, Windows x64 MSVC, and Ubuntu 24.04 x64. Test the resulting artifacts on real desktops before calling a platform supported.
+These are packaging notes for when roadmap item 15 resumes. The proposed default is three native GitHub Actions runners: macOS ARM64, Windows x64 MSVC, and Ubuntu 24.04 x64. Test the resulting artifacts on real desktops before calling a platform supported.
 
-- **macOS:** use pinned [`cargo-bundle`](https://github.com/cargo-bins/cargo-bundle) metadata for the `.app` identifier and bundle settings, then produce a `.app.zip` with `ditto --keepParent`. With no Apple Developer account, use ad-hoc signing (`codesign --force --sign -`); sign the app's code/resources deliberately and avoid `--deep`. A downloaded ad-hoc app may trigger Gatekeeper; “Open Anyway” is appropriate only for a trusted, expected download. Do not recommend blanket `xattr` clearing. Optional later work includes an Apple Silicon/Rosetta check, or a macOS [container](https://github.com/apple/container) build where practical.
-- **Windows:** package an x64 MSVC ZIP containing the executable and every required runtime DLL/resource (including bundled fonts and LaTeX assets). An unsigned download may show a SmartScreen warning; document the warning rather than implying trust or a verified installer.
-- **Ubuntu:** package an x64 `.tar.gz`, document required runtime libraries, and validate on a clean Ubuntu 24.04 desktop. This is not a promise of compatibility with every Linux distribution.
+- **macOS:** use pinned [`cargo-bundle`](https://docs.rs/crate/cargo-bundle/0.12.0) metadata for the `.app` identifier and bundle settings, then run `ditto -c -k --keepParent QCDesigner.app QCDesigner.app.zip`. With no Apple Developer account, Developer ID, or notarization, use ad-hoc signing (`codesign --force --sign -`); sign the app's code/resources deliberately and avoid `--deep`. A downloaded ad-hoc app may trigger Gatekeeper; for a trusted download, use System Settings → Privacy & Security → Open Anyway where available ([Apple guidance](https://support.apple.com/en-us/102445)). Do not recommend blanket `xattr` clearing.
+- **Windows:** package an x64 MSVC ZIP containing the executable and every required runtime DLL/resource (including bundled fonts and LaTeX assets). An unsigned download may show a SmartScreen warning; document the warning.
+- **Ubuntu:** package an x64 `.tar.gz` and document required runtime libraries. Keep the build native to Linux; Apple [container](https://github.com/apple/container) builds are Linux containers, so an Apple Silicon host may use arm64 natively or linux/amd64 through Rosetta where available.
 
 CI should use native [GitHub Actions runners](https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners), build the pinned Rust toolchain, archive each platform artifact, and retain checksums and build metadata. Optional [cargo-xwin](https://github.com/rust-cross/cargo-xwin) can help Windows cross-build experiments, but native runners remain the default.
 
-Before publication, check each artifact on a real desktop: bundled and system font selection, LaTeX label rendering, the save/open sheet, project round-trip, and SVG/PDF/PNG/JPEG/Quantikz export. Record failures by platform; a package is planned until these checks pass.
+Before publication, check each artifact on a real desktop: bundled and system font selection, LaTeX label rendering, the save/open sheet, project round-trip, and SVG/PDF/PNG/JPEG/Quantikz export. The owner or testers should provide desktop test results for each claimed platform before support is announced.
 
-**Owner inputs.** Nothing is needed now to keep the task on the roadmap. Later, the owner must choose the version/tag and publication location and provide access to a tester or physical machine for each claimed platform. Optional inputs are an app icon, additional target architectures (such as macOS Intel or Windows ARM), and a decision to publish checksums or a signed release. No Apple account, installer, or installer-signing certificate is assumed by these defaults.
+**Owner inputs.** No inputs are needed to build the proposed defaults. Before publishing, the owner must explicitly approve the version/tag and destination. Optional inputs are an app icon, additional target architectures (such as macOS Intel or Windows ARM), and a decision to publish checksums or a signed release.
 
 ## Reference circuits and verification
 
