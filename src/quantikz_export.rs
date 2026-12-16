@@ -284,7 +284,15 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             }
             None => wire_types.push('q'),
         }
-        let label = document.wire_label(wire).map(|l| label_math(&l.text, l.render_latex)).unwrap_or_default();
+        let label = document.wire_label(wire).map(|l| {
+            let label = label_math(&l.text, l.render_latex);
+            if l.render_latex && !label.is_empty() {
+                // `\lstick` starts in text mode; keep user-supplied LaTeX in math mode.
+                format!(r"\ensuremath{{{label}}}")
+            } else {
+                label
+            }
+        }).unwrap_or_default();
         row[0] = Some(if label.is_empty() { String::new() } else { format!(r"\lstick{{{label}}}") });
     }
 
@@ -516,7 +524,7 @@ mod tests {
         d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
         d.set_wire_label(1, WireLabel { text: "q_1".into(), render_latex: false, classical: false });
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[0][0], r"\lstick{|0\rangle}");
+        assert_eq!(b[0][0], r"\lstick{\ensuremath{|0\rangle}}");
         assert_eq!(b[1][0], r"\lstick{\text{q\_1}}");
         assert_eq!(b[2][0], "");
     }
