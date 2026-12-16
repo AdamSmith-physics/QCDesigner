@@ -30,6 +30,7 @@ const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootV
     (FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
     (FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
     (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
+    (FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
     (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
 ];
 

@@ -1,4 +1,4 @@
-//! Save the standalone circuit SVG or rasterize it for PNG and JPEG export.
+//! Save the standalone circuit SVG, rasterize it for PNG and JPEG export, or convert it to a vector PDF.
 
 use std::{
     fs::File,
@@ -7,12 +7,13 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use image::{
     ExtendedColorType, ImageEncoder as _,
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
 use resvg::{tiny_skia, usvg};
+use svg2pdf::{ConversionOptions, PageOptions};
 
 const RASTER_SCALE: f32 = 2.0;
 const MAX_RASTER_PIXELS: u64 = 16_000_000;
@@ -25,6 +26,7 @@ pub enum FigureFormat {
     Svg,
     Png,
     Jpeg,
+    Pdf,
 }
 
 impl FigureFormat {
@@ -33,6 +35,7 @@ impl FigureFormat {
             Self::Svg => "SVG",
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
+            Self::Pdf => "PDF",
         }
     }
 
@@ -41,6 +44,7 @@ impl FigureFormat {
             Self::Svg => "circuit.svg",
             Self::Png => "circuit.png",
             Self::Jpeg => "circuit.jpg",
+            Self::Pdf => "circuit.pdf",
         }
     }
 }
@@ -77,6 +81,9 @@ pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
                     )
                     .context("encode JPEG")?;
             }
+            FigureFormat::Pdf => {
+                file.write_all(&convert_to_pdf(svg)?)?;
+            }
         }
         Ok(())
     })
@@ -106,6 +113,19 @@ fn save_file(
     }
     file.persist(path)?;
     Ok(())
+}
+
+/// Convert the circuit SVG to a single-page PDF whose page is the SVG's logical size
+/// (one SVG pixel is one point, as svg2pdf's default 72 dpi page options assume).
+fn convert_to_pdf(svg: &str) -> Result<Vec<u8>> {
+    // svg2pdf re-exports its own usvg, which shares the fontdb crate with resvg.
+    let options = svg2pdf::usvg::Options {
+        fontdb: Arc::clone(system_fonts()),
+        ..Default::default()
+    };
+    let tree = svg2pdf::usvg::Tree::from_str(svg, &options).context("parse circuit SVG")?;
+    svg2pdf::to_pdf(&tree, ConversionOptions::default(), PageOptions { dpi: 72.0 })
+        .map_err(|error| anyhow!("convert circuit SVG to PDF: {error}"))
 }
 
 fn rasterize(svg: &str, background: Option<tiny_skia::Color>) -> Result<tiny_skia::Pixmap> {
@@ -242,6 +262,37 @@ mod tests {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#;
         let error = save_figure(&path, svg, FigureFormat::Png).unwrap_err();
         assert!(error.to_string().contains("too large"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn pdf_is_single_page_at_svg_size_with_embedded_font() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+          <rect x="5" y="5" width="20" height="10" fill="black"/>
+          <line x1="5" y1="40" x2="110" y2="40" stroke="black"/>
+          <text x="30" y="30" font-family="system-ui, sans-serif" font-size="12">Wire</text>
+        </svg>"#;
+        let pdf = convert_to_pdf(svg).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+
+        let text = String::from_utf8_lossy(&pdf);
+        let pages = text.match_indices("/Type /Page").filter(|(index, _)| {
+            text.as_bytes().get(index + "/Type /Page".len()) != Some(&b's')
+        }).count();
+        assert_eq!(pages, 1);
+        assert!(text.contains("/MediaBox [0 0 120 60]"), "unexpected media box");
+        assert!(text.contains("/FontFile") || text.contains("/Type /Font"), "no embedded font");
+    }
+
+    #[test]
+    fn failed_pdf_export_preserves_existing_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("circuit.pdf");
+        let original = b"existing export";
+        std::fs::write(&path, original).unwrap();
+
+        let error = save_figure(&path, "<svg", FigureFormat::Pdf).unwrap_err();
+        assert!(error.to_string().contains("parse circuit SVG"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }

@@ -2,7 +2,7 @@
 
 **Next milestone: measurement feedback.** Gate-label font size and editor dark mode shipped in [PR #56](https://github.com/AdamSmith-physics/QCDesigner/pull/56) and [PR #55](https://github.com/AdamSmith-physics/QCDesigner/pull/55). Routing a meter to an explicit classical result wire is groundwork for later conditional operations. [Issue #52](https://github.com/AdamSmith-physics/QCDesigner/issues/52)
 
-**Parallel export work.** PNG and JPEG use the existing SVG figure as their source. [Issue #57](https://github.com/AdamSmith-physics/QCDesigner/issues/57)
+**Parallel export work.** PNG, JPEG and PDF use the existing SVG figure as their source. [Issue #57](https://github.com/AdamSmith-physics/QCDesigner/issues/57) [Issue #60](https://github.com/AdamSmith-physics/QCDesigner/issues/60)
 
 Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
 
