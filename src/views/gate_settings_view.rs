@@ -442,9 +442,10 @@ impl GateSettingsView {
                 cx.stop_propagation();
             }));
         let choices = circuit.condition_source_candidates().into_iter().enumerate()
-            .map(|(index, (source, wire, column))| {
+            .map(|(index, (source, result_wire, measured_wire, column))| {
                 Button::new(("condition-source", index))
-                    .label(format!("Wire {wire}, column {column}"))
+                    .label(format!("Classical wire {result_wire}"))
+                    .tooltip(format!("Measurement on wire {measured_wire}, column {column}"))
                     .selected(current == Some(source))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_condition(gate_id, Some(source), cx);

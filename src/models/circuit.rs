@@ -608,7 +608,7 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
-    pub fn condition_source_candidates(&self) -> Vec<(GateId, usize, usize)> {
+    pub fn condition_source_candidates(&self) -> Vec<(GateId, usize, usize, usize)> {
         let Some(gate) = self.selected_gate() else { return Vec::new() };
         self.document.condition_source_candidates(gate.id())
     }

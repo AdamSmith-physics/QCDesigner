@@ -466,13 +466,14 @@ impl CircuitDocument {
         Ok(())
     }
 
-    pub fn condition_source_candidates(&self, target: GateId) -> Vec<(GateId, usize, usize)> {
+    /// Eligible sources as `(source, result_wire, measured_wire, column)`.
+    pub fn condition_source_candidates(&self, target: GateId) -> Vec<(GateId, usize, usize, usize)> {
         let Some(target) = self.gate(target) else { return Vec::new() };
         let mut candidates: Vec<_> = self.gates.iter()
             .filter(|source| source.result_wire().is_some() && self.check_condition_source(source, target).is_ok())
-            .map(|source| (source.id(), source.operands()[0], source.column()))
+            .map(|source| (source.id(), source.result_wire().unwrap(), source.operands()[0], source.column()))
             .collect();
-        candidates.sort_by_key(|&(_, wire, column)| (column, wire));
+        candidates.sort_by_key(|&(_, _, wire, column)| (column, wire));
         candidates
     }
 
@@ -639,7 +640,7 @@ mod tests {
         doc.set_result_wire(older, Some(0)).unwrap();
         doc.set_result_wire(source, Some(0)).unwrap();
         doc.set_result_wire(after, Some(0)).unwrap();
-        assert_eq!(doc.condition_source_candidates(target), [(source, 1, 1)]);
+        assert_eq!(doc.condition_source_candidates(target), [(source, 0, 1, 1)]);
         for invalid in [older, overwrite, target, neighbor, after] {
             assert_eq!(doc.set_condition_source(target, Some(invalid)), Err(PlacementError::InvalidConditionSource));
         }
