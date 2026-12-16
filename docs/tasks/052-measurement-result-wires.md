@@ -22,7 +22,7 @@ Leave for later tasks: conditional operations, multiple destinations per measure
 
 ## Acceptance criteria
 
-- [ ] A measurement's result can be sent to another wire above or below, shown as a double-line connector ending on the destination wire with a join dot. The destination must be a classical wire.
+- [ ] A measurement's result can be sent to another wire above or below, shown as a double-line connector. Each routed measurement has a connector end: an arrowhead centred between the rails (default) or a join, where the rails merge into the destination's double rails with its near rail opened between them. The destination must be a classical wire.
 - [ ] Choosing an occupied or out-of-range destination is rejected with no change. Selecting the connector selects the measurement.
 - [ ] Deleting the measurement, undo and redo, and save then reopen all preserve or restore the routing correctly. A resize that would hide a result wire is refused.
 - [ ] SVG and Quantikz output include the connector. Existing circuits and version 1–8 projects render and export unchanged.

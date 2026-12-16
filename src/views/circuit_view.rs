@@ -160,6 +160,7 @@ impl Render for CircuitView {
                         let measurement_has_output = is_measurement && gate.classical_output();
                         let measurement_row = gate.operands()[0];
                         let result_wire = if is_measurement { gate.result_wire() } else { None };
+                        let result_style = gate.result_style();
                         let on_connector_click = result_wire.map(|_| cx.listener(move |this: &mut CircuitView, _, _, cx| {
                             this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                                 circ.select_gate(gate_id);
@@ -195,7 +196,7 @@ impl Render for CircuitView {
                         };
                         let element = match (result_wire, on_connector_click) {
                             (Some(dest), Some(on_connector_click)) => {
-                                result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), on_connector_click)
+                                result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
                             }
                             _ => element,
                         };
@@ -215,7 +216,7 @@ impl Render for CircuitView {
                                 let mut starts = measurement_starts.borrow_mut();
                                 starts[measurement_row] = Some(starts[measurement_row].map_or(right, |previous| previous.min(right)));
                             }
-                            if let Some(dest) = result_wire {
+                            if let (Some(dest), crate::utils::ResultStyle::Join) = (result_wire, result_style) {
                                 // Open the destination rail nearest the meter between the connector rails.
                                 let (offset, stroke) = layout::classical_rail_geometry(&render_settings);
                                 let centre = (x + right) / 2.0;
@@ -405,6 +406,7 @@ fn result_connector_element(
     destination_row: usize,
     top_row: usize,
     rows: usize,
+    style: crate::utils::ResultStyle,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let pitch = layout::row_pitch(settings);
@@ -413,13 +415,21 @@ fn result_connector_element(
     let meter_top = (measured_row - top_row) as f32 * pitch;
     let destination_y = (destination_row - top_row) as f32 * pitch + gate_size / 2.0;
     let (rail_offset, rail_stroke) = layout::classical_rail_geometry_for(gate_size, settings.line_thickness);
-    // The rails run into the destination and end at the outer edge of its far rail.
-    let reach = rail_offset + rail_stroke / 2.0;
-    let (y_start, y_end) = if destination_row > measured_row {
-        (meter_top + gate_size, destination_y + reach)
-    } else {
-        (destination_y - reach, meter_top)
-    };
+    // Same geometry as the SVG export: the rails end at the arrowhead's base, or run into the
+    // destination and end at the outer edge of its far rail (Join).
+    let below = destination_row > measured_row;
+    let meter_bottom = meter_top + gate_size;
+    let connector = layout::result_connector(
+        width / 2.0,
+        meter_top,
+        meter_bottom,
+        if below { meter_top + gate_size / 2.0 } else { meter_top + gate_size / 2.0 },
+        destination_y,
+        gate_size,
+        settings.line_thickness,
+        style,
+    );
+    let (y_start, y_end) = if below { (connector.y_start, connector.y_end) } else { (connector.y_end, connector.y_start) };
     let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0);
     let rail = |x: f32| div().absolute().left(px(x)).top(px(y_start)).w(px(rail_stroke)).h(px(y_end - y_start)).bg(black());
     div()
@@ -430,6 +440,30 @@ fn result_connector_element(
         .child(div().absolute().left(px(0.0)).top(px(meter_top)).child(meter))
         .child(rail(width / 2.0 - rail_offset - rail_stroke / 2.0))
         .child(rail(width / 2.0 + rail_offset - rail_stroke / 2.0))
+        .children(connector.arrow.map(|arrow| {
+            let (left, top, right, bottom) = (connector.x - arrow.half_width, arrow.tip.y.min(arrow.base_y), connector.x + arrow.half_width, arrow.tip.y.max(arrow.base_y));
+            let (tip, base_y) = (arrow.tip, arrow.base_y);
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let origin = bounds.origin;
+                    let at = |x: f32, y: f32| point(origin.x + px(x - left), origin.y + px(y - top));
+                    let mut path = PathBuilder::fill();
+                    path.move_to(at(tip.x - (right - left) / 2.0, base_y));
+                    path.line_to(at(tip.x + (right - left) / 2.0, base_y));
+                    path.line_to(at(tip.x, tip.y));
+                    path.line_to(at(tip.x - (right - left) / 2.0, base_y));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, black());
+                    }
+                },
+            )
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(right - left))
+            .h(px(bottom - top))
+        }))
         .child(
             div()
                 .absolute()

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::models::{CircuitDocument, Gate, RenderSettings};
-use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle, defaults::render_settings::GATE_LABEL_FONT_SIZE};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, ResultStyle, SwapStyle, defaults::render_settings::GATE_LABEL_FONT_SIZE};
 
 /// Horizontal and vertical padding between a gate box's border and its label.
 pub const LABEL_PADDING: f32 = 6.0;
@@ -129,25 +129,41 @@ pub fn classical_rail_geometry_for(gate_size: f32, line_thickness: f32) -> (f32,
     (offset, stroke)
 }
 
-/// A measurement result connector: two vertical rails from the meter that run
-/// into the destination wire's double rails and merge with them. The rail of
-/// the destination wire nearest the meter is opened between the connector
-/// rails (`cut_x0..cut_x1`), so the wires flow into each other.
+/// An arrowhead: a filled triangle whose tip points at the destination wire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrowHead {
+    pub tip: Point,
+    /// Y of the base edge, on the meter side of the tip.
+    pub base_y: f32,
+    pub half_width: f32,
+}
+
+/// A measurement result connector: two vertical rails from the meter to the
+/// destination wire, ending either in an arrowhead centred between the rails
+/// ([`ResultStyle::Arrow`]) or by merging into the destination's double rails
+/// ([`ResultStyle::Join`]), which opens the destination rail nearest the meter
+/// between the connector rails (`cut`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResultConnector {
     pub x: f32,
     /// Where the rails leave the meter's edge.
     pub y_start: f32,
-    /// Outer edge of the destination's far rail, where the rails end.
+    /// Where the rails end: the arrowhead's base, or the outer edge of the destination's far rail.
     pub y_end: f32,
     pub rail_offset: f32,
     pub rail_stroke: f32,
-    /// Centre y of the destination rail nearest the meter, the one that is opened.
+    /// Centre y of the destination rail nearest the meter.
     pub near_rail_y: f32,
-    /// Horizontal extent removed from that rail: the connector rails and the gap between them.
-    pub cut_x0: f32,
-    pub cut_x1: f32,
+    /// Join only: horizontal extent removed from that rail (the connector rails and the gap between them).
+    pub cut: Option<(f32, f32)>,
+    /// Arrow only: the arrowhead.
+    pub arrow: Option<ArrowHead>,
 }
+
+/// Arrowhead length as a fraction of `gate_size`.
+const RESULT_ARROW_LENGTH_FRAC: f32 = 0.24;
+/// Arrowhead half-width as a fraction of `gate_size`.
+const RESULT_ARROW_HALF_WIDTH_FRAC: f32 = 0.12;
 
 /// Geometry for the wire that carries a measurement result to its destination.
 ///
@@ -163,24 +179,43 @@ pub fn result_connector(
     destination_wire_y: f32,
     gate_size: f32,
     line_thickness: f32,
+    style: ResultStyle,
 ) -> ResultConnector {
     let below = destination_wire_y > measured_wire_y;
+    let dir = if below { 1.0 } else { -1.0 };
     let y_start = if below { meter_bottom } else { meter_top };
     let (rail_offset, rail_stroke) = classical_rail_geometry_for(gate_size, line_thickness);
-    let (near_rail_y, y_end) = if below {
-        (destination_wire_y - rail_offset, destination_wire_y + rail_offset + rail_stroke / 2.0)
-    } else {
-        (destination_wire_y + rail_offset, destination_wire_y - rail_offset - rail_stroke / 2.0)
-    };
-    ResultConnector {
-        x: meter_center_x,
-        y_start,
-        y_end,
-        rail_offset,
-        rail_stroke,
-        near_rail_y,
-        cut_x0: meter_center_x - rail_offset - rail_stroke / 2.0,
-        cut_x1: meter_center_x + rail_offset + rail_stroke / 2.0,
+    let near_rail_y = destination_wire_y - dir * rail_offset;
+    match style {
+        ResultStyle::Join => ResultConnector {
+            x: meter_center_x,
+            y_start,
+            y_end: destination_wire_y + dir * (rail_offset + rail_stroke / 2.0),
+            rail_offset,
+            rail_stroke,
+            near_rail_y,
+            cut: Some((meter_center_x - rail_offset - rail_stroke / 2.0, meter_center_x + rail_offset + rail_stroke / 2.0)),
+            arrow: None,
+        },
+        ResultStyle::Arrow => {
+            // The tip touches the outer edge of the near rail.
+            let tip_y = near_rail_y - dir * rail_stroke / 2.0;
+            let base_y = tip_y - dir * RESULT_ARROW_LENGTH_FRAC * gate_size;
+            ResultConnector {
+                x: meter_center_x,
+                y_start,
+                y_end: base_y,
+                rail_offset,
+                rail_stroke,
+                near_rail_y,
+                cut: None,
+                arrow: Some(ArrowHead {
+                    tip: Point { x: meter_center_x, y: tip_y },
+                    base_y,
+                    half_width: (RESULT_ARROW_HALF_WIDTH_FRAC * gate_size).max(rail_offset + rail_stroke + 1.0),
+                }),
+            }
+        }
     }
 }
 
@@ -1160,7 +1195,7 @@ mod tests {
 
     #[test]
     fn result_connector_runs_below_the_meter_when_destination_is_below() {
-        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0, ResultStyle::Join);
         assert!(approx(c.x, 40.0));
         assert!(approx(c.y_start, 50.0));
         assert!(approx(c.y_end, 70.0 + classical_rail_geometry_for(40.0, 2.0).0 + 1.0));
@@ -1172,14 +1207,32 @@ mod tests {
     fn result_connector_merges_into_the_destination_rails() {
         let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
         // Destination below: the upper rail is the near one and the rails end at the lower rail's outer edge.
-        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0, ResultStyle::Join);
         assert!(approx(c.near_rail_y, 70.0 - offset));
         assert!(approx(c.y_end, 70.0 + offset + stroke / 2.0));
-        assert!(approx(c.cut_x0, 40.0 - offset - stroke / 2.0) && approx(c.cut_x1, 40.0 + offset + stroke / 2.0));
+        let (x0, x1) = c.cut.unwrap();
+        assert!(approx(x0, 40.0 - offset - stroke / 2.0) && approx(x1, 40.0 + offset + stroke / 2.0));
+        assert!(c.arrow.is_none());
         // Destination above: mirrored.
-        let up = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
+        let up = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0, ResultStyle::Join);
         assert!(approx(up.near_rail_y, 5.0 + offset));
         assert!(approx(up.y_end, 5.0 - offset - stroke / 2.0));
+    }
+
+    #[test]
+    fn result_connector_arrow_is_centred_and_touches_the_near_rail() {
+        let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
+        for (dest, dir) in [(70.0_f32, 1.0_f32), (5.0, -1.0)] {
+            let c = result_connector(40.0, 10.0, 50.0, 20.0, dest, 40.0, 2.0, ResultStyle::Arrow);
+            let arrow = c.arrow.unwrap();
+            assert!(c.cut.is_none());
+            assert!(approx(arrow.tip.x, 40.0), "centred between the rails");
+            // The tip touches the outer edge of the near rail, and the rails stop at the arrowhead's base.
+            assert!(approx(arrow.tip.y, dest - dir * offset - dir * stroke / 2.0));
+            assert!(approx(c.y_end, arrow.base_y));
+            assert!(approx((arrow.tip.y - arrow.base_y).abs(), 0.24 * 40.0));
+            assert!(arrow.half_width >= offset + stroke / 2.0, "the head is wider than the rails");
+        }
     }
 
     #[test]
@@ -1192,7 +1245,7 @@ mod tests {
 
     #[test]
     fn result_connector_runs_above_the_meter_when_destination_is_above() {
-        let c = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
+        let c = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0, ResultStyle::Join);
         assert!(approx(c.x, 40.0));
         assert!(approx(c.y_start, 10.0));
         assert!(approx(c.y_end, 5.0 - classical_rail_geometry_for(40.0, 2.0).0 - 1.0));

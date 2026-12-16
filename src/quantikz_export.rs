@@ -10,9 +10,11 @@
 //!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
 //!   command already in that cell), so the wire entering it is classical. A routed
 //!   measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}` in the
-//!   meter's cell, ending on the destination wire (quantikz cannot open a gap in
-//!   the destination rail, so there is no merge drawing); the destination is
-//!   classical from the start via its label.
+//!   meter's cell, ending on the destination wire; the destination is classical
+//!   from the start via its label. The Arrow style adds a centred arrowhead (a
+//!   line-less one-row quantum wire with a `Stealth` tip, in the cell next to the
+//!   destination); quantikz cannot open a gap in the destination rail, so the
+//!   Join style is the plain classical wire ending on the destination.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
@@ -183,14 +185,34 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
             GateType::Measurement => {
                 let measured = operands[0];
+                // An arrowhead is a one-row, line-less quantum wire ending on the destination's
+                // centre line, so it is centred between the classical rails (quantikz's own
+                // arrow option would put the tip on one rail only).
+                const ARROW: &str = r"-{Stealth[length=2.4mm,width=2.4mm]},line cap=butt,dash pattern=on 0pt off 1cm";
+                let arrow = gate.result_style() == crate::utils::ResultStyle::Arrow;
                 match gate.result_wire() {
                     Some(dest) if dest > measured => {
-                        put(measured, format!(r"\meter{{}}\wire[d][{}]{{c}}", dest - measured));
+                        let mut text = format!(r"\meter{{}}\wire[d][{}]{{c}}", dest - measured);
+                        if arrow && dest - 1 == measured {
+                            text.push_str(&format!(r"\wire[d][1][{ARROW}]{{q}}"));
+                        }
+                        put(measured, text);
                     }
                     Some(dest) if dest < measured => {
-                        put(measured, format!(r"\meter{{}}\wire[u][{}]{{c}}", measured - dest));
+                        let mut text = format!(r"\meter{{}}\wire[u][{}]{{c}}", measured - dest);
+                        if arrow && dest + 1 == measured {
+                            text.push_str(&format!(r"\wire[u][1][{ARROW}]{{q}}"));
+                        }
+                        put(measured, text);
                     }
                     _ => put(measured, r"\meter{}".into()),
+                }
+                if arrow {
+                    match gate.result_wire() {
+                        Some(dest) if dest > measured + 1 => put(dest - 1, format!(r"\wire[d][1][{ARROW}]{{q}}")),
+                        Some(dest) if dest + 1 < measured => put(dest + 1, format!(r"\wire[u][1][{ARROW}]{{q}}")),
+                        _ => {}
+                    }
                 }
             }
             GateType::CNOT => {
@@ -605,6 +627,29 @@ mod tests {
     }
 
     /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
+    #[test]
+    fn arrow_style_adds_a_centred_arrowhead_next_to_the_destination_and_join_does_not() {
+        let _guard = lock_ids();
+        // Destination two rows down: the arrow sits in the cell between.
+        let mut d = doc(3, 4);
+        let m = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        assert!(d.set_wire_classical(2, true));
+        d.set_result_wire(m, Some(2)).unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
+        assert!(b[1][1].starts_with(r"\wire[d][1][-{Stealth"), "{}", b[1][1]);
+        d.set_result_style(m, crate::utils::ResultStyle::Join);
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[1][1], "");
+        // Adjacent destination, upward: the arrow shares the meter's cell.
+        let mut d = doc(2, 4);
+        let m = d.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        assert!(d.set_wire_classical(0, true));
+        d.set_result_wire(m, Some(0)).unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert!(b[1][1].starts_with(r"\meter{}\wire[u][1]{c}\wire[u][1][-{Stealth"), "{}", b[1][1]);
+    }
+
     #[test]
     fn compiles_with_pdflatex_when_available() {
         let _guard = lock_ids();
