@@ -42,6 +42,7 @@ pub fn controlled_phase_button(
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
     is_selected: bool,
+    font_family: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let [control, target] = gate.pair_wires();
@@ -57,6 +58,7 @@ pub fn controlled_phase_button(
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
         .text_size(px(render_settings.gate_label_font_size()))
+        .font_family(font_family)
         .flex()
         .justify_center()
         .items_center()

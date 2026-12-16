@@ -23,6 +23,7 @@ pub fn gate_button(
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
     is_selected: bool,
+    font_family: SharedString,
     on_click:    impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
 
@@ -55,7 +56,7 @@ pub fn gate_button(
             let metrics = crate::layout::measurement_box_metrics(&render_settings);
             measurement_gate_body(render_settings, is_selected, height, metrics.padding, metrics.border,
                 measurement_meter(metrics.content_size, metrics.border, constants::BUTTON_FG))
-        } else { gate_box_body(render_settings, gate, latex_label, is_selected, height) })
+        } else { gate_box_body(render_settings, gate, latex_label, is_selected, height, font_family) })
         .on_click(on_click)
         .into_any_element()
 }
@@ -84,16 +85,18 @@ pub(crate) fn gate_box_body(
     latex_label: &Entity<LatexLabel>,
     is_selected: bool,
     height: f32,
+    font_family: SharedString,
 ) -> AnyElement {
-    gate_box_body_with_content(render_settings, gate, is_selected, height,
+    gate_box_body_with_content(render_settings, gate, is_selected, height, font_family,
         if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() })
 }
 
-pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate: &Gate, is_selected: bool, height: f32, content: AnyElement) -> AnyElement {
+pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate: &Gate, is_selected: bool, height: f32, font_family: SharedString, content: AnyElement) -> AnyElement {
     div()
         .flex_none()
         .p(dimensions::gate_button::LABEL_PADDING)
         .text_size(px(render_settings.gate_label_font_size()))
+        .font_family(font_family)
         .flex()
         .justify_center()
         .items_center()

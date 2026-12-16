@@ -175,12 +175,7 @@ pub fn circuit_svg(
     let document = circuit.document();
     let font_size = px(document.render_settings.gate_label_font_size());
     let line_height = crate::components::label_line_height(style, font_size, window);
-    // Browsers expose the platform default under the CSS system-ui family.
-    let family = if style.font_family == ".SystemUIFont" {
-        "system-ui, sans-serif".into()
-    } else {
-        format!("'{}', sans-serif", style.font_family)
-    };
+    let family = format!("'{}', sans-serif", style.font_family);
     let mut labels = HashMap::new();
     for gate in document
         .gates()
@@ -680,7 +675,8 @@ mod tests {
             });
             let mut circuit = Circuit::default();
             circuit.replace_document(document, cx);
-            circuit_svg(&circuit, &TextStyle::default(), window, cx).unwrap()
+            let style = crate::fonts::figure_text_style(&TextStyle::default(), crate::fonts::BUNDLED_FAMILY, cx.text_system());
+            circuit_svg(&circuit, &style, window, cx).unwrap()
         }).unwrap();
 
         let xml = Document::parse(&svg).unwrap();
@@ -690,7 +686,7 @@ mod tests {
         let view_x = root.attribute("viewBox").unwrap().split_whitespace().next().unwrap().parse::<f32>().unwrap();
         assert!(view_x > 0.0, "the figure should stay cropped around column 2");
         let text = root.children().find(|node| node.text() == Some("Input")).unwrap();
-        assert_eq!(text.attribute("font-family"), Some("system-ui, sans-serif"));
+        assert_eq!(text.attribute("font-family"), Some("'Inter', sans-serif"));
         let gutter_end = ((text.attribute("x").unwrap().parse::<f32>().unwrap() - view_x) * 2.0).ceil() as u32;
 
         let directory = tempfile::tempdir().unwrap();

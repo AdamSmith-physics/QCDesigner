@@ -14,6 +14,7 @@ pub fn box_connection_button(
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
     is_selected: bool,
+    font_family: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let height = layout::span_height(&settings, gate.span().count());
@@ -45,7 +46,7 @@ pub fn box_connection_button(
         },
     ).absolute().top_0().left_0().right_0().bottom_0();
 
-    let gate_box = gate_box_body(box_settings, gate, latex_label, is_selected, height);
+    let gate_box = gate_box_body(box_settings, gate, latex_label, is_selected, height, font_family);
     let gate_frame = div()
         .relative()
         .rounded(px(box_settings.corner_radius))

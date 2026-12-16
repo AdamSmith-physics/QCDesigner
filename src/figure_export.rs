@@ -197,10 +197,13 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
         if fonts.faces().next().is_none() {
             fonts.load_font_data(include_bytes!("assets/fonts/NewCMMath-Regular.otf").to_vec());
         }
+        // The bundled text font works without being installed, and is the sans-serif fallback.
+        fonts.load_font_data(crate::fonts::bundled_font_data().to_vec());
 
         // usvg recognizes sans-serif but not the CSS system-ui alias. Prefer an
         // installed UI font and keep a fallback on machines with a lean font set.
         let family = [
+            crate::fonts::BUNDLED_FAMILY,
             ".SF NS",
             "Segoe UI",
             "Helvetica Neue",
@@ -307,6 +310,18 @@ mod tests {
             text.contains("/FontFile"),
             "text should use an embedded font file"
         );
+    }
+
+    #[test]
+    fn pdf_embeds_bundled_inter_for_the_default_text_font() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
+          <text x="30" y="30" font-family="'Inter', sans-serif" font-size="12">Wire</text>
+        </svg>"#;
+        let pdf = convert_to_pdf(svg).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/FontFile"), "text should use an embedded font file");
+        assert!(text.contains("Inter"), "the embedded font should be Inter");
+        assert!(!text.contains("SF") && !text.contains("SystemUI"), "no system UI face may be embedded");
     }
 
     #[test]

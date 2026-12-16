@@ -60,8 +60,11 @@ impl CircuitView {
 
 impl Render for CircuitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.label_style = window.text_style();
+        let text_font = self.circuit.read(cx).document().text_font().to_string();
+        self.label_style = crate::fonts::figure_text_style(&window.text_style(), &text_font, cx.text_system());
         self.label_style.color = BUTTON_FG;
+        // Gate and wire labels take their family from this, so measuring and drawing agree.
+        let figure_family: SharedString = self.label_style.font_family.clone();
 
 // --- Content measurement callback ---
          //
@@ -177,6 +180,7 @@ impl Render for CircuitView {
                                 gate,
                                 circuit.latex_label(gate_id),
                                 is_selected,
+                                figure_family.clone(),
                                 on_click,
                             ),
                             operation if operation.has_connection_style() => box_connection_button(
@@ -184,6 +188,7 @@ impl Render for CircuitView {
                                 gate,
                                 circuit.latex_label(gate_id),
                                 is_selected,
+                                figure_family.clone(),
                                 on_click,
                             ),
                             _ => gate_button(
@@ -191,6 +196,7 @@ impl Render for CircuitView {
                                 gate,
                                 circuit.latex_label(gate_id),
                                 is_selected,
+                                figure_family.clone(),
                                 on_click,
                             ),
                         };
@@ -347,7 +353,7 @@ impl Render for CircuitView {
                 }
             } else {
                 div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
-                    .text_size(px(WIRE_LABEL_FONT_SIZE)).text_right().child(label.text.clone())
+                    .text_size(px(WIRE_LABEL_FONT_SIZE)).font_family(figure_family.clone()).text_right().child(label.text.clone())
             };
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
