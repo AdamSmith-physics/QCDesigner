@@ -242,6 +242,14 @@ impl Circuit {
         }
     }
 
+    pub fn set_text_font(&mut self, name: &str, cx: &mut App) {
+        let before = self.document.clone();
+        if self.document.set_text_font(name) {
+            self.record(before);
+            self.sync_labels(cx);
+        }
+    }
+
     pub fn render_settings_mut(&mut self) -> RenderSettingsEdit<'_> {
         let before = Some(self.document.clone());
         RenderSettingsEdit { circuit: self, before }
@@ -1301,6 +1309,24 @@ mod tests {
             assert_eq!(gate.pair_wires(), [0, 1]);
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
         }
+    }
+
+    #[gpui::test]
+    fn text_font_change_is_one_undo_step(cx: &mut gpui::TestAppContext) {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let steps = circuit.history.undo_len();
+        cx.update(|cx| circuit.set_text_font(" Serif ", cx));
+        assert_eq!(circuit.document.text_font(), "Serif");
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        // Re-choosing the current name records nothing.
+        cx.update(|cx| circuit.set_text_font("Serif", cx));
+        assert_eq!(circuit.history.undo_len(), steps + 1);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.text_font(), "Inter");
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.text_font(), "Serif");
     }
 
     #[test]

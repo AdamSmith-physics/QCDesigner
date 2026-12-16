@@ -13,6 +13,7 @@ mod figure_export;
 mod export_dialog;
 mod quantikz_export;
 mod project_file;
+mod fonts;
 mod theme;
 
 // --- Imports ---
