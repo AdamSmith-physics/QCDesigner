@@ -761,9 +761,7 @@ mod tests {
         let _guard = lock_ids();
         let kpse = std::process::Command::new("kpsewhich").arg("quantikz.sty").output();
         let has_sty = kpse.is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
-        let pdflatex = ["pdflatex", "/Library/TeX/texbin/pdflatex"]
-            .into_iter()
-            .find(|p| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()));
+        let pdflatex = crate::test_circuits::find_pdflatex();
         let (true, Some(pdflatex)) = (has_sty, pdflatex) else {
             eprintln!("skipping: pdflatex or quantikz.sty not available");
             return;

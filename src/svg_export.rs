@@ -229,8 +229,8 @@ pub(crate) fn measure_labels(
                 .with_context(|| {
                     format!(
                         "LaTeX label on wire {}, column {}",
-                        gate.span().start(),
-                        gate.column()
+                        gate.span().start() + 1,
+                        gate.column() + 1
                     )
                 })?;
             Label::Math {

@@ -142,3 +142,10 @@ pub fn circuits() -> Vec<(&'static str, CircuitDocument)> {
         ("special_text", special_text()),
     ]
 }
+
+/// The first `pdflatex` that runs, also checking the usual macOS TeX location.
+pub fn find_pdflatex() -> Option<&'static str> {
+    ["pdflatex", "/Library/TeX/texbin/pdflatex"]
+        .into_iter()
+        .find(|p| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
+}

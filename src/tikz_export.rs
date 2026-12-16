@@ -96,6 +96,117 @@ fn line_width(value: f32) -> String {
     format!("line width={}", len(value))
 }
 
+/// What the exported preamble must provide for the labels.
+#[derive(Default, Clone, Copy)]
+struct Needs {
+    math: bool,
+    scr: bool,
+    abs: bool,
+    norm: bool,
+}
+
+/// A typeset label: its node content and whether it has several lines.
+struct Content {
+    text: String,
+    multiline: bool,
+}
+
+/// pdfLaTeX macro for a non-ASCII symbol, valid in math mode.
+fn symbol(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        'α' => r"\alpha", 'β' => r"\beta", 'γ' => r"\gamma", 'δ' => r"\delta", 'ε' => r"\epsilon",
+        'ϵ' => r"\varepsilon", 'ζ' => r"\zeta", 'η' => r"\eta", 'θ' => r"\theta", 'ϑ' => r"\vartheta",
+        'ι' => r"\iota", 'κ' => r"\kappa", 'λ' => r"\lambda", 'μ' => r"\mu", 'ν' => r"\nu",
+        'ξ' => r"\xi", 'π' => r"\pi", 'ρ' => r"\rho", 'σ' => r"\sigma", 'ς' => r"\varsigma",
+        'τ' => r"\tau", 'υ' => r"\upsilon", 'φ' => r"\varphi", 'ϕ' => r"\phi", 'χ' => r"\chi",
+        'ψ' => r"\psi", 'ω' => r"\omega",
+        'Γ' => r"\Gamma", 'Δ' => r"\Delta", 'Θ' => r"\Theta", 'Λ' => r"\Lambda", 'Ξ' => r"\Xi",
+        'Π' => r"\Pi", 'Σ' => r"\Sigma", 'Υ' => r"\Upsilon", 'Φ' => r"\Phi", 'Ψ' => r"\Psi", 'Ω' => r"\Omega",
+        '⟩' | '〉' => r"\rangle", '⟨' | '〈' => r"\langle", '⊗' => r"\otimes", '⊕' => r"\oplus",
+        '†' => r"\dagger", '≠' => r"\neq", '≤' => r"\leq", '≥' => r"\geq", '→' => r"\to",
+        '←' => r"\leftarrow", '↔' => r"\leftrightarrow", '⇒' => r"\Rightarrow", '·' | '⋅' => r"\cdot",
+        '±' => r"\pm", '×' => r"\times", '∞' => r"\infty", '∈' => r"\in", '∂' => r"\partial",
+        '∇' => r"\nabla", 'ℏ' => r"\hbar", 'ℓ' => r"\ell", '…' => r"\ldots", '⋯' => r"\cdots",
+        '≈' => r"\approx", '∼' => r"\sim", '∘' => r"\circ", '⊥' => r"\perp", '∣' => r"\mid",
+        '∑' => r"\sum", '∏' => r"\prod", '√' => r"\surd", '∗' => r"\ast", '−' => r"-", '′' => r"'",
+        _ => return None,
+    })
+}
+
+/// Latin letters that pdfLaTeX's default UTF-8 input and `T1` fonts typeset in text.
+fn latin_text(ch: char) -> bool {
+    matches!(ch, '\u{c0}'..='\u{24f}') && ch != '×' && ch != '÷'
+}
+
+/// Commands whose braces hold text rather than math.
+const TEXT_COMMANDS: &[&str] = &["text", "textrm", "textit", "textbf", "textsf", "texttt", "mbox", "hbox"];
+
+/// Replace non-ASCII characters by macros. `latex` text starts in math mode
+/// and switches to text inside `\text{..}`; plain text is always text mode.
+fn map_characters(text: &str, latex: bool, needs: &mut Needs) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    // Whether each open brace is in text mode, and whether a text command just ended.
+    let mut stack: Vec<bool> = Vec::new();
+    let mut pending_text = false;
+    while let Some(ch) = chars.next() {
+        let in_text = !latex || stack.last().copied().unwrap_or(false);
+        match ch {
+            '\\' if latex => {
+                out.push('\\');
+                match chars.peek().copied() {
+                    Some(next) if next.is_ascii_alphabetic() => {
+                        let mut name = String::new();
+                        while let Some(&c) = chars.peek().filter(|c| c.is_ascii_alphabetic()) {
+                            name.push(c);
+                            out.push(c);
+                            chars.next();
+                        }
+                        pending_text = TEXT_COMMANDS.contains(&name.as_str());
+                    }
+                    Some(next) => {
+                        out.push(next);
+                        chars.next();
+                        pending_text = false;
+                    }
+                    None => {}
+                }
+            }
+            '{' if latex => {
+                stack.push(in_text || pending_text);
+                pending_text = false;
+                out.push('{');
+            }
+            '}' if latex => {
+                stack.pop();
+                out.push('}');
+            }
+            c if c.is_ascii() => {
+                if !c.is_whitespace() {
+                    pending_text = false;
+                }
+                out.push(c);
+            }
+            c => {
+                pending_text = false;
+                if let Some(mapped) = symbol(c) {
+                    needs.math = true;
+                    if in_text {
+                        let _ = write!(out, "\\ensuremath{{{mapped}}}");
+                    } else {
+                        let _ = write!(out, "{mapped} ");
+                    }
+                } else if in_text && latin_text(c) {
+                    out.push(c);
+                } else {
+                    return Err(format!("contains the character '{c}', which pdfLaTeX cannot typeset"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// LaTeX that cannot be placed between `$` signs without breaking the file.
 fn check_latex(text: &str) -> Result<(), &'static str> {
     let mut depth = 0usize;
@@ -103,7 +214,9 @@ fn check_latex(text: &str) -> Result<(), &'static str> {
     while let Some(ch) = chars.next() {
         match ch {
             '\\' => {
-                chars.next();
+                if chars.next().is_none() {
+                    return Err("ends with a lone backslash");
+                }
             }
             '{' => depth += 1,
             '}' => {
@@ -120,15 +233,50 @@ fn check_latex(text: &str) -> Result<(), &'static str> {
     if depth == 0 { Ok(()) } else { Err("has an opening brace that is never closed") }
 }
 
-/// Source for a label node's content, or `None` when the label is blank.
-fn label_text(text: &str, latex: bool) -> Option<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else if latex {
-        Some(format!("${}$", trimmed.replace(['\n', '\r'], " ")))
+/// Whether `text` uses the control word `\name`.
+fn uses_command(text: &str, name: &str) -> bool {
+    let pattern = format!("\\{name}");
+    text.match_indices(&pattern).any(|(at, _)| {
+        let before = &text[..at];
+        // An even run of backslashes before it would make this a line break plus text.
+        let slashes = before.chars().rev().take_while(|&c| c == '\\').count();
+        slashes % 2 == 0 && !text[at + pattern.len()..].starts_with(|c: char| c.is_ascii_alphabetic())
+    })
+}
+
+/// Trim a label without separating a backslash from the space it escapes.
+fn trim_label(text: &str) -> String {
+    let start_trimmed = text.trim_start();
+    let trimmed = start_trimmed.trim_end();
+    let slashes = trimmed.chars().rev().take_while(|&c| c == '\\').count();
+    if slashes % 2 == 1 && trimmed.len() < start_trimmed.len() {
+        format!("{trimmed} ")
     } else {
-        Some(escape_text(trimmed))
+        trimmed.to_string()
+    }
+}
+
+/// Source for a label node's content, or `Ok(None)` when the label is blank.
+/// The error is the reason the label cannot be typeset.
+fn typeset(text: &str, latex: bool, needs: &mut Needs) -> Result<Option<Content>, String> {
+    let text = trim_label(text);
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    if latex {
+        check_latex(&text).map_err(str::to_string)?;
+        let text = text.replace(['\n', '\r'], " ");
+        needs.math = true;
+        needs.scr |= uses_command(&text, "mathscr");
+        needs.abs |= uses_command(&text, "abs");
+        needs.norm |= uses_command(&text, "norm");
+        Ok(Some(Content { text: format!("${}$", map_characters(&text, true, needs)?), multiline: false }))
+    } else {
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| map_characters(&escape_text(line.trim()), false, needs))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(Content { multiline: lines.len() > 1, text: lines.join(r" \\ ") }))
     }
 }
 
@@ -156,8 +304,14 @@ impl Writer {
         ));
     }
 
-    fn label(&mut self, style: &str, x: f32, y: f32, content: &str) {
-        self.line(format!("\\node[{style}] at {} {{{content}}};", at(x, y)));
+    fn label(&mut self, style: &str, content: &Content, x: f32, y: f32) {
+        // Several lines are centred (or right-aligned beside a wire) on one another.
+        let align = match (content.multiline, style.contains("anchor=east")) {
+            (false, _) => "",
+            (true, false) => ", align=center",
+            (true, true) => ", align=right",
+        };
+        self.line(format!("\\node[{style}{align}] at {} {{{}}};", at(x, y), content.text));
     }
 
     fn segment(&mut self, stroke: f32, from: (f32, f32), to: (f32, f32)) {
@@ -173,12 +327,12 @@ impl Writer {
     }
 }
 
-fn latex_error(gate: &Gate, reason: &str) -> TikzError {
+fn label_error(feature: &str, gate: &Gate, reason: String) -> TikzError {
     TikzError {
-        feature: "LaTeX label".into(),
+        feature: feature.into(),
         column: Some(gate.column() + 1),
-        wire: gate.operands().first().copied().unwrap_or(0) + 1,
-        reason: reason.into(),
+        wire: gate.span().start() + 1,
+        reason,
     }
 }
 
@@ -190,23 +344,32 @@ pub(crate) fn write_tikz(
     wire_labels: &HashMap<usize, Label>,
     connector_labels: &HashMap<GateId, Label>,
 ) -> Result<String, TikzError> {
-    // Check every LaTeX label before drawing anything.
-    let mut math = false;
+    // Typeset every label before drawing, so a label that cannot compile is an error.
+    let mut needs = Needs::default();
+    let mut gate_text: HashMap<GateId, Content> = HashMap::new();
+    let mut connector_text: HashMap<GateId, Content> = HashMap::new();
+    let mut wire_text: HashMap<usize, Content> = HashMap::new();
     for gate in document.gates() {
-        if labels.contains_key(&gate.id()) && gate.render_latex && !gate.label.trim().is_empty() {
-            math = true;
-            check_latex(&gate.label).map_err(|reason| latex_error(gate, reason))?;
+        if labels.contains_key(&gate.id()) {
+            let feature = if gate.render_latex { "LaTeX label" } else { "Label" };
+            if let Some(content) = typeset(&gate.label, gate.render_latex, &mut needs).map_err(|reason| label_error(feature, gate, reason))? {
+                gate_text.insert(gate.id(), content);
+            }
+        }
+        if connector_labels.contains_key(&gate.id()) {
+            if let Some(content) = typeset(gate.connector_label(), false, &mut needs).map_err(|reason| label_error("Connector label", gate, reason))? {
+                connector_text.insert(gate.id(), content);
+            }
         }
     }
     for (wire, label) in document.wire_labels().iter().enumerate() {
-        if wire_labels.contains_key(&wire) && label.render_latex && !label.text.trim().is_empty() {
-            math = true;
-            check_latex(&label.text).map_err(|reason| TikzError {
-                feature: "LaTeX wire label".into(),
-                column: None,
-                wire: wire + 1,
-                reason: reason.into(),
-            })?;
+        if wire_labels.contains_key(&wire) {
+            let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
+            let content = typeset(&label.text, label.render_latex, &mut needs)
+                .map_err(|reason| TikzError { feature: feature.into(), column: None, wire: wire + 1, reason })?;
+            if let Some(content) = content {
+                wire_text.insert(wire, content);
+            }
         }
     }
 
@@ -223,15 +386,26 @@ pub(crate) fn write_tikz(
     out.push_str("% the editor's selected font is not used. Only core TikZ is needed.\n");
     out.push_str("% To reuse the figure, copy the settings block and the tikzpicture into your\n");
     out.push_str("% document; change \\qcscale to resize everything together, and qcink/qcpaper\n");
-    out.push_str("% to recolour it.\n");
+    out.push_str("% to recolour it. Labels with \\abs, \\norm or \\mathscr need the definitions\n");
+    out.push_str("% in the settings block, and mathrsfs for \\mathscr.\n");
     out.push_str("\\documentclass[tikz,border=2pt]{standalone}\n");
-    if math {
+    out.push_str("\\usepackage[T1]{fontenc}\n");
+    if needs.math {
         out.push_str("\\usepackage{amsmath,amssymb}\n");
+    }
+    if needs.scr {
+        out.push_str("\\usepackage{mathrsfs}\n");
     }
     out.push_str("\\begin{document}\n");
     out.push_str("% --- settings ---\n");
     let _ = writeln!(out, "\\def\\qcscale{{{}}} % points per editor pixel", n(SCALE));
     out.push_str("\\colorlet{qcink}{black}\n\\colorlet{qcpaper}{white}\n");
+    if needs.abs {
+        out.push_str("\\providecommand{\\abs}[1]{\\left\\lvert#1\\right\\rvert}\n");
+    }
+    if needs.norm {
+        out.push_str("\\providecommand{\\norm}[1]{\\left\\lVert#1\\right\\rVert}\n");
+    }
     for (name, size) in [("gate", gate_font), ("wire", WIRE_LABEL_FONT_SIZE), ("conn", CONNECTOR_LABEL_FONT_SIZE)] {
         let _ = writeln!(out, "\\pgfmathsetmacro\\qc{name}font{{{}*\\qcscale}}", n(size));
         let _ = writeln!(out, "\\pgfmathsetmacro\\qc{name}skip{{{}*\\qcscale}}", n(size * 1.2));
@@ -276,18 +450,12 @@ pub(crate) fn write_tikz(
     for gate in &sc.layout.gates {
         let source = sc.gates_by_id.get(&gate.id).copied();
         let gate_label = |w: &mut Writer, cx: f32, cy: f32| {
-            if let Some(source) = source.filter(|_| labels.contains_key(&gate.id)) {
-                if let Some(content) = label_text(&source.label, source.render_latex) {
-                    w.label("qc gate label", cx, cy, &content);
-                }
+            if let Some(content) = gate_text.get(&gate.id) {
+                w.label("qc gate label", content, cx, cy);
             }
         };
-        if let (Some(source), Some(bounds)) = (source, gate.connector_label) {
-            if connector_labels.contains_key(&gate.id) {
-                if let Some(content) = label_text(source.connector_label(), false) {
-                    w.label("qc connector label", bounds.x + bounds.width / 2.0, bounds.y + bounds.height / 2.0, &content);
-                }
-            }
+        if let (Some(content), Some(bounds)) = (connector_text.get(&gate.id), gate.connector_label) {
+            w.label("qc connector label", content, bounds.x + bounds.width / 2.0, bounds.y + bounds.height / 2.0);
         }
         match &gate.shape {
             GateShape::Reset(Rect { x, y, width, height }) => gate_label(&mut w, x + width / 2.0, y + height / 2.0),
@@ -391,11 +559,9 @@ pub(crate) fn write_tikz(
     }
 
     // Wire labels, right-aligned against the figure.
-    for (wire, label) in document.wire_labels().iter().enumerate() {
-        if wire_labels.contains_key(&wire) {
-            if let Some(content) = label_text(&label.text, label.render_latex) {
-                w.label("qc wire label, anchor=east", sc.label_right, sc.layout.wire_ys[wire], &content);
-            }
+    for wire in 0..document.rows() {
+        if let Some(content) = wire_text.get(&wire) {
+            w.label("qc wire label, anchor=east", content, sc.label_right, sc.layout.wire_ys[wire]);
         }
     }
     w.out.push_str("\\end{tikzpicture}\n\\end{document}\n");
@@ -583,36 +749,121 @@ mod tests {
         assert_eq!(n(-3.5), "-3.5");
     }
 
-    fn pdflatex_available() -> bool {
-        std::process::Command::new("pdflatex").arg("--version").output().is_ok_and(|output| output.status.success())
+    /// Compile `source` with plain `pdflatex` in `directory`.
+    fn compile(pdflatex: &str, directory: &std::path::Path, name: &str, source: &str) -> Result<(), String> {
+        std::fs::write(directory.join(format!("{name}.tex")), source).unwrap();
+        let output = std::process::Command::new(pdflatex)
+            .args(["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape"])
+            .arg(format!("{name}.tex"))
+            .current_dir(directory)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        if output.status.success() && directory.join(format!("{name}.pdf")).exists() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
     }
 
     /// Compiles every reference circuit, which together use every gate family,
     /// with plain `pdflatex`. Skipped when `pdflatex` is not installed.
     #[test]
     fn exports_compile_with_pdflatex() {
-        if !pdflatex_available() {
+        let Some(pdflatex) = test_circuits::find_pdflatex() else {
             eprintln!("skipping: pdflatex is not installed");
             return;
-        }
+        };
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
         for (name, document) in test_circuits::circuits() {
-            let path = directory.path().join(format!("{name}.tex"));
-            std::fs::write(&path, export(&document)).unwrap();
-            let output = std::process::Command::new("pdflatex")
-                .args(["-interaction=nonstopmode", "-halt-on-error", "-no-shell-escape"])
-                .arg(format!("{name}.tex"))
-                .current_dir(directory.path())
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success() && directory.path().join(format!("{name}.pdf")).exists(),
-                "pdflatex failed for {name}:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-            );
+            if let Err(log) = compile(pdflatex, directory.path(), name, &export(&document)) {
+                panic!("pdflatex failed for {name}:\n{log}");
+            }
         }
+    }
+
+    fn tricky_labels() -> CircuitDocument {
+        let mut document = CircuitDocument::new(6, 3).unwrap();
+        let latex = [r"\abs{x}", r"\norm{x}", r"\mathscr{H}", "ψ", r"\text{ψ}", "a\\ ", r"|ψ⟩ \otimes \langle 0|", r"\left|\psi\right\rangle ≠ α†"];
+        for (row, label) in latex.iter().enumerate().take(6) {
+            let id = document.place(GateType::SingleQubit, 0, vec![row], label).unwrap();
+            document.set_gate_latex(id, true);
+        }
+        document.place(GateType::SingleQubit, 1, vec![0], "<0|").unwrap();
+        document.place(GateType::SingleQubit, 1, vec![1], "ψ ≤ 1, é").unwrap();
+        document.place(GateType::SingleQubit, 1, vec![2], "two\nlines").unwrap();
+        let id = document.place(GateType::SingleQubit, 2, vec![3], latex[6]).unwrap();
+        document.set_gate_latex(id, true);
+        let id = document.place(GateType::SingleQubit, 2, vec![4], latex[7]).unwrap();
+        document.set_gate_latex(id, true);
+        document.set_wire_label(0, WireLabel { text: r"|\psi\rangle".into(), render_latex: true, classical: false });
+        document.set_wire_label(1, WireLabel { text: "|ψ⟩".into(), render_latex: true, classical: false });
+        document.set_wire_label(2, WireLabel { text: "<in>|x|".into(), render_latex: false, classical: false });
+        document.set_wire_label(3, WireLabel { text: "a\nb".into(), render_latex: false, classical: false });
+        document
+    }
+
+    #[test]
+    fn labels_the_editor_renders_compile_with_pdflatex() {
+        let Some(pdflatex) = test_circuits::find_pdflatex() else {
+            eprintln!("skipping: pdflatex is not installed");
+            return;
+        };
+        let _guard = lock_ids();
+        let document = tricky_labels();
+        let tikz = export(&document);
+        assert!(tikz.contains("\\usepackage[T1]{fontenc}"));
+        assert!(tikz.contains("\\usepackage{mathrsfs}"));
+        assert!(tikz.contains("\\providecommand{\\abs}"));
+        assert!(tikz.contains("\\providecommand{\\norm}"));
+        assert!(tikz.contains(r"{$\mathscr{H}$};"));
+        assert!(tikz.contains(r"{$\psi $};"));
+        assert!(tikz.contains(r"{$\text{\ensuremath{\psi}}$};"));
+        assert!(tikz.contains("{$a\\ $};"), "the space after a backslash is kept");
+        assert!(tikz.contains(r"{\ensuremath{\psi} \ensuremath{\leq} 1, é};"));
+        assert!(tikz.contains(r"align=center] at"));
+        assert!(tikz.contains(r"{two \\ lines};"));
+        assert!(tikz.contains("align=right"));
+        let directory = tempfile::tempdir().unwrap();
+        if let Err(log) = compile(pdflatex, directory.path(), "tricky", &tikz) {
+            panic!("pdflatex failed:\n{log}");
+        }
+    }
+
+    #[test]
+    fn preamble_extras_appear_only_when_needed() {
+        let _guard = lock_ids();
+        let tikz = export(&reference("bell"));
+        assert!(tikz.contains("\\usepackage[T1]{fontenc}"));
+        for absent in ["\\usepackage{mathrsfs}", "\\providecommand", "amsmath"] {
+            assert!(!tikz.contains(absent), "{absent}");
+        }
+    }
+
+    #[test]
+    fn labels_pdflatex_cannot_typeset_are_errors_with_one_based_positions() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(4, 3).unwrap();
+        // A controlled phase's wire is its topmost one.
+        let id = document.place(GateType::ControlledPhase, 1, vec![3, 1], "😀").unwrap();
+        let labels = test_circuits::labels(&document);
+        let error = write_tikz(&document, &labels.gates, &labels.wires, &labels.connectors).unwrap_err();
+        assert_eq!((error.column, error.wire), (Some(2), 2), "{id:?}");
+        assert!(error.reason.contains("😀"));
+
+        let mut document = CircuitDocument::new(1, 1).unwrap();
+        let id = document.place(GateType::SingleQubit, 0, vec![0], "a\\").unwrap();
+        document.set_gate_latex(id, true);
+        let labels = test_circuits::labels(&document);
+        let error = write_tikz(&document, &labels.gates, &labels.wires, &labels.connectors).unwrap_err();
+        assert_eq!(error.to_string(), "LaTeX label at column 1, wire 1 ends with a lone backslash");
+
+        document.set_gate_latex(id, false);
+        document.set_wire_label(0, WireLabel { text: "日本".into(), render_latex: false, classical: false });
+        let labels = test_circuits::labels(&document);
+        let error = write_tikz(&document, &labels.gates, &labels.wires, &labels.connectors).unwrap_err();
+        assert_eq!(error.feature, "Wire label");
     }
 
     #[gpui::test]
