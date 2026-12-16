@@ -12,6 +12,9 @@ mod components;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod svg_export;
+mod tikz_export;
+#[cfg(test)]
+mod test_circuits;
 mod figure_export;
 mod export_dialog;
 mod quantikz_export;

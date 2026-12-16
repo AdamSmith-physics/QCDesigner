@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="232" height="152" viewBox="-8 -8 232 152">
+<path d="M0 20H152" stroke="black" stroke-width="2"/>
+<path d="M152 18H216" stroke="black" stroke-width="2"/>
+<path d="M152 22H216" stroke="black" stroke-width="2"/>
+<path d="M0 68H208" stroke="black" stroke-width="2"/>
+<path d="M208 66H216" stroke="black" stroke-width="2"/>
+<path d="M208 70H216" stroke="black" stroke-width="2"/>
+<path d="M0 114H185" stroke="black" stroke-width="2"/>
+<path d="M191 114H216" stroke="black" stroke-width="2"/>
+<path d="M0 118H216" stroke="black" stroke-width="2"/>
+<path d="M130 40V103.4" stroke="black" stroke-width="2"/>
+<path d="M134 40V103.4" stroke="black" stroke-width="2"/>
+<path d="M127 103.4H137L132 113Z"/>
+<path d="M186 88V119" stroke="black" stroke-width="2"/>
+<path d="M190 88V119" stroke="black" stroke-width="2"/>
+<rect x="9" y="1" width="38" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<text x="23.5" y="26" font-family="serif" font-size="16" xml:space="preserve" textLength="9" lengthAdjust="spacingAndGlyphs">H</text>
+<path d="M76 20V68 M64 68H88 M76 56V80" stroke="black" stroke-width="2"/>
+<circle cx="76" cy="20" r="4.7999997"/>
+<circle cx="76" cy="68" r="12" fill="none" stroke="black" stroke-width="2"/>
+<text x="139.8" y="107" font-family="serif" font-size="12" xml:space="preserve" textLength="20" lengthAdjust="spacingAndGlyphs">m_0</text>
+<rect x="113" y="1" width="38" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<svg x="120.4" y="8.400001" width="23.199999" height="23.199999" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0Z" fill="none" stroke="black" stroke-width="2"/><path d="M12 19l5-7" stroke="black" stroke-width="2"/></svg>
+<rect x="169" y="49" width="38" height="38" rx="3" fill="white" stroke="black" stroke-width="2"/>
+<svg x="176.4" y="56.4" width="23.199999" height="23.199999" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 18 0Z" fill="none" stroke="black" stroke-width="2"/><path d="M12 19l5-7" stroke="black" stroke-width="2"/></svg>
+</svg>
