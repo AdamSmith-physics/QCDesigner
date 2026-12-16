@@ -34,7 +34,8 @@
 //! * SWAP always uses the standard `\swap`/`\targX` form, whatever the editor's
 //!   swap style.
 //! * A Reset on a live wire leaves the whole segment before its label blank, whereas the
-//!   canvas and SVG draw the line up to the label's left edge.
+//!   canvas and SVG draw the line up to the label's left edge, ending in a small bar.
+//!   Quantikz has no end-of-wire tick, so none is drawn.
 //! * Block connection styles (wire breaks or markers) are not reproduced; quantikz
 //!   draws a plain box over the spanned wires.
 

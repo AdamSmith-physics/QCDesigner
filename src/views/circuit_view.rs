@@ -132,6 +132,7 @@ impl Render for CircuitView {
         let num_cols = document.columns();
         let initial_states: Vec<crate::utils::WireState> = (0..num_rows).map(|row| document.initial_wire_state(row)).collect();
         // Per wire: where a meter or Reset changes its state, measured from the laid-out elements.
+        let wire_end_ticks = Rc::new(RefCell::new(Vec::<(usize, f32)>::new()));
         let wire_transitions = Rc::new(RefCell::new(vec![Vec::<(f32, crate::utils::WireState)>::new(); num_rows]));
         // Per destination wire: x extents where the rail nearest a routed meter is opened (upper rail?).
         let rail_cuts = Rc::new(RefCell::new(vec![Vec::<(f32, f32, bool)>::new(); num_rows]));
@@ -259,6 +260,8 @@ impl Render for CircuitView {
                         let occupied = occupied.clone();
                         let gap_rows = gap_rows.clone();
                         let wire_transitions = wire_transitions.clone();
+                        let wire_end_ticks = wire_end_ticks.clone();
+                        let ends_live_wire = layout::reset_ends_live_wire(document, gate_id);
                         let rail_cuts = rail_cuts.clone();
                         col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
                             let x = f32::from(bounds.origin.x);
@@ -272,6 +275,7 @@ impl Render for CircuitView {
                             if is_reset {
                                 // No wire runs through the cell; the quantum wire restarts at its right edge.
                                 transitions[measurement_row].push((x, crate::utils::WireState::Inactive));
+                                if ends_live_wire { wire_end_ticks.borrow_mut().push((measurement_row, x)); }
                                 transitions[measurement_row].push((right, crate::utils::WireState::Quantum));
                             }
                             drop(transitions);
@@ -369,6 +373,15 @@ impl Render for CircuitView {
                             }
                         }
                     }
+                }
+                // A small bar ends each live quantum wire that runs into a Reset.
+                for &(row, cell_left) in wire_end_ticks.borrow().iter() {
+                    let center = f32::from(bounds.origin.y) + row as f32 * layout::row_pitch(&render_settings) + render_settings.gate_size / 2.0;
+                    let tick = layout::wire_end_tick(&render_settings, cell_left, center);
+                    let x0 = pixel_snap::edge(tick.x, scale) / scale;
+                    let x1 = pixel_snap::edge(tick.x + tick.width, scale) / scale;
+                    let (top, bottom) = pixel_snap::line_span(center, tick.height, scale);
+                    window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));
                 }
             },
         )

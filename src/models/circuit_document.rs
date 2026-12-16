@@ -198,7 +198,7 @@ impl CircuitDocument {
     }
 
     /// As `wire_state`, leaving out the gate `ignore` (the gate being edited).
-    fn wire_state_ignoring(&self, wire: usize, column: usize, ignore: Option<GateId>) -> WireState {
+    pub fn wire_state_ignoring(&self, wire: usize, column: usize, ignore: Option<GateId>) -> WireState {
         let mut state = self.initial_wire_state(wire);
         let mut latest: Option<(usize, u8)> = None;
         for (event_column, _, event) in self.lifetime_events_ignoring(wire, ignore) {

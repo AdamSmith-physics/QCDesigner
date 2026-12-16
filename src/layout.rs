@@ -349,6 +349,32 @@ pub fn wire_transitions(document: &CircuitDocument, layout: &CircuitLayout) -> V
     }).collect()
 }
 
+/// The small vertical bar that marks where a live quantum wire ends against a Reset
+/// cell whose left edge is at `cell_left`, for the wire centred at `wire_y`.
+/// It sits just left of the edge, so the wire's end and the bar meet.
+pub fn wire_end_tick(settings: &RenderSettings, cell_left: f32, wire_y: f32) -> Rect {
+    let height = settings.gate_size * 0.5;
+    Rect { x: cell_left - settings.line_thickness, y: wire_y - height / 2.0, width: settings.line_thickness, height }
+}
+
+/// Whether a Reset gate `id` restarts a wire that was still quantum just before it,
+/// so the old wire's end is marked with a tick.
+pub fn reset_ends_live_wire(document: &CircuitDocument, id: GateId) -> bool {
+    document.gate(id).is_some_and(|gate| {
+        *gate.operation() == GateType::Reset
+            && document.wire_state_ignoring(gate.operands()[0], gate.column(), Some(id)) == WireState::Quantum
+    })
+}
+
+/// The end-of-wire ticks for every Reset on a live wire.
+pub fn wire_end_ticks(document: &CircuitDocument, layout: &CircuitLayout) -> Vec<Rect> {
+    layout.gates.iter().filter_map(|placed| {
+        let GateShape::Reset(rect) = placed.shape else { return None };
+        let wire = document.gate(placed.id)?.operands()[0];
+        reset_ends_live_wire(document, placed.id).then(|| wire_end_tick(&layout.render_settings, rect.x, layout.wire_ys[wire]))
+    }).collect()
+}
+
 /// Height of an element spanning `rows` adjacent rows.
 pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
     rows as f32 * settings.gate_size + rows.saturating_sub(1) as f32 * settings.row_gap
@@ -1453,6 +1479,26 @@ mod tests {
         let runs = wire_runs(0.0, layout.width, doc.initial_wire_state(0), &transitions[0]);
         let drawn: Vec<_> = runs.iter().filter(|run| run.state == WireState::Quantum).map(|run| (run.start, run.end)).collect();
         assert_eq!(drawn, [(0.0, meter_box.x + meter_box.width), (rect.x + rect.width, layout.width)]);
+    }
+
+    #[test]
+    fn only_a_reset_on_a_live_wire_gets_an_end_tick() {
+        let (doc, _, ended_reset) = lifetime_doc();
+        let ended_layout = layout(&doc, &HashMap::new());
+        assert!(!reset_ends_live_wire(&doc, ended_reset));
+        assert!(wire_end_ticks(&doc, &ended_layout).is_empty());
+
+        let mut live = CircuitDocument::new(1, 3).unwrap();
+        live.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let reset = live.place(GateType::Reset, 1, vec![0], "").unwrap();
+        let layout = layout(&live, &HashMap::new());
+        let GateShape::Reset(rect) = layout.gates.iter().find(|g| g.id == reset).unwrap().shape else { panic!() };
+        let ticks = wire_end_ticks(&live, &layout);
+        assert_eq!(ticks.len(), 1);
+        let tick = ticks[0];
+        assert!(approx(tick.x + tick.width, rect.x), "the tick abuts the cell's left edge");
+        assert!(approx(tick.y + tick.height / 2.0, layout.wire_ys[0]));
+        assert!(tick.height < layout.render_settings.gate_size);
     }
 
     #[test]

@@ -502,6 +502,9 @@ fn write_svg_with_connectors(
             }
         }
     }
+    for tick in crate::layout::wire_end_ticks(document, &layout) {
+        writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}"/>"#, tick.x, tick.y, tick.width, tick.height).unwrap();
+    }
     for (_, connector) in &connectors {
         for x in [connector.x - connector.rail_offset, connector.x + connector.rail_offset] {
             writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{}"/>"#, connector.y_start, connector.y_end, connector.rail_stroke).unwrap();
@@ -1756,7 +1759,7 @@ mod tests {
         assert!(strokes.iter().all(|&(start, end)| end <= ended_at || start >= restarted_at), "{strokes:?}");
         // The unaffected wire keeps one stroke across the whole circuit.
         assert!(wire_strokes(&svg, geometry.wire_ys[1]).len() <= 2);
-        // The reset has no box.
+        // The reset has no box, and an ended wire gets no tick.
         assert_eq!(svg.matches("<rect").count(), 4, "three gate boxes and the meter; the reset draws only its label");
     }
 
@@ -1774,6 +1777,9 @@ mod tests {
         assert!(strokes.iter().any(|&(_, end)| end == rect.x), "{strokes:?}");
         assert!(strokes.iter().any(|&(start, _)| start == rect.x + rect.width), "{strokes:?}");
         assert!(strokes.iter().all(|&(start, end)| end <= rect.x || start >= rect.x + rect.width));
+        // A small bar marks the end of the old wire, just before the cell.
+        let tick = crate::layout::wire_end_ticks(&document, &geometry)[0];
+        assert!(svg.contains(&format!(r#"<rect x="{}" y="{}" width="{}" height="{}"/>"#, tick.x, tick.y, tick.width, tick.height)));
     }
 
     #[test]
