@@ -3,11 +3,46 @@ use gpui_kit::component::{
     ActiveTheme, Sizable, separator::Separator, h_flex, input::{InputEvent, InputState, NumberInput, NumberInputEvent, StepAction, Input}, switch::Switch, button::*, scroll::ScrollableElement, v_flex,
 };
 use gpui_kit::component::{Disableable, Selectable};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::prelude::FluentBuilder;
-use crate::{models::Circuit};
+use crate::{fonts, models::Circuit};
 use crate::utils::dimensions;
 
 // --- end of imports ---
+
+/// One family in the text font chooser. The value is the family name that is
+/// saved in the document; the label is what the menu shows.
+#[derive(Clone)]
+struct FontChoice {
+    family: String,
+    label: SharedString,
+}
+
+impl SearchableListItem for FontChoice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &String {
+        &self.family
+    }
+}
+
+/// The chooser's menu items: every selectable family, plus the saved family
+/// when this machine does not have it, so the control still shows its name.
+fn font_choices(families: &[String], saved: &str) -> SearchableVec<FontChoice> {
+    let mut choices: Vec<FontChoice> = families
+        .iter()
+        .map(|family| FontChoice { family: family.clone(), label: fonts::choice_label(family).into() })
+        .collect();
+    if !families.iter().any(|family| family == saved) {
+        choices.insert(0, FontChoice { family: saved.to_string(), label: format!("{saved} (not installed)").into() });
+    }
+    SearchableVec::new(choices)
+}
 
 /// View for editing global circuit properties (row count, etc.).
 pub struct CircuitSettingsView {
@@ -23,6 +58,9 @@ pub struct CircuitSettingsView {
     row_gap_input: Entity<InputState>,
     column_gap_input: Entity<InputState>,
     wire_label_input: Entity<InputState>,
+    text_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
+    /// Installed families for the text font chooser, read once when the view is built.
+    font_families: Vec<String>,
     selected_wire: usize,
     wire_latex: bool,
     wire_synced: Option<(usize, String, bool)>,
@@ -102,8 +140,17 @@ impl CircuitSettingsView {
 
         let wire_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Wire label").default_value(initial_wire_label.text.clone()));
 
+        let font_families = fonts::selectable_families(&cx.text_system());
+        let saved_font = render_settings_font(circuit.read(cx));
+        let text_font_select = cx.new(|cx| {
+            let mut state = SelectState::new(font_choices(&font_families, &saved_font), None, window, cx);
+            state.set_selected_value(&saved_font, window, cx);
+            state
+        });
+
         let _subscriptions = vec![
             cx.subscribe_in(&wire_label_input, window, Self::on_wire_label_event),
+            cx.subscribe_in(&text_font_select, window, Self::on_text_font_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_input_event),
             cx.subscribe_in(&num_qubits_input, window, Self::on_number_input_event),
             cx.subscribe_in(&gate_size_input, window, Self::on_input_event),
@@ -130,6 +177,8 @@ impl CircuitSettingsView {
             row_gap_input: row_gap_input,
             column_gap_input: column_gap_input,
             wire_label_input,
+            text_font_select,
+            font_families,
             selected_wire: 0,
             wire_latex: initial_wire_label.render_latex,
             wire_synced: Some((0, initial_wire_label.text, initial_wire_label.render_latex)),
@@ -150,6 +199,34 @@ impl CircuitSettingsView {
         ] {
             self.update_strings(&input, window, cx);
         }
+        self.sync_text_font(window, cx);
+    }
+
+    /// Shows the document's text font, which undo, redo and opening a project can change.
+    fn sync_text_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = render_settings_font(self.circuit.read(cx));
+        if self.text_font_select.read(cx).selected_value().is_some_and(|value| *value == saved) {
+            return;
+        }
+        let choices = font_choices(&self.font_families, &saved);
+        self.text_font_select.update(cx, |select, cx| {
+            select.set_items(choices, window, cx);
+            select.set_selected_value(&saved, window, cx);
+        });
+    }
+
+    fn on_text_font_event(
+        &mut self,
+        _state: &Entity<SelectState<SearchableVec<FontChoice>>>,
+        event: &SelectEvent<SearchableVec<FontChoice>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(Some(family)) = event else { return };
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.set_text_font(family, cx);
+            cx.notify();
+        });
     }
 
     // --- Input handlers ---
@@ -354,6 +431,10 @@ impl CircuitSettingsView {
     }  
 }
 
+fn render_settings_font(circuit: &Circuit) -> String {
+    circuit.document().text_font().to_string()
+}
+
 // --- Focusable ---
 
 impl Focusable for CircuitSettingsView {
@@ -375,6 +456,8 @@ impl Render for CircuitSettingsView {
         let notice = self.circuit.read(cx).resize_notice().cloned();
         let classical = self.circuit.read(cx).document().wire_label(self.selected_wire).is_some_and(|label| label.classical);
         let classical_blocker = self.circuit.read(cx).wire_classical_disabled_reason(self.selected_wire, !classical);
+        let text_font = render_settings_font(self.circuit.read(cx));
+        let font_notice = fonts::fallback_notice(&text_font, fonts::available(&text_font, &cx.text_system()));
 
         v_flex()
             .p_2()
@@ -405,6 +488,11 @@ impl Render for CircuitSettingsView {
             .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
             .child(h_flex().w_full().justify_between().items_center().child("Classical wire").child(Switch::new("wire-classical").small().checked(classical).disabled(classical_blocker.is_some()).when_some(classical_blocker.clone(), |switch, reason| switch.tooltip(reason)).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
             .children(classical_blocker.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+            .child(Separator::horizontal().w_full().pt_2())
+            .child(h_flex().w_full().justify_start().child("Text font"))
+            .child(h_flex().w_full().child(Select::new(&self.text_font_select).small()))
+            .children(font_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
+            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("System fonts are used as installed. Check the font's licence before embedding it in a published PDF."))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()

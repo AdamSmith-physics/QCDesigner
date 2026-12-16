@@ -1312,6 +1312,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unavailable_text_font_keeps_its_name_and_draws_inter(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::TextStyle;
+        let _guard = lock_ids();
+        let name = "Not A Real Font Family";
+        let mut circuit = Circuit::default();
+        cx.update(|cx| circuit.set_text_font(name, cx));
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing-font.qcd");
+        crate::project_file::Project::capture(circuit.document()).write(&path).unwrap();
+        let reopened = crate::project_file::Project::read(&path).unwrap();
+        assert_eq!(reopened.text_font(), name);
+
+        cx.update(|cx| {
+            let text_system = cx.text_system().clone();
+            assert!(!crate::fonts::available(name, &text_system));
+            assert_eq!(crate::fonts::fallback_notice(name, false).as_deref(), Some("Not A Real Font Family is not installed; using Inter."));
+            let style = crate::fonts::figure_text_style(&TextStyle::default(), reopened.text_font(), &text_system);
+            assert_eq!(style.font_family, "Inter");
+        });
+    }
+
+    #[gpui::test]
     fn text_font_change_is_one_undo_step(cx: &mut gpui::TestAppContext) {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
