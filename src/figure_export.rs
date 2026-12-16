@@ -312,6 +312,24 @@ mod tests {
         );
     }
 
+    /// Names declared by `/BaseFont` and `/FontName` entries, which svg2pdf writes
+    /// uncompressed. Scanning only these avoids matching unrelated bytes.
+    fn pdf_font_names(pdf: &[u8]) -> Vec<String> {
+        let text = String::from_utf8_lossy(pdf);
+        let mut names = Vec::new();
+        for key in ["/BaseFont /", "/FontName /"] {
+            for (index, _) in text.match_indices(key) {
+                names.push(
+                    text[index + key.len()..]
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && !"/[]<>(){}%".contains(*c))
+                        .collect(),
+                );
+            }
+        }
+        names
+    }
+
     #[test]
     fn pdf_embeds_bundled_inter_for_the_default_text_font() {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60">
@@ -320,8 +338,15 @@ mod tests {
         let pdf = convert_to_pdf(svg).unwrap();
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/FontFile"), "text should use an embedded font file");
-        assert!(text.contains("Inter"), "the embedded font should be Inter");
-        assert!(!text.contains("SF") && !text.contains("SystemUI"), "no system UI face may be embedded");
+
+        let names = pdf_font_names(&pdf);
+        assert!(names.iter().any(|name| name.contains("Inter")), "the embedded font should be Inter: {names:?}");
+        for system_face in ["SF", "SystemUI"] {
+            assert!(
+                names.iter().all(|name| !name.contains(system_face)),
+                "no system UI face may be embedded ({system_face}): {names:?}"
+            );
+        }
     }
 
     #[test]
