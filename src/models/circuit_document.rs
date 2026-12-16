@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{Gate, RenderSettings};
-use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, ResultStyle, SwapStyle};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WireLabel {
@@ -256,6 +256,7 @@ impl CircuitDocument {
             connection_style: ConnectionStyle::default(),
             classical_output: true,
             result_wire: None,
+            result_style: ResultStyle::default(),
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -278,6 +279,13 @@ impl CircuitDocument {
     pub(crate) fn set_connection_style(&mut self, id: GateId, style: ConnectionStyle) {
         if let Some(gate) = self.gate_mut(id).filter(|gate| gate.operation().has_connection_style()) {
             gate.connection_style = style;
+        }
+    }
+
+    /// Set a measurement's result connector style. Ignored for other gates.
+    pub(crate) fn set_result_style(&mut self, id: GateId, style: ResultStyle) {
+        if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) {
+            gate.result_style = style;
         }
     }
 
@@ -877,6 +885,20 @@ mod tests {
         assert_eq!(doc.set_operands(id, vec![0, 2], 1), Err(PlacementError::ClassicalWire));
         let gate = doc.gate(id).unwrap();
         assert_eq!((gate.column(), gate.operands()), (1, &[0, 1][..]));
+    }
+
+    #[test]
+    fn result_style_defaults_to_arrow_and_ignores_other_gates() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(3, 2).unwrap();
+        let measured = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let single = doc.place(GateType::SingleQubit, 0, vec![1], "H").unwrap();
+        assert_eq!(doc.gate(measured).unwrap().result_style(), ResultStyle::Arrow);
+
+        doc.set_result_style(measured, ResultStyle::Join);
+        assert_eq!(doc.gate(measured).unwrap().result_style(), ResultStyle::Join);
+        doc.set_result_style(single, ResultStyle::Join);
+        assert_eq!(doc.gate(single).unwrap().result_style(), ResultStyle::Arrow);
     }
 
     #[test]

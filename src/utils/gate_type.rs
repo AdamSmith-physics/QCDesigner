@@ -89,3 +89,14 @@ pub enum ConnectionStyle {
     /// Mark operand wires with semicircular tabs at each side of the box.
     ConnectionMarkers,
 }
+
+/// How a routed measurement's connector ends on its destination wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultStyle {
+    /// The connector ends in an arrowhead on the destination wire.
+    #[default]
+    Arrow,
+    /// The rails merge into the destination wire.
+    Join,
+}

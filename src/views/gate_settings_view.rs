@@ -11,7 +11,7 @@ use gpui_kit::component::{
     v_flex, h_flex,
 };
 use crate::models::{Circuit, CnotRole};
-use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, ResultStyle, SwapStyle};
 
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
@@ -406,6 +406,29 @@ impl GateSettingsView {
                 .overflow_x_scrollbar())
     }
 
+    /// How a routed measurement's connector ends on its destination wire.
+    fn render_result_style(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let gate = self.circuit.read(cx).selected_gate().expect("a gate is selected");
+        let (gate_id, style) = (gate.id(), gate.result_style());
+        v_flex().w_full().gap_1()
+            .child("Connector end")
+            .child(ButtonGroup::new("result-style").small().compact().outline()
+                .children([("Arrow", "result-style-arrow", ResultStyle::Arrow), ("Join", "result-style-join", ResultStyle::Join)].map(|(name, id, option)| {
+                    Button::new(id)
+                        .label(name)
+                        .selected(style == option)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.circuit.update(cx, |circuit, cx| {
+                                if circuit.is_selected(gate_id) {
+                                    circuit.set_selected_result_style(option);
+                                    cx.notify();
+                                }
+                            });
+                            cx.stop_propagation();
+                        }))
+                })))
+    }
+
     fn route_result(&mut self, gate_id: crate::utils::GateId, wire: Option<usize>, cx: &mut Context<Self>) {
         self.circuit.update(cx, |circuit, cx| {
             if circuit.is_selected(gate_id) {
@@ -471,6 +494,7 @@ impl Render for GateSettingsView {
         };
         let render_latex = selected_gate.render_latex;
         let classical_output = selected_gate.classical_output();
+        let has_result_wire = selected_gate.result_wire().is_some();
         let operation = selected_gate.operation().clone();
         let selected_id = selected_gate.id();
         let notice = circuit.operand_notice().cloned();
@@ -480,6 +504,7 @@ impl Render for GateSettingsView {
                 let output_reason = circuit.classical_output_disabled_reason(!classical_output);
                 v_flex().w_full().gap_2()
                 .child(self.render_result_wire(cx))
+                .children(has_result_wire.then(|| self.render_result_style(cx)))
                 .child(h_flex().w_full().justify_between().child("Classical output")
                     .child(Switch::new("classical-output-switch").small().checked(classical_output)
                         .disabled(output_reason.is_some())

@@ -9,7 +9,7 @@ use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
 use crate::models::{CnotRole, Gate, RenderSettings};
 use crate::utils::defaults::render_settings::GATE_LABEL_FONT_SIZE;
-use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, SwapStyle, constants::{gate_button, gate_selector}};
+use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, ResultStyle, SwapStyle, constants::{gate_button, gate_selector}};
 
 /// Editor session for one circuit document.
 #[derive(Default)]
@@ -528,6 +528,16 @@ impl Circuit {
         let Some(id) = self.selected_gate().filter(|gate| gate.operation().has_connection_style()).map(Gate::id) else { return };
         let before = self.document.clone();
         self.document.set_connection_style(id, style);
+        if self.document != before {
+            self.record(before);
+        }
+    }
+
+    /// Change the selected measurement's result connector style; one undo step if it changed.
+    pub fn set_selected_result_style(&mut self, style: ResultStyle) {
+        let Some(id) = self.selected_gate().filter(|gate| *gate.operation() == GateType::Measurement).map(Gate::id) else { return };
+        let before = self.document.clone();
+        self.document.set_result_style(id, style);
         if self.document != before {
             self.record(before);
         }
@@ -1243,6 +1253,38 @@ mod tests {
             assert_eq!(gate.pair_wires(), [0, 1]);
             assert_eq!(circuit.selected_gate().unwrap().id(), id);
         }
+    }
+
+    #[test]
+    fn result_style_defaults_to_arrow_and_changes_in_one_undo_step() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.click_empty_cell(Coordinate { row: 0, column: 0 });
+        circuit.place_pending_gate(GateType::Measurement, "").unwrap();
+        assert_eq!(circuit.selected_gate().unwrap().result_style(), ResultStyle::Arrow);
+        assert_round_trip(&mut circuit, |c| c.set_selected_result_style(ResultStyle::Join));
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.selected_gate().unwrap().result_style(), ResultStyle::Join);
+        // Re-choosing the current style records nothing.
+        let before = circuit.document.clone();
+        let steps = circuit.history.undo_len();
+        circuit.set_selected_result_style(ResultStyle::Join);
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
+        assert!(circuit.restore(true));
+    }
+
+    #[test]
+    fn result_style_is_ignored_for_non_measurements() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.click_empty_cell(Coordinate { row: 0, column: 0 });
+        circuit.place_pending_gate(GateType::SingleQubit, "H").unwrap();
+        let before = circuit.document.clone();
+        let steps = circuit.history.undo_len();
+        circuit.set_selected_result_style(ResultStyle::Join);
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.history.undo_len(), steps);
     }
 
     #[test]

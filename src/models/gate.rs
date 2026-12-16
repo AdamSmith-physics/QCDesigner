@@ -1,4 +1,4 @@
-use crate::utils::{ConnectionStyle, GateId, GateType, SwapStyle};
+use crate::utils::{ConnectionStyle, GateId, GateType, ResultStyle, SwapStyle};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub struct Gate {
     /// Destination wire for a measurement's result. Only meaningful for a
     /// Measurement; it must differ from the measured wire.
     pub(super) result_wire: Option<usize>,
+    /// How a routed measurement's connector ends on its destination wire.
+    /// Only meaningful for a Measurement with a result wire.
+    pub(super) result_style: ResultStyle,
 }
 
 impl Gate {
@@ -54,6 +57,9 @@ impl Gate {
     /// Destination wire for the measurement result, or `None` when the result
     /// is not routed to another wire.
     pub fn result_wire(&self) -> Option<usize> { self.result_wire }
+
+    /// How the routed result connector ends on its destination wire.
+    pub fn result_style(&self) -> ResultStyle { self.result_style }
 
     pub fn operands(&self) -> &[usize] {
         &self.operands

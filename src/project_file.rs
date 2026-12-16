@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     models::{CircuitDocument, RenderSettings},
-    utils::{ConnectionStyle, GateType, SwapStyle, dimensions::render_settings as limits},
+    utils::{ConnectionStyle, GateType, ResultStyle, SwapStyle, dimensions::render_settings as limits},
 };
 
 const LEGACY_VERSION: u32 = 1;
@@ -60,6 +60,9 @@ struct ProjectGate {
     /// a Measurement. Absent or `null` means the result stays on the measured wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_wire: Option<usize>,
+    /// Connector end for a routed measurement. Absent means Arrow; only written for Join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_style: Option<ResultStyle>,
 }
 
 impl Project {
@@ -84,6 +87,11 @@ impl Project {
                     connection_style: gate.operation().has_connection_style().then(|| gate.connection_style()),
                     classical_output: (*gate.operation() == GateType::Measurement).then(|| gate.classical_output()),
                     result_wire: (*gate.operation() == GateType::Measurement).then(|| gate.result_wire()).flatten(),
+                    // Arrow is implicit, so only a routed measurement's Join is stored.
+                    result_style: (*gate.operation() == GateType::Measurement
+                        && gate.result_wire().is_some()
+                        && gate.result_style() != ResultStyle::Arrow)
+                        .then(|| gate.result_style()),
                 })
                 .collect(),
         }
@@ -198,6 +206,16 @@ impl Project {
                 "result_wire for gate {} needs project version {RESULT_WIRE_VERSION}",
                 index + 1
             );
+            ensure!(
+                gate.result_style.is_none() || (gate.operation == GateType::Measurement && gate.result_wire.is_some()),
+                "Unexpected result_style for gate {}",
+                index + 1
+            );
+            ensure!(
+                gate.result_style.is_none() || self.version >= RESULT_WIRE_VERSION,
+                "result_style for gate {} needs project version {RESULT_WIRE_VERSION}",
+                index + 1
+            );
             let swap_style = gate.swap_style.unwrap_or_default();
             let connection_style = gate.connection_style.unwrap_or_default();
             let is_measurement = gate.operation == GateType::Measurement;
@@ -231,6 +249,7 @@ impl Project {
             document.set_connection_style(id, connection_style);
             if is_measurement {
                 document.set_classical_output(id, gate.classical_output.unwrap_or(true));
+                document.set_result_style(id, gate.result_style.unwrap_or_default());
                 if let Some(wire) = gate.result_wire {
                     routed.push((index, id, wire));
                 }
@@ -711,6 +730,63 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&stray).unwrap()).unwrap();
         let error = Project::read(&path).err().unwrap().to_string();
         assert!(error.contains("Unexpected result_wire for gate 1"), "{error}");
+    }
+
+    #[test]
+    fn result_style_round_trips_join_and_omits_arrow() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("result-style.qcd");
+        let mut document = CircuitDocument::new(4, 3).unwrap();
+        let join = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        assert!(document.set_wire_classical(2, true));
+        document.set_result_wire(join, Some(2)).unwrap();
+        document.set_result_style(join, ResultStyle::Join);
+        let arrow = document.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        assert!(document.set_wire_classical(3, true));
+        document.set_result_wire(arrow, Some(3)).unwrap();
+        let expected = Project::capture(&document);
+        expected.write(&path).unwrap();
+
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["gates"][0]["result_style"], "join");
+        assert!(stored["gates"][1].get("result_style").is_none());
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), expected);
+        let gates: Vec<_> = reopened.gates().collect();
+        assert_eq!(gates[0].result_style(), ResultStyle::Join);
+        assert_eq!(gates[1].result_style(), ResultStyle::Arrow);
+    }
+
+    #[test]
+    fn a_stray_result_style_is_rejected() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stray-result-style.qcd");
+        let mut stray = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        stray["gates"] = serde_json::json!([
+            {"operation": "single_qubit", "column": 0, "operands": [0], "label": "H", "render_latex": false, "result_style": "join"},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&stray).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("Unexpected result_style for gate 1"), "{error}");
+
+        // A measurement without a result wire rejects it too.
+        stray["gates"] = serde_json::json!([
+            {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_style": "join"},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&stray).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("Unexpected result_style for gate 1"), "{error}");
+
+        // Version 8 predates the field.
+        stray["version"] = serde_json::json!(8);
+        stray["gates"] = serde_json::json!([
+            {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false, "classical_output": true, "result_wire": 2, "result_style": "join"},
+        ]);
+        std::fs::write(&path, serde_json::to_vec(&stray).unwrap()).unwrap();
+        let error = Project::read(&path).err().unwrap().to_string();
+        assert!(error.contains("needs project version 9"), "{error}");
     }
 
     #[test]
