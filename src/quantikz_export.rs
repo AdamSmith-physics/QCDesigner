@@ -5,16 +5,20 @@
 //!
 //! * Every cell already has a quantum wire, so empty cells stay empty (the
 //!   current manual has no `\qw`/`\cw`). A final trailing cell closes the wire.
-//! * A wire that is classical from the start is declared with the environment
-//!   option `wire types={c,q,..}`. After a measurement with classical output,
-//!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
-//!   command already in that cell), so the wire entering it is classical. A routed
-//!   measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}` in the
-//!   meter's cell, ending on the destination wire; the destination is classical
-//!   from the start via its label. The Arrow style adds a centred arrowhead (a
-//!   line-less one-row quantum wire with a `Stealth` tip, in the cell next to the
-//!   destination); quantikz cannot open a gap in the destination rail, so the
-//!   Join style is the plain classical wire ending on the destination.
+//! * A wire is classical from its label, or from the cell after a measurement with
+//!   classical output on it. A wire classical from the start is declared with the
+//!   environment option `wire types={c,q,..}`. Otherwise `\setwiretype{c}` goes in
+//!   the cell that follows the earliest such meter (placed after any command
+//!   already in that cell), so the wire entering it is classical.
+//! * A routed measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}`
+//!   in the meter's cell, ending on the destination wire. The destination may be
+//!   classical from its label or from an earlier meter, and is drawn the same way
+//!   in either case. The Arrow style adds a centred arrowhead (a line-less one-row
+//!   quantum wire with a `Stealth` tip, in the cell next to the destination). The
+//!   arrow tip sits on the destination's centre line, whereas the canvas and SVG
+//!   stop it at the near rail's outer edge. Quantikz cannot open a gap in the
+//!   destination rail, so the Join style is exported as the plain classical
+//!   connector ending on the destination.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
@@ -626,7 +630,6 @@ mod tests {
         assert_eq!((err.feature.as_str(), err.column, err.wire), ("Reset", 3, 2));
     }
 
-    /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
     #[test]
     fn arrow_style_adds_a_centred_arrowhead_next_to_the_destination_and_join_does_not() {
         let _guard = lock_ids();
@@ -650,6 +653,22 @@ mod tests {
         assert!(b[1][1].starts_with(r"\meter{}\wire[u][1]{c}\wire[u][1][-{Stealth"), "{}", b[1][1]);
     }
 
+    #[test]
+    fn routed_result_to_a_destination_made_classical_by_an_earlier_meter() {
+        let _guard = lock_ids();
+        let mut d = doc(3, 4);
+        // Wire 2 turns classical after the column-0 meter, so the column-1 result lands on a classical wire.
+        d.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        let routed = d.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        d.set_result_wire(routed, Some(2)).unwrap();
+        let out = export_quantikz(&d).unwrap();
+        let b = body(&out);
+        assert_eq!(b[0][2], r"\meter{}\wire[d][2]{c}");
+        assert_eq!(b[2], row(&["", r"\meter{}", r"\setwiretype{c}", ""]), "{out}");
+        assert!(!out.contains("wire types"), "no classical wire from the start: {out}");
+    }
+
+    /// Compiles representative output when `pdflatex` and `quantikz.sty` exist.
     #[test]
     fn compiles_with_pdflatex_when_available() {
         let _guard = lock_ids();
