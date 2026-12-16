@@ -211,8 +211,6 @@ fn paint_crossing(window: &mut Window, parts: &SwapParts, break_width: f32, scal
 mod tests {
     // Not `super::*`: that would import GPUI's `test` attribute macro.
     use super::swap_parts;
-    #[cfg(any())]
-    use super::strand_path;
     use crate::layout::{row_pitch, swap_symbol};
     use crate::models::RenderSettings;
     use crate::utils::SwapStyle;
@@ -268,30 +266,28 @@ mod tests {
         }
     }
 
-    /// Point-in-triangle test, inclusive of the edges.
-    #[cfg(any())] // DISABLED for the gpui 0.3 upgrade: see crossing_strands_join_the_wires_seamlessly.
-    fn inside(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
-        let cross = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-        let d = [cross(t[0], t[1]), cross(t[1], t[2]), cross(t[2], t[0])];
-        let eps = 1e-4;
-        d.iter().all(|&d| d >= -eps) || d.iter().all(|&d| d <= eps)
-    }
-
-    /// Where an unselected Crossing SWAP meets its wires, the strand's stroke,
-    /// as GPUI tessellates it, covers the whole width of the wire just inside
-    /// each edge of the element, so the wire runs into the strand with no
-    /// notch, step or sliver of the white blanking showing.
-    // DISABLED for the gpui 0.3 upgrade (needs a design decision): gpui 0.3 no
-    // longer tessellates paths into triangles (`Path::vertices` is gone; paths
-    // are binned curves rasterised analytically), so this triangle-coverage
-    // check cannot be expressed against the public API.
-    #[cfg(any())]
+    /// Where an unselected Crossing SWAP meets its wires, the strand's stroke
+    /// covers the whole width of the wire just inside each edge of the element,
+    /// so the wire runs into the strand with no notch, step or sliver of the
+    /// white blanking showing. Checked on the geometry: each end is a
+    /// horizontal lead on the wire's centre line, reaching past the clip edge,
+    /// and the stroke is at least as wide as the snapped wire.
     #[test]
     fn crossing_strands_join_the_wires_seamlessly() {
         let mut thicknesses = vec![0.5];
         while *thicknesses.last().unwrap() < 5.0 {
             thicknesses.push(thicknesses.last().unwrap() + 0.5);
         }
+        // x(t), y(t) of the strand's cubic spline.
+        let at = |s: &crate::layout::Spline, t: f32| {
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            (
+                a * s.start.x + b * s.control_a.x + c * s.control_b.x + d * s.end.x,
+                a * s.start.y + b * s.control_a.y + c * s.control_b.y + d * s.end.y,
+            )
+        };
+        let eps = 1e-3;
         for scale in [1.0, 2.0] {
             for gate_size in [10.0, 20.0, 40.0, 45.0, 100.0] {
                 for &line_thickness in &thicknesses {
@@ -310,27 +306,37 @@ mod tests {
                             // The under strand runs bottom to top, the over strand top to bottom.
                             for (strand, (left, right)) in p.strands.iter().zip([(bottom, top), (top, bottom)]) {
                                 let case = format!("scale {scale} gs {gate_size} lt {line_thickness} {origin:?} {wires:?}");
-                                let path = strand_path(strand, p.stroke_dp / scale).expect("strand tessellates");
-                                let triangles: Vec<[(f32, f32); 3]> = path
-                                    .vertices
-                                    .chunks(3)
-                                    .map(|t| {
-                                        let v = |i: usize| (f32::from(t[i].xy_position.x), f32::from(t[i].xy_position.y));
-                                        [v(0), v(1), v(2)]
-                                    })
-                                    .collect();
-                                // Just inside each edge of the element, across the wire.
-                                for (x, span) in [(p.clip.x.0 + 0.05, left), (p.clip.x.1 - 0.05, right)] {
-                                    for row in span.0 as i32..span.1 as i32 {
-                                        for fy in [0.05, 0.5, 0.95] {
-                                            let sample = (x / scale, (row as f32 + fy) / scale);
-                                            assert!(
-                                                triangles.iter().any(|&t| inside(sample, t)),
-                                                "{case}: wire at ({x}, {}) not covered",
-                                                row as f32 + fy,
-                                            );
-                                        }
+                                let s = &strand.spline;
+                                // (a) Horizontal leads, tangent to the spline.
+                                assert_eq!(strand.lead_in.y, s.start.y, "{case}");
+                                assert_eq!(s.control_a.y, s.start.y, "{case}");
+                                assert_eq!(strand.lead_out.y, s.end.y, "{case}");
+                                assert_eq!(s.control_b.y, s.end.y, "{case}");
+                                // (b) The leads carry the caps past the clip edges.
+                                assert!(strand.lead_in.x * scale <= p.clip.x.0 + eps, "{case}: lead_in short");
+                                assert!(strand.lead_out.x * scale >= p.clip.x.1 - eps, "{case}: lead_out short");
+                                // (c) The stroke covers the wire's snapped span at each end.
+                                let half = p.stroke_dp / 2.0;
+                                for (y, span) in [(s.start.y, left), (s.end.y, right)] {
+                                    assert!(y * scale - half <= span.0 + eps, "{case}: band top");
+                                    assert!(y * scale + half >= span.1 - eps, "{case}: band bottom");
+                                }
+                                // (d) Just inside each edge, whether on a lead or on the
+                                // spline, the centre line is still on the wire.
+                                for (x, y) in [(p.clip.x.0 + 0.05, s.start.y), (p.clip.x.1 - 0.05, s.end.y)] {
+                                    let sample_x = x / scale;
+                                    if sample_x >= strand.lead_in.x && sample_x <= s.start.x
+                                        || sample_x >= s.end.x && sample_x <= strand.lead_out.x
+                                    {
+                                        continue; // on a lead, covered by (a)
                                     }
+                                    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+                                    for _ in 0..40 {
+                                        let mid = (lo + hi) / 2.0;
+                                        if at(s, mid).0 < sample_x { lo = mid } else { hi = mid }
+                                    }
+                                    let (_, cy) = at(s, (lo + hi) / 2.0);
+                                    assert!((cy - y).abs() * scale < 0.01, "{case}: centre line off the wire at x {x}");
                                 }
                             }
                         }
