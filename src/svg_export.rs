@@ -1450,4 +1450,58 @@ mod tests {
             assert_eq!(below, arrow.tip.y < y);
         }
     }
+    #[test]
+    fn join_into_a_destination_made_classical_by_an_earlier_meter_cuts_only_the_near_rail() {
+        let _guard = lock_ids();
+        // Wire 2 turns classical after the column-0 meter on it, so the column-1
+        // meter on wire 0 joins its double rails from that meter onwards.
+        let mut document = CircuitDocument::new(3, 3).unwrap();
+        let feeder = document.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        let id = document.place(GateType::Measurement, 1, vec![0], "M").unwrap();
+        document.set_result_wire(id, Some(2)).unwrap();
+        document.set_result_style(id, crate::utils::ResultStyle::Join);
+        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+
+        let geometry = crate::layout::layout(&document, &HashMap::new());
+        let GateShape::Box(meter) = geometry.gates.iter().find(|g| g.id == id).unwrap().shape else { panic!("measurement box expected") };
+        let GateShape::Box(feeder_box) = geometry.gates.iter().find(|g| g.id == feeder).unwrap().shape else { panic!("measurement box expected") };
+        let transition = feeder_box.x + feeder_box.width;
+        let c = crate::layout::result_connector(
+            meter.x + meter.width / 2.0, meter.y, meter.y + meter.height, geometry.wire_ys[0], geometry.wire_ys[2],
+            geometry.render_settings.gate_size, geometry.render_settings.line_thickness, crate::utils::ResultStyle::Join,
+        );
+        let (cut_x0, cut_x1) = c.cut.unwrap();
+        let y = geometry.wire_ys[2];
+        let (near, far) = (c.near_rail_y, y + c.rail_offset);
+        assert_eq!(svg.matches("<circle").count(), 0, "no join dot: {svg}");
+
+        // Horizontal rail segments on the destination's two rails, as (start, end) per rail y.
+        let segments = |rail_y: f32| -> Vec<(f32, f32)> {
+            let y_text = format!("{rail_y}");
+            svg.lines()
+                .filter_map(|line| {
+                    let d = line.split(r#"d="M"#).nth(1)?.split('"').next()?;
+                    let (start, rest) = d.split_once(' ')?;
+                    let (y_part, end) = rest.split_once('H')?;
+                    if y_part != y_text {
+                        return None;
+                    }
+                    Some((start.parse::<f32>().ok()?, end.parse::<f32>().ok()?))
+                })
+                .collect()
+        };
+        let near_rail = segments(near);
+        let far_rail = segments(far);
+
+        // The near rail stops at the connector and resumes after it, and nothing crosses the gap.
+        assert!(near_rail.iter().any(|&(_, end)| end == cut_x0), "near rail ends at the connector: {near_rail:?}");
+        assert!(near_rail.iter().any(|&(start, _)| start == cut_x1), "near rail resumes after the connector: {near_rail:?}");
+        for &(start, end) in &near_rail {
+            assert!(end <= cut_x0 || start >= cut_x1, "near rail segment {start}..{end} crosses the connector gap {cut_x0}..{cut_x1}");
+            assert!(start >= transition, "near rail is double only from the earlier meter: {start}");
+        }
+        // The far rail is one unbroken double-rail segment across the join.
+        assert!(far_rail.iter().any(|&(start, end)| start <= cut_x0 && end >= cut_x1), "far rail spans the join: {far_rail:?}");
+        assert!(far_rail.iter().all(|&(start, _)| start >= transition), "far rail is double only from the earlier meter");
+    }
 }

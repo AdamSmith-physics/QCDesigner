@@ -753,9 +753,34 @@ mod tests {
         assert!(stored["gates"][1].get("result_style").is_none());
         let reopened = Project::read(&path).unwrap();
         assert_eq!(Project::capture(&reopened), expected);
+        assert_eq!(Project::capture(&reopened), expected);
         let gates: Vec<_> = reopened.gates().collect();
         assert_eq!(gates[0].result_style(), ResultStyle::Join);
         assert_eq!(gates[1].result_style(), ResultStyle::Arrow);
+    }
+
+    #[test]
+    fn cleared_and_rerouted_result_style_round_trips_as_an_equal_document() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rerouted-style.qcd");
+        let mut document = CircuitDocument::new(3, 2).unwrap();
+        let id = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        assert!(document.set_wire_classical(2, true));
+        document.set_result_wire(id, Some(2)).unwrap();
+        document.set_result_style(id, ResultStyle::Join);
+        // Clearing the route resets the connector style, so re-routing gives Arrow and the file matches.
+        document.set_result_wire(id, None).unwrap();
+        assert_eq!(document.gate(id).unwrap().result_style(), ResultStyle::Arrow);
+        document.set_result_wire(id, Some(2)).unwrap();
+        assert_eq!(document.gate(id).unwrap().result_style(), ResultStyle::Arrow);
+        Project::capture(&document).write(&path).unwrap();
+
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(stored["gates"][0].get("result_style").is_none());
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(Project::capture(&reopened), Project::capture(&document));
+        assert_eq!(reopened.gates().next().unwrap().result_style(), ResultStyle::Arrow);
     }
 
     #[test]
