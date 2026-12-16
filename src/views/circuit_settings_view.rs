@@ -492,7 +492,7 @@ impl Render for CircuitSettingsView {
             .child(h_flex().w_full().justify_start().child("Text font"))
             .child(h_flex().w_full().child(Select::new(&self.text_font_select).small()))
             .children(font_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
-            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("System fonts are used as installed. Check the font's licence before embedding it in a published PDF."))
+            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are always available. Helvetica and other system fonts must be installed to appear here. Check the font's licence before embedding it in a published PDF."))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 h_flex()
