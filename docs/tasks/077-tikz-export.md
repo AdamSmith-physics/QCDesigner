@@ -22,11 +22,11 @@ Out of scope: OpenQASM/Qiskit, changing existing exporters' output, embedding fo
 
 ## Acceptance criteria
 
-- [ ] "Export TikZ" writes a `.tex` file that compiles with plain `pdflatex` (no quantikz) and whose rendered figure matches the editor's layout for the Bell circuit and a circuit with measurement, classical wires, reset and feedback.
-- [ ] Every gate family the SVG exporter draws is drawn by the TikZ export, or reported as an error naming the feature, column and wire.
-- [ ] LaTeX and plain-text labels render correctly, special characters (`&%$#_{}~^\`) in plain text are escaped.
-- [ ] The SVG, PNG, JPEG, PDF and Quantikz outputs are unchanged (existing tests plus a check that SVG output for the reference circuits is byte-identical to before).
-- [ ] The full test suite passes, including the pdfLaTeX compile test when pdflatex is available.
+- [x] "Export TikZ" writes a `.tex` file that compiles with plain `pdflatex` (no quantikz) and whose rendered figure matches the editor's layout for the Bell circuit and a circuit with measurement, classical wires, reset and feedback.
+- [x] Every gate family the SVG exporter draws is drawn by the TikZ export, or reported as an error naming the feature, column and wire.
+- [x] LaTeX and plain-text labels render correctly, special characters (`&%$#_{}~^\`) in plain text are escaped.
+- [x] The SVG, PNG, JPEG, PDF and Quantikz outputs are unchanged (existing tests plus a check that SVG output for the reference circuits is byte-identical to before).
+- [x] The full test suite passes, including the pdfLaTeX compile test when pdflatex is available.
 
 ## Verification
 
