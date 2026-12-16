@@ -396,7 +396,7 @@ mod tests {
         let _guard = lock_ids();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/project");
         for (name, document) in crate::test_circuits::circuits() {
-            // every_gate holds gates the project format cannot store.
+            // every_gate holds gates the format writes but cannot load back (TwoQubit, Toffoli).
             if name == "every_gate" {
                 continue;
             }
