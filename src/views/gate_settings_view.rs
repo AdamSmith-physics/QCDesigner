@@ -476,12 +476,18 @@ impl Render for GateSettingsView {
         let notice = circuit.operand_notice().cloned();
 
         let properties = match operation {
-            GateType::Measurement => v_flex().w_full().gap_2()
+            GateType::Measurement => {
+                let output_reason = circuit.classical_output_disabled_reason(!classical_output);
+                v_flex().w_full().gap_2()
                 .child(self.render_result_wire(cx))
                 .child(h_flex().w_full().justify_between().child("Classical output")
                     .child(Switch::new("classical-output-switch").small().checked(classical_output)
+                        .disabled(output_reason.is_some())
+                        .when_some(output_reason.clone(), |switch, reason| switch.tooltip(reason))
                         .on_click(cx.listener(|this, checked: &bool, _window, cx| { let checked = *checked; this.circuit.update(cx, |c, cx| { c.set_selected_classical_output(checked); cx.notify(); }); }))))
-                .into_any_element(),
+                .children(output_reason.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
+                .into_any_element()
+            }
             GateType::CNOT => self.render_cnot_operands(notice, cx).into_any_element(),
             GateType::Swap | GateType::CZ => self.render_pair_operands(notice, cx).into_any_element(),
             GateType::ControlledPhase | GateType::RXX | GateType::RYY | GateType::RZZ => v_flex()

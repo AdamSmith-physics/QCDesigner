@@ -143,6 +143,8 @@ impl Project {
         document.render_settings = figure;
 
         let mut routed = Vec::new();
+        // Saved gates may follow a classical-output meter; the rule guards edits.
+        document.set_lenient(true);
         for (index, gate) in self.gates.into_iter().enumerate() {
             ensure!(
                 matches!(
@@ -240,6 +242,8 @@ impl Project {
             ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
         }
         if self.version < CLASSICAL_VERSION { for wire in 0..document.rows() { document.set_wire_classical(wire, false); } }
+        // Routing is checked as an edit: destinations must be classical in their column.
+        document.set_lenient(false);
         // Route results only once every gate is placed, so the overlap check
         // sees the whole column whatever order the file lists gates in.
         for (index, id, wire) in routed {
@@ -618,6 +622,7 @@ mod tests {
         let routed = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
         assert!(document.set_wire_classical(2, true));
         document.set_result_wire(routed, Some(2)).unwrap();
+        document.set_classical_output(routed, false);
         document.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
@@ -805,6 +810,34 @@ mod tests {
         assert_eq!(gates.len(), 1);
         assert_eq!(gates[0].operands(), [0]);
         assert!(document.wire_label(0).is_some_and(|label| label.classical));
+    }
+
+    #[test]
+    fn a_gate_after_a_default_meter_in_an_older_file_loads_but_the_editor_refuses_it() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("meter-then-gate-legacy.qcd");
+        // Version 8 has no result routing. The gate sits after a default meter on
+        // wire 0 and is listed before the meter; loading must still accept it.
+        let legacy = serde_json::json!({
+            "version": 8,
+            "rows": 2,
+            "columns": 3,
+            "figure": serde_json::to_value(RenderSettings::default()).unwrap(),
+            "wire_labels": result_wire_labels(2, &[]),
+            "gates": [
+                {"operation": "single_qubit", "column": 2, "operands": [0], "label": "H", "render_latex": false},
+                {"operation": "measurement", "column": 0, "operands": [0], "label": "", "render_latex": false},
+            ],
+        });
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let mut document = Project::read(&path).unwrap();
+        assert_eq!(document.gates().count(), 2);
+        assert!(document.gates().any(|gate| *gate.operation() == GateType::Measurement && gate.classical_output()));
+        // The editor applies the classical-wire rule to the same placement.
+        let refused = document.place(GateType::SingleQubit, 2, vec![0], "U").unwrap_err();
+        assert!(format!("{refused:?}").contains("ClassicalWire"));
+        assert_eq!(Project::capture(&document), Project::capture(&Project::read(&path).unwrap()));
     }
 
     #[test]

@@ -158,21 +158,6 @@ fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(u
     best.map(|(_, drawn)| drawn)
 }
 
-/// First column in which each wire is classical, if any: from the start for a
-/// classical wire (a routed result's destination is always classical, so it is
-/// covered here), otherwise just after the first meter on this wire with a
-/// classical output. The wire entering the cell at that column is classical.
-fn classical_start(document: &CircuitDocument, wire: usize) -> Option<usize> {
-    if document.wire_label(wire).is_some_and(|label| label.classical) {
-        return Some(0);
-    }
-    document
-        .gates()
-        .filter(|gate| *gate.operation() == GateType::Measurement && gate.classical_output() && gate.operands() == [wire])
-        .map(|gate| gate.column() + 1)
-        .min()
-}
-
 /// Build the `quantikz` source for `document`, or name what cannot be translated.
 pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzError> {
     let rows = document.rows();
@@ -265,7 +250,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
     // A meter is never cropped away, so its following cell always exists.
     let mut wire_types = Vec::with_capacity(rows);
     for (wire, row) in cells.iter_mut().enumerate() {
-        match classical_start(document, wire) {
+        match document.classical_start(wire) {
             Some(0) => wire_types.push('c'),
             Some(start) => {
                 wire_types.push('q');
@@ -516,14 +501,16 @@ mod tests {
         let _guard = lock_ids();
         let mut d = doc(2, 4);
         d.place(GateType::Measurement, 1, vec![0], "").unwrap();
-        let second = d.place(GateType::Measurement, 2, vec![0], "").unwrap();
-        d.place(GateType::Measurement, 1, vec![1], "").unwrap();
-        let off = d.gates().last().unwrap().id();
+        // Wire 1 gets its meter and a later meter with classical output off, so
+        // neither starts a classical wire. A later meter on wire 0 would now be
+        // refused, since that wire is classical after its first meter.
+        let off = d.place(GateType::Measurement, 1, vec![1], "").unwrap();
         d.set_classical_output(off, false);
-        let _ = second;
+        let later = d.place(GateType::Measurement, 2, vec![1], "").unwrap();
+        d.set_classical_output(later, false);
         let b = body(&export_quantikz(&d).unwrap());
-        assert_eq!(b[0], row(&["", r"\meter{}", r"\meter{}\setwiretype{c}", ""]));
-        assert_eq!(b[1], row(&["", r"\meter{}", "", ""]));
+        assert_eq!(b[0], row(&["", r"\meter{}", r"\setwiretype{c}", ""]));
+        assert_eq!(b[1], row(&["", r"\meter{}", r"\meter{}", ""]));
     }
 
     #[test]
@@ -531,8 +518,8 @@ mod tests {
         let _guard = lock_ids();
         let mut d = doc(1, 3);
         let first = d.place(GateType::Measurement, 0, vec![0], "").unwrap();
-        d.place(GateType::Measurement, 2, vec![0], "").unwrap();
         d.set_classical_output(first, false);
+        d.place(GateType::Measurement, 2, vec![0], "").unwrap();
         let b = body(&export_quantikz(&d).unwrap());
         assert_eq!(b[0], row(&["", r"\meter{}", "", r"\meter{}", r"\setwiretype{c}"]));
     }

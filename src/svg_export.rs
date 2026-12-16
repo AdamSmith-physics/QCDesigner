@@ -751,9 +751,10 @@ mod tests {
         let mut document = CircuitDocument::new(2, 4).unwrap();
         document.render_settings.set_line_thickness(0.5);
         document.place(GateType::Measurement, 1, vec![0], "M").unwrap();
-        let second = document.place(GateType::Measurement, 3, vec![0], "M").unwrap();
+        // A later meter on the other wire, with classical output off. A later
+        // meter on wire 0 would be refused, since that wire is classical after its first meter.
+        let second = document.place(GateType::Measurement, 3, vec![1], "M").unwrap();
         document.set_classical_output(second, false);
-        document.set_wire_classical(1, true);
         let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
         assert!(svg.contains("M3 19a9 9 0 0 1 18 0"));
         let positions = layout(&document, &HashMap::new());

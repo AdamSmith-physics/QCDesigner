@@ -20,6 +20,9 @@ pub struct CircuitDocument {
     gates: Vec<Gate>,
     wire_labels: Vec<WireLabel>,
     pub render_settings: RenderSettings,
+    /// Set only while loading a saved file, whose gates may sit after a
+    /// classical-output meter. Skips the classical-wire rule for placement.
+    lenient: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,7 +54,15 @@ impl CircuitDocument {
             gates: Vec::new(),
             wire_labels: vec![WireLabel::default(); rows],
             render_settings: RenderSettings::default(),
+            lenient: false,
         })
+    }
+
+    /// Project loading turns this on while placing saved gates, so older files
+    /// with gates after a classical-output meter still open. It must be off
+    /// before the document is returned or edited.
+    pub(crate) fn set_lenient(&mut self, lenient: bool) {
+        self.lenient = lenient;
     }
 
     pub(super) fn supports_grid(rows: usize, columns: usize) -> bool {
@@ -66,9 +77,46 @@ impl CircuitDocument {
 
     pub fn wire_label(&self, wire: usize) -> Option<&WireLabel> { self.wire_labels.get(wire) }
 
-    /// Whether `wire` is a classical register. False when out of range.
+    /// Whether `wire` is a classical register from its label. False when out of range.
     pub fn is_classical_wire(&self, wire: usize) -> bool {
         self.wire_label(wire).is_some_and(|label| label.classical)
+    }
+
+    /// First column from which `wire` is classical: 0 when its label is
+    /// classical, otherwise the column after the earliest classical-output
+    /// measurement of this wire alone. `None` when it never becomes classical.
+    pub fn classical_start(&self, wire: usize) -> Option<usize> {
+        self.classical_start_ignoring(wire, None)
+    }
+
+    /// As `classical_start`, leaving out the gate `ignore` (the gate being edited).
+    fn classical_start_ignoring(&self, wire: usize, ignore: Option<GateId>) -> Option<usize> {
+        if self.is_classical_wire(wire) {
+            return Some(0);
+        }
+        self.gates
+            .iter()
+            .filter(|gate| Some(gate.id()) != ignore)
+            .filter(|gate| {
+                *gate.operation() == GateType::Measurement
+                    && gate.classical_output()
+                    && gate.operands() == [wire]
+            })
+            .map(|gate| gate.column() + 1)
+            .min()
+    }
+
+    /// Whether `wire` is classical in `column`, from its label or an earlier meter.
+    pub fn is_classical_at(&self, wire: usize, column: usize) -> bool {
+        self.classical_start(wire).is_some_and(|start| column >= start)
+    }
+
+    /// Whether every routed result lands on a wire that is classical in its column.
+    fn routes_are_classical(&self) -> bool {
+        self.gates.iter().all(|gate| match gate.result_wire() {
+            Some(wire) => self.is_classical_at(wire, gate.column()),
+            None => true,
+        })
     }
 
     pub(crate) fn set_wire_label(&mut self, wire: usize, label: WireLabel) -> bool {
@@ -106,6 +154,7 @@ impl CircuitDocument {
         operands: &[usize],
         control_count: usize,
         ignore: Option<GateId>,
+        meter_output: bool,
     ) -> Result<(), PlacementError> {
         if *operation == GateType::CNOT {
             if !(1..operands.len()).contains(&control_count) {
@@ -121,8 +170,23 @@ impl CircuitDocument {
         if operands.iter().any(|&wire| !wires.insert(wire)) {
             return Err(PlacementError::RepeatedOperand);
         }
-        if operands.iter().any(|&wire| self.is_classical_wire(wire)) {
-            return Err(PlacementError::ClassicalWire);
+        if !self.lenient {
+            if operands.iter().any(|&wire| {
+                self.classical_start_ignoring(wire, ignore).is_some_and(|start| column >= start)
+            }) {
+                return Err(PlacementError::ClassicalWire);
+            }
+            // A measurement with classical output makes its wire classical after
+            // this column, so no later gate may already sit on that wire.
+            if meter_output
+                && self.gates.iter().any(|other| {
+                    Some(other.id()) != ignore
+                        && other.column() > column
+                        && other.operands().contains(&operands[0])
+                })
+            {
+                return Err(PlacementError::ClassicalWire);
+            }
         }
         let top = *operands.iter().min().unwrap();
         let bottom = *operands.iter().max().unwrap();
@@ -176,7 +240,9 @@ impl CircuitDocument {
     ) -> Result<GateId, PlacementError> {
         // All validation, including occupancy, happens before an ID is allocated
         // so rejected placements do not consume IDs.
-        self.validate(&operation, column, &operands, control_count, None)?;
+        // A new measurement starts with its classical output on.
+        let meter_output = operation == GateType::Measurement;
+        self.validate(&operation, column, &operands, control_count, None, meter_output)?;
 
         let gate = Gate {
             id: GateId::next(),
@@ -215,8 +281,37 @@ impl CircuitDocument {
         }
     }
 
+    /// Unchecked: the loader uses it. Editing goes through `classical_output_blocker` first.
     pub(crate) fn set_classical_output(&mut self, id: GateId, enabled: bool) {
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Measurement) { gate.classical_output = enabled; }
+    }
+
+    /// Why measurement `id` cannot switch its classical output to `enabled`, if it cannot.
+    pub(crate) fn classical_output_blocker(&self, id: GateId, enabled: bool) -> Option<&'static str> {
+        let gate = self.gate(id).filter(|gate| *gate.operation() == GateType::Measurement)?;
+        let (wire, column) = (gate.operands()[0], gate.column());
+        if enabled {
+            let later_gate = self
+                .gates
+                .iter()
+                .any(|other| other.column() > column && other.operands().contains(&wire));
+            return later_gate.then_some("Remove the gates after this meter on its wire first.");
+        }
+        // Switching off must leave every routed result on a classical destination.
+        let mut without = self.clone();
+        without.set_classical_output(id, false);
+        let stranded = self.gates.iter().any(|other| {
+            other.result_wire() == Some(wire) && !without.is_classical_at(wire, other.column())
+        });
+        stranded.then_some("A later measurement sends its result to this wire.")
+    }
+
+    /// Why removing gate `id` would leave a routed result on a non-classical
+    /// wire, if it would.
+    pub(crate) fn removal_blocker(&self, id: GateId) -> Option<&'static str> {
+        let mut without = self.clone();
+        without.remove(id)?;
+        (!without.routes_are_classical()).then_some("A later measurement sends its result to this wire.")
     }
 
     pub(crate) fn set_wire_classical(&mut self, wire: usize, classical: bool) -> bool {
@@ -229,7 +324,13 @@ impl CircuitDocument {
         if enabled && self.gates.iter().any(|gate| gate.operands().contains(&wire)) {
             return Some("Remove the gates on this wire first.");
         }
-        if !enabled && self.gates.iter().any(|gate| gate.result_wire() == Some(wire)) {
+        // Only a routed result that loses its classical state counts; a meter's
+        // classical output on this wire keeps it classical regardless of the label.
+        let mut without_label = self.clone();
+        without_label.set_wire_classical(wire, false);
+        if !enabled && self.gates.iter().any(|gate| {
+            gate.result_wire() == Some(wire) && !without_label.is_classical_at(wire, gate.column())
+        }) {
             return Some("A measurement sends its result to this wire.");
         }
         None
@@ -248,7 +349,7 @@ impl CircuitDocument {
         if gate.operands.contains(&wire) {
             return Err(PlacementError::RepeatedOperand);
         }
-        if !self.is_classical_wire(wire) {
+        if !self.is_classical_at(wire, gate.column()) {
             return Err(PlacementError::NotClassicalWire);
         }
         let top = (*gate.operands.iter().min().unwrap()).min(wire);
@@ -294,7 +395,16 @@ impl CircuitDocument {
         control_count: usize,
     ) -> Result<(), PlacementError> {
         let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
-        self.validate(gate.operation(), gate.column, operands, control_count, Some(id))?;
+        let meter_output = *gate.operation() == GateType::Measurement && gate.classical_output();
+        self.validate(gate.operation(), gate.column, operands, control_count, Some(id), meter_output)?;
+        // Moving a measured wire may take away the classical state a routed result relies on.
+        if *gate.operation() == GateType::Measurement && gate.result_wire().is_some() {
+            let mut moved = self.clone();
+            moved.gate_mut(id).unwrap().operands = operands.to_vec();
+            if !moved.routes_are_classical() {
+                return Err(PlacementError::NotClassicalWire);
+            }
+        }
         // A routed measurement's span also covers its result wire.
         if let Some(result) = gate.result_wire() {
             let top = operands.iter().copied().min().unwrap_or(result).min(result);
@@ -333,7 +443,7 @@ impl CircuitDocument {
         let below = cell.row.checked_add(1);
         let above = cell.row.checked_sub(1);
         [below, above].into_iter().flatten().find(|&partner| {
-            self.validate(operation, cell.column, &[cell.row, partner], control_count, None)
+            self.validate(operation, cell.column, &[cell.row, partner], control_count, None, false)
                 .is_ok()
         })
     }
@@ -669,6 +779,7 @@ mod tests {
         let _guard = lock_ids();
         let mut doc = CircuitDocument::new(4, 2).unwrap();
         let measured = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_classical_output(measured, false);
         // A gate on wire 2 sits inside the span to wire 3.
         doc.place(GateType::SingleQubit, 0, vec![2], "U").unwrap();
         doc.place(GateType::SingleQubit, 1, vec![0], "U").unwrap();
@@ -810,5 +921,108 @@ mod tests {
         assert!(doc.set_result_wire(m, Some(2)).is_ok());
         assert_eq!(doc.wire_classical_blocker(2, false), Some("A measurement sends its result to this wire."));
         assert_eq!(doc.wire_classical_blocker(2, true), None);
+    }
+
+    #[test]
+    fn gates_after_a_classical_output_meter_are_rejected_until_it_is_switched_off() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(2, 4).unwrap();
+        let meter = doc.place(GateType::Measurement, 1, vec![0], "").unwrap();
+        // Same column on another wire and earlier columns are fine.
+        assert!(doc.place(GateType::SingleQubit, 1, vec![1], "H").is_ok());
+        assert!(doc.place(GateType::SingleQubit, 0, vec![0], "H").is_ok());
+        assert_eq!(doc.classical_start(0), Some(2));
+        assert!(!doc.is_classical_at(0, 1));
+        assert!(doc.is_classical_at(0, 2));
+        // The label stays the only switch the wire-level UI reads.
+        assert!(!doc.is_classical_wire(0));
+        assert_eq!(doc.place(GateType::CNOT, 2, vec![1, 0], ""), Err(PlacementError::ClassicalWire));
+        assert_eq!(doc.place(GateType::SingleQubit, 3, vec![0], "U"), Err(PlacementError::ClassicalWire));
+        assert_eq!(doc.cnot_target(cell(1, 2)), None);
+        doc.set_classical_output(meter, false);
+        assert_eq!(doc.classical_start(0), None);
+        assert!(doc.place(GateType::CNOT, 2, vec![1, 0], "").is_ok());
+    }
+
+    #[test]
+    fn a_meter_cannot_be_placed_before_or_moved_onto_a_wire_with_a_later_gate() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(2, 3).unwrap();
+        let later = doc.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+        assert_eq!(doc.place(GateType::Measurement, 1, vec![0], ""), Err(PlacementError::ClassicalWire));
+        // A meter on another wire is fine, and an existing meter may be moved
+        // onto the wire only once its output is off.
+        let mover = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        assert_eq!(doc.check_operands(mover, &[0], 0), Err(PlacementError::ClassicalWire));
+        assert_eq!(doc.gate(mover).unwrap().operands(), [1]);
+        doc.set_classical_output(mover, false);
+        assert_eq!(doc.check_operands(mover, &[0], 0), Ok(()));
+        assert_eq!(doc.gate(later).unwrap().column(), 2);
+    }
+
+    #[test]
+    fn a_result_may_be_routed_to_a_wire_an_earlier_meter_made_classical() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(3, 3).unwrap();
+        // Wire 1 becomes classical from column 1, wire 2 from column 1 too.
+        doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        let early = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        doc.set_classical_output(early, false);
+        // Column 0 is before wire 1 becomes classical, so routing there is refused.
+        assert_eq!(doc.set_result_wire(early, Some(1)), Err(PlacementError::NotClassicalWire));
+        let late = doc.place(GateType::Measurement, 1, vec![2], "").unwrap();
+        assert_eq!(doc.check_result_wire(late, Some(1)), Ok(()));
+        assert!(doc.set_result_wire(late, Some(1)).is_ok());
+        assert_eq!(doc.gate(late).unwrap().result_wire(), Some(1));
+    }
+
+    #[test]
+    fn classical_output_blocker_guards_both_directions() {
+        let _guard = lock_ids();
+        // Enabling: a later gate on the wire blocks it.
+        let mut doc = CircuitDocument::new(2, 3).unwrap();
+        let meter = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_classical_output(meter, false);
+        doc.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
+        assert_eq!(
+            doc.classical_output_blocker(meter, true),
+            Some("Remove the gates after this meter on its wire first.")
+        );
+        assert_eq!(doc.classical_output_blocker(meter, false), None);
+
+        // Disabling: a later routed result that depends on this meter blocks it.
+        let mut doc = CircuitDocument::new(3, 3).unwrap();
+        let source = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        let routed = doc.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        doc.set_result_wire(routed, Some(0)).unwrap();
+        assert_eq!(
+            doc.classical_output_blocker(source, false),
+            Some("A later measurement sends its result to this wire.")
+        );
+        assert_eq!(doc.classical_output_blocker(source, true), None);
+        // The routing itself is not a later gate on wire 0, so the meter may still go.
+        assert!(doc.removal_blocker(source).is_some());
+        assert!(doc.removal_blocker(routed).is_none());
+        // A label-classical destination stays classical, so the meter may go.
+        assert!(doc.set_wire_classical(0, true));
+        assert_eq!(doc.classical_output_blocker(source, false), None);
+    }
+
+    #[test]
+    fn switching_off_a_meter_keeps_a_result_destination_classical_when_another_meter_covers_it() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(3, 3).unwrap();
+        let source = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_classical_output(source, false);
+        // Wire 2 is only made classical by this meter at column 0.
+        let feeder = doc.place(GateType::Measurement, 0, vec![2], "").unwrap();
+        let routed = doc.place(GateType::Measurement, 1, vec![1], "").unwrap();
+        doc.set_result_wire(routed, Some(2)).unwrap();
+        assert_eq!(
+            doc.classical_output_blocker(feeder, false),
+            Some("A later measurement sends its result to this wire.")
+        );
+        assert!(doc.set_result_wire(routed, None).is_ok());
+        assert_eq!(doc.classical_output_blocker(feeder, false), None);
     }
 }

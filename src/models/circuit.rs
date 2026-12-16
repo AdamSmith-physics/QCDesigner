@@ -286,6 +286,10 @@ impl Circuit {
     }
 
     pub fn remove_gate(&mut self, id: GateId) {
+        if let Some(reason) = self.document.removal_blocker(id) {
+            self.operand_notice = Some(reason.into());
+            return;
+        }
         let before = self.document.clone();
         if self.editor.remove(&mut self.document, id).is_some() {
             self.record(before);
@@ -303,7 +307,7 @@ impl Circuit {
 
     /// Whether the pending cell lies on a classical wire, where gates can't go.
     pub fn pending_on_classical_wire(&self) -> bool {
-        self.editor.pending().is_some_and(|cell| self.document.is_classical_wire(cell.row))
+        self.editor.pending().is_some_and(|cell| self.document.is_classical_at(cell.row, cell.column))
     }
 
     pub fn pending_cell(&self) -> Option<Coordinate> {
@@ -529,8 +533,17 @@ impl Circuit {
         }
     }
 
+    /// Why the selected measurement cannot switch its classical output to `enabled`, if it cannot.
+    pub fn classical_output_disabled_reason(&self, enabled: bool) -> Option<SharedString> {
+        let id = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement)?.id();
+        self.document.classical_output_blocker(id, enabled).map(Into::into)
+    }
+
+    /// Switch the selected measurement's classical output. Refused (no change,
+    /// no history) while later gates or routed results depend on it.
     pub fn set_selected_classical_output(&mut self, enabled: bool) {
         let Some(id) = self.selected_gate().filter(|g| *g.operation() == GateType::Measurement).map(Gate::id) else { return };
+        if self.document.classical_output_blocker(id, enabled).is_some() { return; }
         let before = self.document.clone(); self.document.set_classical_output(id, enabled);
         if self.document != before { self.record(before); }
     }
@@ -834,6 +847,22 @@ mod tests {
         assert!(circuit.document.wire_label(1).unwrap().classical);
         assert!(circuit.restore(true)); assert_eq!(circuit.document, before);
         assert!(circuit.restore(false)); assert_eq!(circuit.document, after);
+    }
+
+    #[test]
+    fn classical_output_switch_is_refused_while_a_later_gate_uses_the_wire() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_classical_output(meter, false);
+        circuit.document.place(GateType::SingleQubit, 1, vec![0], "H").unwrap();
+        circuit.select_gate(meter);
+        assert!(circuit.classical_output_disabled_reason(true).is_some());
+        assert!(circuit.classical_output_disabled_reason(false).is_none());
+        let before = circuit.document.clone();
+        circuit.set_selected_classical_output(true);
+        assert!(!circuit.selected_gate().unwrap().classical_output());
+        assert_eq!(circuit.document, before);
     }
 
     #[test]
