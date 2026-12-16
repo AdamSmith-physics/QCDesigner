@@ -354,8 +354,6 @@ pub(crate) struct Scene<'a> {
     pub layout: crate::layout::CircuitLayout,
     pub gates_by_id: HashMap<GateId, &'a crate::models::Gate>,
     pub settings: RenderSettings,
-    pub left: f32,
-    pub right: f32,
     pub label_right: f32,
     /// Extent of the content, before the export margin.
     pub view_x: f32,
@@ -539,7 +537,7 @@ pub(crate) fn scene<'a>(
             }
         }
     }
-    Scene { layout, gates_by_id, settings, left, right, label_right, view_x, view_y, view_right, view_bottom, wire_strokes, connectors }
+    Scene { layout, gates_by_id, settings, label_right, view_x, view_y, view_right, view_bottom, wire_strokes, connectors }
 }
 
 fn write_svg_with_connectors(

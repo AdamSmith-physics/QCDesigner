@@ -65,7 +65,7 @@ impl fmt::Display for QuantikzError {
 impl std::error::Error for QuantikzError {}
 
 /// Escape plain text for use inside `\text{..}`.
-fn escape_text(text: &str) -> String {
+pub(crate) fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

@@ -4,6 +4,7 @@ pub mod titlebar {
     pub const TITLE_PLACEHOLDER: &str = "Circuit Title";
     pub const EXPORT_LABEL: &str = "Export";
     pub const EXPORT_LATEX_LABEL: &str = "LaTeX (Quantikz)";
+    pub const EXPORT_TIKZ_LABEL: &str = "LaTeX (TikZ)";
 }
 
 

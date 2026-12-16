@@ -56,6 +56,10 @@ impl CircuitView {
         crate::svg_export::circuit_svg(self.circuit.read(cx), &self.label_style, window, cx)
     }
 
+    pub fn export_tikz(&self, window: &Window, cx: &App) -> anyhow::Result<String> {
+        crate::tikz_export::circuit_tikz(self.circuit.read(cx), &self.label_style, window, cx)
+    }
+
     /// Clear both the gate selection and the pending cell.
     pub fn deselect(&mut self, cx: &mut Context<Self>) {
         self.circuit.update(cx, |circ, cx| {
