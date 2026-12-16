@@ -388,23 +388,31 @@ mod tests {
     use super::*;
     use crate::models::test_support::lock_ids;
 
+    /// The project file bytes must not change: the golden files were written by the
+    /// original writer (pretty JSON plus a trailing newline). Set `UPDATE_GOLDEN=1`
+    /// to rewrite them after an intended format change.
     #[test]
-    fn bytes_round_trip_and_match_the_legacy_writer_output() {
+    fn reference_circuits_match_the_golden_project_files() {
         let _guard = lock_ids();
-        let mut original = CircuitDocument::new(3, 4).unwrap();
-        original.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
-        original.place(GateType::CNOT, 2, vec![1, 0], "").unwrap();
-        let project = Project::capture(&original);
-
-        let mut legacy = Vec::new();
-        serde_json::to_writer_pretty(&mut legacy, &project).unwrap();
-        legacy.extend_from_slice(b"\n");
-        let bytes = project.to_bytes().unwrap();
-        assert_eq!(bytes, legacy);
-        assert!(bytes.ends_with(b"}\n"));
-
-        let reopened = Project::from_bytes(&bytes).unwrap();
-        assert_eq!(Project::capture(&reopened), project);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/project");
+        for (name, document) in crate::test_circuits::circuits() {
+            // every_gate holds gates the project format cannot store.
+            if name == "every_gate" {
+                continue;
+            }
+            let project = Project::capture(&document);
+            let bytes = project.to_bytes().unwrap();
+            let path = dir.join(format!("{name}.json"));
+            if std::env::var_os("UPDATE_GOLDEN").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let golden = std::fs::read(&path).unwrap_or_else(|_| panic!("missing {}", path.display()));
+            assert!(golden == bytes, "project bytes for the {name} reference circuit changed");
+            assert!(golden.ends_with(b"}\n"));
+            let reopened = Project::from_bytes(&golden).unwrap();
+            assert_eq!(Project::capture(&reopened), project);
+        }
     }
 
     #[test]

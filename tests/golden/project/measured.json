@@ -1,0 +1,80 @@
+{
+  "version": 12,
+  "rows": 3,
+  "columns": 5,
+  "figure": {
+    "gate_size": 40.0,
+    "gate_label_font_size": 16.0,
+    "line_thickness": 2.0,
+    "corner_radius": 4.0,
+    "row_gap": 8.0,
+    "column_gap": 8.0
+  },
+  "text_font": "NewComputerModern10",
+  "math_font": "NewComputerModernMath",
+  "gates": [
+    {
+      "operation": "single_qubit",
+      "column": 0,
+      "operands": [
+        0
+      ],
+      "label": "H",
+      "render_latex": false
+    },
+    {
+      "operation": "cnot",
+      "column": 1,
+      "operands": [
+        0,
+        1
+      ],
+      "control_count": 1,
+      "label": "",
+      "render_latex": false
+    },
+    {
+      "operation": "measurement",
+      "column": 2,
+      "operands": [
+        0
+      ],
+      "label": "",
+      "render_latex": false,
+      "classical_output": true,
+      "meter_output": "classical",
+      "result_wire": 2,
+      "connector_label": "m_0"
+    },
+    {
+      "operation": "measurement",
+      "column": 3,
+      "operands": [
+        1
+      ],
+      "label": "",
+      "render_latex": false,
+      "classical_output": true,
+      "meter_output": "classical",
+      "result_wire": 2,
+      "result_style": "join"
+    }
+  ],
+  "wire_labels": [
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": false
+    },
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": false
+    },
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": true
+    }
+  ]
+}

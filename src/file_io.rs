@@ -34,30 +34,32 @@ mod tests {
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn failure_leaves_the_original_intact() {
+    fn failed_replace_leaves_the_target_untouched_and_no_temp_file() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("out.bin");
-        write_atomic(&path, b"original").unwrap();
+        // A non-empty directory cannot be replaced by a file, so persist fails.
+        let target = directory.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("child"), b"keep").unwrap();
 
-        // A directory cannot be replaced by a file, so persist fails.
-        let blocked = directory.path().join("blocked");
-        std::fs::create_dir(&blocked).unwrap();
-        std::fs::write(blocked.join("child"), b"x").unwrap();
-        let error = write_atomic(&blocked, b"new").unwrap_err();
+        let error = write_atomic(&target, b"new").unwrap_err();
         assert!(error.to_string().contains("Could not replace"));
-        // The error owns the temporary file until it is dropped.
         drop(error);
-        assert!(blocked.is_dir());
 
-        // A missing directory fails before anything is created.
-        let missing = directory.path().join("nope").join("out.bin");
-        assert!(write_atomic(&missing, b"new").is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(target.join("child")).unwrap(), b"keep");
         let names: Vec<_> = std::fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names.len(), 1, "temp file left behind: {names:?}");
+    }
+
+    #[test]
+    fn a_missing_directory_fails_without_creating_anything() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("nope").join("out.bin");
+        assert!(write_atomic(&missing, b"new").is_err());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

@@ -384,7 +384,7 @@ impl RootView {
                 }
                 if let Some(error) = error {
                     window.push_notification(
-                        Notification::new().message(format!("Could not save {label}: {error}")),
+                        Notification::new().message(format!("Could not save {label}: {error:#}")),
                         cx,
                     );
                 }
@@ -449,7 +449,7 @@ impl RootView {
                 }
                 if let Some(error) = error {
                     window.push_notification(
-                        Notification::new().message(format!("Could not save {label}: {error}")),
+                        Notification::new().message(format!("Could not save {label}: {error:#}")),
                         cx,
                     );
                 }
