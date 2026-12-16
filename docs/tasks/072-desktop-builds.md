@@ -13,7 +13,7 @@ Produce downloadable QCDesigner builds for macOS, Windows and Linux, following t
 - A short "Download and run" section in `README.md`, clearly marked as unverified until tested on real desktops.
 - Update roadmap row 15 to point at this task.
 
-Out of scope: publishing a GitHub release or tag, Developer ID signing and notarisation, an app icon, other architectures, and fixing platform behaviour found later (raise issues instead). Do not change application code unless a build fails without it, and report any such change.
+Out of scope: publishing a GitHub release or tag, Developer ID signing and notarisation, an app icon, other architectures, and fixing platform behaviour found later (raise issues instead). Do not change application code unless a build fails without it, and report any such change. The one approved exception is the Windows GUI-subsystem attribute in `src/main.rs`, which stops release builds opening a console window.
 
 ## Acceptance criteria
 
