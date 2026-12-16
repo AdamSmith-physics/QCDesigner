@@ -445,6 +445,7 @@ impl Circuit {
             PlacementError::OutsideGrid => "That wire is outside the circuit.".into(),
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
+            PlacementError::InvalidConditionSource => "Choose an earlier routed measurement whose result has not been overwritten.".into(),
             PlacementError::Occupied => {
                 "That would cross another gate in this column. Move or delete it first.".into()
             }
@@ -602,6 +603,19 @@ impl Circuit {
         if result.is_ok() && self.document != before {
             self.record(before);
         }
+        self.operand_notice = result.err().map(Self::operand_error_text);
+    }
+
+    pub fn condition_source_candidates(&self) -> Vec<(GateId, usize, usize)> {
+        let Some(gate) = self.selected_gate() else { return Vec::new() };
+        self.document.condition_source_candidates(gate.id())
+    }
+
+    pub fn set_selected_condition_source(&mut self, source: Option<GateId>) {
+        let Some(target) = self.selected_gate().filter(|g| *g.operation() == GateType::SingleQubit).map(Gate::id) else { return };
+        let before = self.document.clone();
+        let result = self.document.set_condition_source(target, source);
+        if result.is_ok() && self.document != before { self.record(before); }
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 

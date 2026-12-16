@@ -26,7 +26,8 @@ const CLASSICAL_VERSION: u32 = 8;
 /// Measurement results routed to a separate wire. Version 9 adds `result_wire`
 /// to a gate; version 8 files that lack the field still load.
 const RESULT_WIRE_VERSION: u32 = 9;
-const VERSION: u32 = RESULT_WIRE_VERSION;
+const FEEDBACK_VERSION: u32 = 10;
+const VERSION: u32 = FEEDBACK_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -79,6 +80,9 @@ struct ProjectGate {
     /// Connector end for a routed measurement. Absent means Arrow; only written for Join.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_style: Option<ResultStyle>,
+    /// Index of an earlier routed measurement controlling this gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    condition_source: Option<usize>,
 }
 
 impl Project {
@@ -110,6 +114,7 @@ impl Project {
                         && gate.result_wire().is_some()
                         && gate.result_style() != ResultStyle::Arrow)
                         .then(|| gate.result_style()),
+                    condition_source: gate.condition_source().and_then(|source| document.gates().position(|g| g.id() == source)),
                 })
                 .collect(),
         }
@@ -173,6 +178,7 @@ impl Project {
         document.set_math_font(&self.math_font);
 
         let mut routed = Vec::new();
+        let mut conditions = Vec::new();
         // Saved gates may follow a classical-output meter; the rule guards edits.
         document.set_lenient(true);
         for (index, gate) in self.gates.into_iter().enumerate() {
@@ -276,6 +282,10 @@ impl Project {
                     routed.push((index, id, wire));
                 }
             }
+            if let Some(source_index) = gate.condition_source {
+                ensure!(self.version >= FEEDBACK_VERSION, "condition_source for gate {} needs project version {FEEDBACK_VERSION}", index + 1);
+                conditions.push((index, id, source_index));
+            }
         }
         // Wire labels go in after the gates so that older files with gates on
         // a classical wire still open; the classical-wire rule guards edits.
@@ -291,6 +301,10 @@ impl Project {
             document.set_result_wire(id, Some(wire)).map_err(|error| {
                 anyhow::anyhow!("Invalid result wire for gate {}: {error:?}", index + 1)
             })?;
+        }
+        for (index, id, source_index) in conditions {
+            let source = document.gates().nth(source_index).map(|g| g.id()).with_context(|| format!("Invalid condition source for gate {}", index + 1))?;
+            document.set_condition_source(id, Some(source)).map_err(|error| anyhow::anyhow!("Invalid condition source for gate {}: {error:?}", index + 1))?;
         }
         Ok(document)
     }

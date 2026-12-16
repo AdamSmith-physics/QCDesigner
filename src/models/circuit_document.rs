@@ -39,6 +39,8 @@ pub enum PlacementError {
     ClassicalWire,
     /// A measurement's result destination is not a classical wire.
     NotClassicalWire,
+    /// The selected feedback source is not an earlier routed measurement.
+    InvalidConditionSource,
 }
 
 impl CircuitDocument {
@@ -296,6 +298,7 @@ impl CircuitDocument {
             classical_output,
             result_wire: None,
             result_style: ResultStyle::default(),
+            condition_source: None,
         };
         let id = gate.id();
         self.gates.push(gate);
@@ -356,6 +359,9 @@ impl CircuitDocument {
     /// Why removing gate `id` would leave a routed result on a non-classical
     /// wire, if it would.
     pub(crate) fn removal_blocker(&self, id: GateId) -> Option<&'static str> {
+        if self.gates.iter().any(|gate| gate.condition_source == Some(id)) {
+            return Some("Clear the dependent gate's measurement condition first.");
+        }
         let mut without = self.clone();
         without.remove(id)?;
         (!without.routes_are_classical()).then_some("A later measurement sends its result to this wire.")
@@ -420,6 +426,42 @@ impl CircuitDocument {
         if wire.is_none() {
             gate.result_style = ResultStyle::default();
         }
+        Ok(())
+    }
+
+    pub fn condition_source_candidates(&self, gate: GateId) -> Vec<(GateId, usize, usize)> {
+        let Some(target) = self.gate(gate) else { return Vec::new() };
+        self.gates.iter().filter_map(|source| {
+            (source.id() != gate && *source.operation() == GateType::Measurement
+                && source.column() < target.column()
+                && source.result_wire().is_some()
+                && self.condition_source_valid(source.id(), gate).is_ok())
+                .then(|| (source.id(), source.operands()[0], source.column()))
+        }).collect()
+    }
+
+    pub fn condition_source_valid(&self, source: GateId, target: GateId) -> Result<(), PlacementError> {
+        let source_gate = self.gate(source).ok_or(PlacementError::InvalidConditionSource)?;
+        let target_gate = self.gate(target).ok_or(PlacementError::InvalidConditionSource)?;
+        if *target_gate.operation() != GateType::SingleQubit
+            || *source_gate.operation() != GateType::Measurement
+            || source_gate.column() >= target_gate.column()
+            { return Err(PlacementError::InvalidConditionSource); }
+        let wire = source_gate.result_wire().ok_or(PlacementError::InvalidConditionSource)?;
+        // A later write to the result wire invalidates the bit.
+        if self.gates.iter().any(|g| g.id() != target && g.id() != source
+            && g.column() > source_gate.column() && g.column() <= target_gate.column()
+            && (g.operands().contains(&wire) || g.result_wire() == Some(wire))) { return Err(PlacementError::InvalidConditionSource); }
+        let top = wire.min(target_gate.operands()[0]);
+        let bottom = wire.max(target_gate.operands()[0]);
+        if self.gates.iter().any(|g| g.column() == target_gate.column() && g.id() != target
+            && g.span().start() <= &bottom && &top <= g.span().end()) { return Err(PlacementError::Occupied); }
+        Ok(())
+    }
+
+    pub fn set_condition_source(&mut self, target: GateId, source: Option<GateId>) -> Result<(), PlacementError> {
+        if let Some(source) = source { self.condition_source_valid(source, target)?; }
+        self.gate_mut(target).ok_or(PlacementError::UnknownGate)?.condition_source = source;
         Ok(())
     }
 
@@ -520,6 +562,7 @@ impl CircuitDocument {
     }
 
     pub fn remove(&mut self, id: GateId) -> Option<Gate> {
+        if self.gates.iter().any(|g| g.condition_source == Some(id)) { return None; }
         let index = self.gates.iter().position(|gate| gate.id() == id)?;
         Some(self.gates.remove(index))
     }
