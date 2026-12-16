@@ -195,46 +195,64 @@ pub fn available(family: &str, text_system: &TextSystem) -> bool {
     canonical_family(family, text_system).is_some()
 }
 
-/// Label shown for `family` in the font chooser: "<label> (bundled)" for a
-/// bundled font, otherwise the family name.
-pub fn choice_label(family: &str) -> String {
-    match bundled_font(family) {
-        Some(font) => format!("{} (bundled)", font.label),
-        None => family.to_string(),
-    }
+/// Header of the bundled section in the text font chooser.
+pub const BUNDLED_SECTION: &str = "Bundled";
+
+/// Header of the system section in the text font chooser.
+pub const SYSTEM_SECTION: &str = "System";
+
+/// The families the text font chooser offers, in two sections.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChooserFamilies {
+    /// Bundled families, in table order.
+    pub bundled: Vec<String>,
+    /// Installed families, sorted case-insensitively, without duplicates,
+    /// without names starting with '.' (system UI faces) and without a bundled family.
+    pub system: Vec<String>,
 }
 
-/// The families offered in the font chooser, given the names GPUI reports as
-/// installed: the bundled families in table order, then the rest sorted
-/// case-insensitively, without duplicates, without names starting with '.'
-/// (system UI faces) and without a second copy of a bundled family.
-pub fn selectable_families_from(installed: Vec<String>) -> Vec<String> {
-    let mut names: Vec<String> =
+/// The chooser's families given the names GPUI reports as installed.
+pub fn chooser_families_from(installed: Vec<String>) -> ChooserFamilies {
+    let mut system: Vec<String> =
         installed.into_iter().filter(|name| !name.starts_with('.') && !is_bundled(name)).collect();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut families: Vec<String> = bundled_fonts().iter().map(|font| font.family.to_string()).collect();
-    families.extend(names);
-    families
+    system.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    system.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let bundled = bundled_fonts().iter().map(|font| font.family.to_string()).collect();
+    ChooserFamilies { bundled, system }
 }
 
 /// The families offered in the font chooser on this machine.
-pub fn selectable_families(text_system: &TextSystem) -> Vec<String> {
-    selectable_families_from(installed_families(text_system).to_vec())
+pub fn chooser_families(text_system: &TextSystem) -> ChooserFamilies {
+    chooser_families_from(installed_families(text_system).to_vec())
 }
 
-/// The chooser's entries as (family, label), and the family to select for the
-/// `saved` name. The saved name is first matched to the installed spelling, so
-/// "arial" selects "Arial". When the family is not in `families`, the saved name
-/// is added first, labelled "(not installed)", so the control still shows it.
-pub fn chooser_entries(families: &[String], saved: &str) -> (Vec<(String, String)>, String) {
-    let selected = resolve_in(saved, families).unwrap_or_else(|| saved.to_string());
-    let mut entries: Vec<(String, String)> =
-        families.iter().map(|family| (family.clone(), choice_label(family))).collect();
-    if !families.iter().any(|family| *family == selected) {
-        entries.insert(0, (selected.clone(), format!("{selected} (not installed)")));
+/// One titled section of the text font chooser: its header and its
+/// (family, label) entries.
+pub type ChooserSection = (&'static str, Vec<(String, String)>);
+
+/// The chooser's sections and the family to select for the `saved` name. The
+/// saved name is first matched to the installed spelling, so "arial" selects
+/// "Arial". Bundled entries carry their plain label. When the family is not
+/// available, the saved name is added first in the System section, labelled
+/// "(not installed)", so the control still shows it. A section with no entries
+/// is left out.
+pub fn chooser_sections(families: &ChooserFamilies, saved: &str) -> (Vec<ChooserSection>, String) {
+    let all: Vec<String> = families.bundled.iter().chain(&families.system).cloned().collect();
+    let selected = resolve_in(saved, &all).unwrap_or_else(|| saved.to_string());
+    let bundled: Vec<(String, String)> = families
+        .bundled
+        .iter()
+        .map(|family| (family.clone(), bundled_font(family).map_or_else(|| family.clone(), |font| font.label.to_string())))
+        .collect();
+    let mut system: Vec<(String, String)> = families.system.iter().map(|family| (family.clone(), family.clone())).collect();
+    if !all.iter().any(|family| *family == selected) {
+        system.insert(0, (selected.clone(), format!("{selected} (not installed)")));
     }
-    (entries, selected)
+    let sections = [(BUNDLED_SECTION, bundled), (SYSTEM_SECTION, system)]
+        .into_iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .collect();
+    (sections, selected)
 }
 
 /// The muted line shown under the font chooser when the saved family is not
@@ -310,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn selectable_families_lists_bundled_fonts_first_then_sorted_unique_names() {
+    fn chooser_families_list_bundled_fonts_then_sorted_unique_system_names() {
         let installed = vec![
             "Helvetica".to_string(),
             ".SF NS".to_string(),
@@ -322,21 +340,14 @@ mod tests {
             "zapf dingbats".to_string(),
             ".AppleSystemUIFont".to_string(),
         ];
+        let families = chooser_families_from(installed);
         assert_eq!(
-            selectable_families_from(installed),
-            [
-                "NewComputerModern10",
-                "NewComputerModernSans10",
-                "TeX Gyre Heros",
-                "TeX Gyre Termes",
-                "TeX Gyre Pagella",
-                "Inter",
-                "Arial",
-                "Helvetica",
-                "zapf dingbats",
-            ],
+            families.bundled,
+            ["NewComputerModern10", "NewComputerModernSans10", "TeX Gyre Heros", "TeX Gyre Termes", "TeX Gyre Pagella", "Inter"],
         );
-        assert_eq!(selectable_families_from(Vec::new()).len(), BUNDLED_FONTS.len());
+        assert_eq!(families.system, ["Arial", "Helvetica", "zapf dingbats"]);
+        assert!(chooser_families_from(Vec::new()).system.is_empty());
+        assert_eq!(chooser_families_from(Vec::new()).bundled.len(), BUNDLED_FONTS.len());
     }
 
     #[test]
@@ -364,31 +375,58 @@ mod tests {
     }
 
     #[test]
+    fn chooser_has_bundled_then_system_sections_with_plain_bundled_labels() {
+        let families = chooser_families_from(vec!["Georgia".to_string()]);
+        let (sections, selected) = chooser_sections(&families, DEFAULT_FAMILY);
+        assert_eq!(selected, DEFAULT_FAMILY);
+        let titles: Vec<&str> = sections.iter().map(|(title, _)| *title).collect();
+        assert_eq!(titles, ["Bundled", "System"]);
+        let bundled_labels: Vec<&str> = sections[0].1.iter().map(|(_, label)| label.as_str()).collect();
+        assert_eq!(
+            bundled_labels,
+            [
+                "New Computer Modern",
+                "New Computer Modern Sans",
+                "TeX Gyre Heros",
+                "TeX Gyre Termes",
+                "TeX Gyre Pagella",
+                "Inter",
+            ],
+        );
+        assert!(sections.iter().flat_map(|(_, entries)| entries).all(|(_, label)| !label.contains("(bundled)")));
+        assert_eq!(sections[1].1, [("Georgia".to_string(), "Georgia".to_string())]);
+    }
+
+    #[test]
     fn saved_names_select_the_installed_spelling_without_a_not_installed_item() {
-        let families = vec!["Arial".to_string(), "Georgia".to_string(), DEFAULT_FAMILY.to_string(), "Inter".to_string()];
+        let families = chooser_families_from(vec!["Arial".to_string(), "Georgia".to_string()]);
+        let total: usize = families.bundled.len() + families.system.len();
         for saved in ["arial", "ARIAL", "Arial"] {
-            let (entries, selected) = chooser_entries(&families, saved);
+            let (sections, selected) = chooser_sections(&families, saved);
             assert_eq!(selected, "Arial", "saved {saved:?}");
-            assert_eq!(entries.len(), families.len(), "saved {saved:?} must not add an item");
+            let entries: usize = sections.iter().map(|(_, entries)| entries.len()).sum();
+            assert_eq!(entries, total, "saved {saved:?} must not add an item");
         }
-        assert_eq!(chooser_entries(&families, "inter").1, "Inter");
-        assert_eq!(chooser_entries(&families, "newcomputermodern10").1, DEFAULT_FAMILY);
+        assert_eq!(chooser_sections(&families, "inter").1, "Inter");
+        assert_eq!(chooser_sections(&families, "newcomputermodern10").1, DEFAULT_FAMILY);
     }
 
     #[test]
-    fn a_missing_family_is_kept_as_a_not_installed_item() {
-        let families = vec![DEFAULT_FAMILY.to_string(), "Georgia".to_string()];
-        let (entries, selected) = chooser_entries(&families, "Comic Sans");
+    fn a_missing_family_is_kept_as_a_not_installed_item_in_the_system_section() {
+        let families = chooser_families_from(vec!["Georgia".to_string()]);
+        let (sections, selected) = chooser_sections(&families, "Comic Sans");
         assert_eq!(selected, "Comic Sans");
-        assert_eq!(entries.len(), families.len() + 1);
-        assert_eq!(entries[0], ("Comic Sans".to_string(), "Comic Sans (not installed)".to_string()));
+        let system = &sections[1].1;
+        assert_eq!(system.len(), 2);
+        assert_eq!(system[0], ("Comic Sans".to_string(), "Comic Sans (not installed)".to_string()));
+        assert_eq!(sections[0].0, "Bundled", "the bundled section is unchanged");
     }
 
     #[test]
-    fn choice_labels_mark_bundled_fonts() {
-        assert_eq!(choice_label(DEFAULT_FAMILY), "New Computer Modern (bundled)");
-        assert_eq!(choice_label("TeX Gyre Heros"), "TeX Gyre Heros (bundled)");
-        assert_eq!(choice_label("Georgia"), "Georgia");
+    fn an_empty_system_section_is_left_out() {
+        let (sections, _) = chooser_sections(&chooser_families_from(Vec::new()), DEFAULT_FAMILY);
+        let titles: Vec<&str> = sections.iter().map(|(title, _)| *title).collect();
+        assert_eq!(titles, ["Bundled"]);
     }
 
     #[test]

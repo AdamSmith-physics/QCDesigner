@@ -4,7 +4,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListItem, SearchableVec};
 use gpui_kit::prelude::FluentBuilder;
 use crate::{fonts, models::Circuit};
 use crate::utils::dimensions;
@@ -31,17 +31,18 @@ impl SearchableListItem for FontChoice {
     }
 }
 
-/// The chooser's menu items and the value to select. The saved name is first
-/// matched to the installed spelling, so "arial" selects "Arial". When the
-/// family is not on this machine, the saved name is kept as an extra item so
-/// the control still shows it.
-fn font_choices(families: &[String], saved: &str) -> (Vec<FontChoice>, String) {
-    let (entries, selected) = fonts::chooser_entries(families, saved);
-    let choices = entries
+/// The text font chooser's sections, each a titled group of items, and the
+/// family to select for the saved name. See `fonts::chooser_sections`.
+fn font_groups(families: &fonts::ChooserFamilies, saved: &str) -> (Vec<SearchableGroup<FontChoice>>, String) {
+    let (sections, selected) = fonts::chooser_sections(families, saved);
+    let groups = sections
         .into_iter()
-        .map(|(family, label)| FontChoice { family, label: label.into() })
+        .map(|(title, entries)| {
+            SearchableGroup::new(title)
+                .items(entries.into_iter().map(|(family, label)| FontChoice { family, label: label.into() }))
+        })
         .collect();
-    (choices, selected)
+    (groups, selected)
 }
 
 /// The math font chooser's items, one per bundled math font, and the value to
@@ -69,10 +70,10 @@ pub struct CircuitSettingsView {
     row_gap_input: Entity<InputState>,
     column_gap_input: Entity<InputState>,
     wire_label_input: Entity<InputState>,
-    text_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
+    text_font_select: Entity<SelectState<SearchableVec<SearchableGroup<FontChoice>>>>,
     math_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
-    /// Installed families for the text font chooser, read once when the view is built.
-    font_families: Vec<String>,
+    /// Families for the text font chooser, read once when the view is built.
+    font_families: fonts::ChooserFamilies,
     selected_wire: usize,
     wire_latex: bool,
     wire_synced: Option<(usize, String, bool)>,
@@ -152,11 +153,11 @@ impl CircuitSettingsView {
 
         let wire_label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Wire label").default_value(initial_wire_label.text.clone()));
 
-        let font_families = fonts::selectable_families(&cx.text_system());
+        let font_families = fonts::chooser_families(&cx.text_system());
         let saved_font = render_settings_font(circuit.read(cx));
         let text_font_select = cx.new(|cx| {
-            let (choices, selected) = font_choices(&font_families, &saved_font);
-            let mut state = SelectState::new(SearchableVec::new(choices), None, window, cx);
+            let (groups, selected) = font_groups(&font_families, &saved_font);
+            let mut state = SelectState::new(SearchableVec::new(groups), None, window, cx);
             state.set_selected_value(&selected, window, cx);
             state
         });
@@ -255,20 +256,20 @@ impl CircuitSettingsView {
     /// Shows the document's text font, which undo, redo and opening a project can change.
     fn sync_text_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = render_settings_font(self.circuit.read(cx));
-        let (choices, selected) = font_choices(&self.font_families, &saved);
+        let (groups, selected) = font_groups(&self.font_families, &saved);
         if self.text_font_select.read(cx).selected_value().is_some_and(|value| *value == selected) {
             return;
         }
         self.text_font_select.update(cx, |select, cx| {
-            select.set_items(SearchableVec::new(choices), window, cx);
+            select.set_items(SearchableVec::new(groups), window, cx);
             select.set_selected_value(&selected, window, cx);
         });
     }
 
     fn on_text_font_event(
         &mut self,
-        _state: &Entity<SelectState<SearchableVec<FontChoice>>>,
-        event: &SelectEvent<SearchableVec<FontChoice>>,
+        _state: &Entity<SelectState<SearchableVec<SearchableGroup<FontChoice>>>>,
+        event: &SelectEvent<SearchableVec<SearchableGroup<FontChoice>>>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -544,7 +545,7 @@ impl Render for CircuitSettingsView {
             .child(h_flex().w_full().justify_start().child("Text font"))
             .child(h_flex().w_full().child(Select::new(&self.text_font_select).small()))
             .children(font_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
-            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are always available. Helvetica and other system fonts must be installed to appear here. Fonts installed while the app is running appear after it restarts. Check the font's licence before embedding it in a published PDF."))
+            .child(div().w_full().text_sm().text_color(cx.theme().muted_foreground).child("Bundled fonts are listed first and are always available. System fonts such as Helvetica appear under System only when installed. Fonts installed while the app is running appear after it restarts. Check the font's licence before embedding it in a published PDF."))
             .child(h_flex().w_full().justify_start().child("Math font"))
             .child(h_flex().w_full().child(Select::new(&self.math_font_select).small()))
             .children(math_notice.map(|text| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(text)))
