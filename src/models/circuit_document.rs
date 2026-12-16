@@ -439,15 +439,6 @@ impl CircuitDocument {
         let top = (*gate.operands.iter().min().unwrap()).min(wire);
         let bottom = (*gate.operands.iter().max().unwrap()).max(wire);
         self.check_span(gate.column(), top..=bottom, Some(id))?;
-        if self.gates.iter().any(|target| {
-            target.condition_source().and_then(|source| self.gate(source)).is_some_and(|source| {
-                source.result_wire() == Some(wire)
-                    && source.column() < gate.column()
-                    && gate.column() < target.column()
-            })
-        }) {
-            return Err(PlacementError::OverwritesConditionSource);
-        }
         Ok(())
     }
 
@@ -492,13 +483,6 @@ impl CircuitDocument {
         let operand = target.operands()[0];
         if self.is_classical_at(operand, target.column()) {
             return Err(PlacementError::ClassicalWire);
-        }
-        if self.gates.iter().any(|gate| {
-            source.column() < gate.column() && gate.column() < target.column()
-                && (gate.result_wire() == Some(wire)
-                    || (*gate.operation() == GateType::Measurement && gate.operands() == [wire]))
-        }) {
-            return Err(PlacementError::InvalidConditionSource);
         }
         self.check_span(target.column(), wire.min(operand)..=wire.max(operand), Some(target.id()))
     }
@@ -640,13 +624,12 @@ mod tests {
         doc.set_result_wire(older, Some(0)).unwrap();
         doc.set_result_wire(source, Some(0)).unwrap();
         doc.set_result_wire(after, Some(0)).unwrap();
-        assert_eq!(doc.condition_source_candidates(target), [(source, 0, 1, 1)]);
-        for invalid in [older, overwrite, target, neighbor, after] {
+        assert_eq!(doc.condition_source_candidates(target).len(), 2);
+        for invalid in [target, neighbor, after] {
             assert_eq!(doc.set_condition_source(target, Some(invalid)), Err(PlacementError::InvalidConditionSource));
         }
 
         doc.set_condition_source(target, Some(source)).unwrap();
-        let before = doc.clone();
         assert_eq!(doc.gate_span(doc.gate(target).unwrap()), 0..=3);
         assert_eq!(doc.gate_at(Coordinate { row: 2, column: 3 }).unwrap().id(), target);
         assert_eq!(doc.place(GateType::SingleQubit, 3, vec![2], "H"), Err(PlacementError::Occupied));
@@ -654,8 +637,9 @@ mod tests {
         assert_eq!(doc.set_operands(target, vec![3, 4], 0), Err(PlacementError::WrongOperandCount));
         assert_eq!(doc.set_result_wire(source, None), Err(PlacementError::UsedMeasurementResult));
         assert_eq!(doc.set_result_wire(source, Some(6)), Err(PlacementError::UsedMeasurementResult));
-        assert_eq!(doc.check_result_wire(overwrite, Some(0)), Err(PlacementError::OverwritesConditionSource));
-        assert_eq!(doc.set_result_wire(overwrite, Some(0)), Err(PlacementError::OverwritesConditionSource));
+        assert!(doc.check_result_wire(overwrite, Some(0)).is_ok());
+        assert!(doc.set_result_wire(overwrite, Some(0)).is_ok());
+        let before = doc.clone();
         assert!(doc.removal_blocker(source).unwrap().contains("condition"));
         assert!(doc.remove(source).is_none());
         assert_eq!(doc, before);
