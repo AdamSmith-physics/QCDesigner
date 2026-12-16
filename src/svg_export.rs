@@ -416,6 +416,22 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
             occupied[row].push((rect.x, rect.x + rect.width));
         }
     }
+    // Result connectors, with the destination rail each one opens.
+    let mut connectors: Vec<(usize, crate::layout::ResultConnector)> = Vec::new();
+    for placed in &layout.gates {
+        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
+        if *gate.operation() != GateType::Measurement { continue; }
+        let (Some(dest), Some(&measured), GateShape::Box(bounds)) = (gate.result_wire(), gate.operands().first(), &placed.shape) else { continue };
+        connectors.push((dest, crate::layout::result_connector(
+            bounds.x + bounds.width / 2.0,
+            bounds.y,
+            bounds.y + bounds.height,
+            layout.wire_ys[measured],
+            layout.wire_ys[dest],
+            settings.gate_size,
+            settings.line_thickness,
+        )));
+    }
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
         for (start, end) in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
             let transition = classical_from[row];
@@ -427,46 +443,23 @@ fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>
                 let rail_start = start.max(transition);
                 if end > rail_start {
                 let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
-                writeln!(svg, r#"<path d="M{rail_start} {}H{end}" stroke="black" stroke-width="{rail_stroke}"/><path d="M{rail_start} {}H{end}" stroke="black" stroke-width="{rail_stroke}"/>"#, y - offset, y + offset).unwrap();
+                for rail_y in [y - offset, y + offset] {
+                    // The rail nearest a routed meter is opened between the connector rails.
+                    let cuts: Vec<(f32, f32)> = connectors.iter().filter(|(dest, c)| *dest == row && c.near_rail_y == rail_y).map(|(_, c)| (c.cut_x0, c.cut_x1)).collect();
+                    for (a, b) in crate::layout::subtract_ranges(rail_start, end, &cuts) {
+                        writeln!(svg, r#"<path d="M{a} {rail_y}H{b}" stroke="black" stroke-width="{rail_stroke}"/>"#).unwrap();
+                    }
+                }
                 }
             } else {
                 writeln!(svg, r#"<path d="M{start} {y}H{end}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
             }
         }
     }
-    for placed in &layout.gates {
-        let Some(gate) = gates_by_id.get(&placed.id).copied() else { continue };
-        if *gate.operation() != GateType::Measurement {
-            continue;
+    for (_, connector) in &connectors {
+        for x in [connector.x - connector.rail_offset, connector.x + connector.rail_offset] {
+            writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{}"/>"#, connector.y_start, connector.y_end, connector.rail_stroke).unwrap();
         }
-        let Some(dest) = gate.result_wire() else { continue };
-        let Some(&measured) = gate.operands().first() else { continue };
-        let GateShape::Box(bounds) = &placed.shape else { continue };
-        let connector = crate::layout::result_connector(
-            bounds.x + bounds.width / 2.0,
-            bounds.y,
-            bounds.y + bounds.height,
-            layout.wire_ys[measured],
-            layout.wire_ys[dest],
-            settings.gate_size,
-            settings.line_thickness,
-        );
-        writeln!(
-            svg,
-            r#"<path d="M{} {}V{}" stroke="black" stroke-width="{}"/><path d="M{} {}V{}" stroke="black" stroke-width="{}"/>"#,
-            connector.x - connector.rail_offset,
-            connector.y_start,
-            connector.y_end,
-            connector.rail_stroke,
-            connector.x + connector.rail_offset,
-            connector.y_start,
-            connector.y_end,
-            connector.rail_stroke
-        )
-        .unwrap();
-        // Drawn after the destination wire's rails so the dot covers the join.
-        let dot = connector.dot_center();
-        writeln!(svg, r#"<circle cx="{}" cy="{}" r="{}"/>"#, dot.x, dot.y, connector.dot_radius).unwrap();
     }
     for (index, gate) in layout.gates.into_iter().enumerate() {
         match gate.shape {
@@ -1369,7 +1362,8 @@ mod tests {
         // The meter stays one cell tall on its own wire; the connector leaves its bottom edge and ends on the destination wire.
         assert_eq!(meter.height, geometry.render_settings.gate_size);
         assert_eq!(connector.y_start, meter.y + meter.height);
-        assert_eq!(connector.y_end, geometry.wire_ys[2]);
+        // The rails run into the destination and end at the outer edge of its far (lower) rail.
+        assert_eq!(connector.y_end, geometry.wire_ys[2] + connector.rail_offset + connector.rail_stroke / 2.0);
         for x in [centre - connector.rail_offset, centre + connector.rail_offset] {
             let path = format!(r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{}"/>"#, connector.y_start, connector.y_end, connector.rail_stroke);
             assert!(svg.contains(&path), "missing connector rail {path} in {svg}");
@@ -1387,28 +1381,33 @@ mod tests {
     }
 
     #[test]
-    fn routed_measurement_exports_one_join_dot_on_the_destination_wire() {
+    fn routed_measurement_merges_into_the_destination_rails() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::new(3, 2).unwrap();
-        let id = document.place(GateType::Measurement, 0, vec![0], "M").unwrap();
-        assert!(document.set_wire_classical(2, true));
-        document.set_result_wire(id, Some(2)).unwrap();
-        let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
+        for (measured, dest, below) in [(0usize, 2usize, true), (2, 0, false)] {
+            let mut document = CircuitDocument::new(3, 2).unwrap();
+            let id = document.place(GateType::Measurement, 0, vec![measured], "M").unwrap();
+            assert!(document.set_wire_classical(dest, true));
+            document.set_result_wire(id, Some(dest)).unwrap();
+            let svg = write_svg_labeled(&document, &HashMap::new(), &HashMap::new()).unwrap();
 
-        let geometry = crate::layout::layout(&document, &HashMap::new());
-        let GateShape::Box(meter) = geometry.gates[0].shape else { panic!("measurement box expected") };
-        let connector = crate::layout::result_connector(
-            meter.x + meter.width / 2.0, meter.y, meter.y + meter.height, geometry.wire_ys[0], geometry.wire_ys[2],
-            geometry.render_settings.gate_size, geometry.render_settings.line_thickness,
-        );
-        let dot = connector.dot_center();
-        assert_eq!(dot.y, geometry.wire_ys[2], "the join dot sits on the destination wire");
-        let circle = format!(r#"<circle cx="{}" cy="{}" r="{}"/>"#, dot.x, dot.y, connector.dot_radius);
-        assert_eq!(svg.matches("<circle").count(), 1, "exactly one extra circle: {svg}");
-        assert!(svg.contains(&circle), "missing join dot {circle} in {svg}");
-        // The dot is drawn after the destination wire's lower rail, so it covers the join.
-        let (offset, _) = crate::layout::classical_rail_geometry(&geometry.render_settings);
-        let rail = format!(r#"<path d="M{} {}H"#, geometry.wire_x.0, geometry.wire_ys[2] + offset);
-        assert!(svg.find(&rail).unwrap() < svg.find(&circle).unwrap());
+            let geometry = crate::layout::layout(&document, &HashMap::new());
+            let GateShape::Box(meter) = geometry.gates[0].shape else { panic!("measurement box expected") };
+            let c = crate::layout::result_connector(
+                meter.x + meter.width / 2.0, meter.y, meter.y + meter.height, geometry.wire_ys[measured], geometry.wire_ys[dest],
+                geometry.render_settings.gate_size, geometry.render_settings.line_thickness,
+            );
+            assert_eq!(svg.matches("<circle").count(), 0, "no join dot: {svg}");
+            let y = geometry.wire_ys[dest];
+            let (near, far) = if below { (y - c.rail_offset, y + c.rail_offset) } else { (y + c.rail_offset, y - c.rail_offset) };
+            assert_eq!(c.near_rail_y, near);
+            // The far rail is continuous across the join.
+            let far_rail = format!(r#"<path d="M{} {far}H"#, geometry.wire_x.0);
+            assert!(svg.contains(&far_rail), "far rail starts at the wire's left end: {svg}");
+            // The near rail stops at the connector and resumes after it.
+            let before = format!(r#"<path d="M{} {near}H{}" stroke"#, geometry.wire_x.0, c.cut_x0);
+            let after = format!(r#"<path d="M{} {near}H"#, c.cut_x1);
+            assert!(svg.contains(&before), "near rail ends at the connector: {before} in {svg}");
+            assert!(svg.contains(&after), "near rail resumes after the connector: {after} in {svg}");
+        }
     }
 }

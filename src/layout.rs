@@ -129,26 +129,24 @@ pub fn classical_rail_geometry_for(gate_size: f32, line_thickness: f32) -> (f32,
     (offset, stroke)
 }
 
-/// A measurement result connector: a vertical run joining the meter to the
-/// destination wire, plus the double-rail geometry that renders it.
+/// A measurement result connector: two vertical rails from the meter that run
+/// into the destination wire's double rails and merge with them. The rail of
+/// the destination wire nearest the meter is opened between the connector
+/// rails (`cut_x0..cut_x1`), so the wires flow into each other.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResultConnector {
     pub x: f32,
+    /// Where the rails leave the meter's edge.
     pub y_start: f32,
+    /// Outer edge of the destination's far rail, where the rails end.
     pub y_end: f32,
     pub rail_offset: f32,
     pub rail_stroke: f32,
-    /// Radius of the join dot where the connector lands on the destination
-    /// wire: the CNOT control dot radius.
-    pub dot_radius: f32,
-}
-
-impl ResultConnector {
-    /// Centre of the join dot: the connector's x on the destination wire,
-    /// which is always `y_end` (never `y_start`).
-    pub fn dot_center(&self) -> Point {
-        Point { x: self.x, y: self.y_end }
-    }
+    /// Centre y of the destination rail nearest the meter, the one that is opened.
+    pub near_rail_y: f32,
+    /// Horizontal extent removed from that rail: the connector rails and the gap between them.
+    pub cut_x0: f32,
+    pub cut_x1: f32,
 }
 
 /// Geometry for the wire that carries a measurement result to its destination.
@@ -166,16 +164,38 @@ pub fn result_connector(
     gate_size: f32,
     line_thickness: f32,
 ) -> ResultConnector {
-    let y_start = if destination_wire_y > measured_wire_y { meter_bottom } else { meter_top };
+    let below = destination_wire_y > measured_wire_y;
+    let y_start = if below { meter_bottom } else { meter_top };
     let (rail_offset, rail_stroke) = classical_rail_geometry_for(gate_size, line_thickness);
+    let (near_rail_y, y_end) = if below {
+        (destination_wire_y - rail_offset, destination_wire_y + rail_offset + rail_stroke / 2.0)
+    } else {
+        (destination_wire_y + rail_offset, destination_wire_y - rail_offset - rail_stroke / 2.0)
+    };
     ResultConnector {
         x: meter_center_x,
         y_start,
-        y_end: destination_wire_y,
+        y_end,
         rail_offset,
         rail_stroke,
-        dot_radius: CNOT_CONTROL_RADIUS_FRAC * gate_size,
+        near_rail_y,
+        cut_x0: meter_center_x - rail_offset - rail_stroke / 2.0,
+        cut_x1: meter_center_x + rail_offset + rail_stroke / 2.0,
     }
+}
+
+/// `start..end` with each of `cuts` removed, as ordered non-empty segments.
+pub fn subtract_ranges(start: f32, end: f32, cuts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut cuts: Vec<(f32, f32)> = cuts.iter().copied().filter(|&(a, b)| b > start && a < end).collect();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut segments = Vec::new();
+    let mut at = start;
+    for (a, b) in cuts {
+        if a > at { segments.push((at, a)); }
+        at = at.max(b);
+    }
+    if end > at { segments.push((at, end)); }
+    segments
 }
 
 /// Height of an element spanning `rows` adjacent rows.
@@ -1143,21 +1163,31 @@ mod tests {
         let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
         assert!(approx(c.x, 40.0));
         assert!(approx(c.y_start, 50.0));
-        assert!(approx(c.y_end, 70.0));
+        assert!(approx(c.y_end, 70.0 + classical_rail_geometry_for(40.0, 2.0).0 + 1.0));
         let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
         assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
     }
 
     #[test]
-    fn result_connector_join_dot_sits_on_the_destination_wire() {
+    fn result_connector_merges_into_the_destination_rails() {
+        let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
+        // Destination below: the upper rail is the near one and the rails end at the lower rail's outer edge.
         let c = result_connector(40.0, 10.0, 50.0, 20.0, 70.0, 40.0, 2.0);
-        let dot = c.dot_center();
-        assert!(approx(dot.x, 40.0));
-        assert!(approx(dot.y, 70.0));
-        assert!(approx(c.dot_radius, CNOT_CONTROL_RADIUS_FRAC * 40.0));
-        // Upward connector: the dot still lands on the destination (y_end), not the meter.
+        assert!(approx(c.near_rail_y, 70.0 - offset));
+        assert!(approx(c.y_end, 70.0 + offset + stroke / 2.0));
+        assert!(approx(c.cut_x0, 40.0 - offset - stroke / 2.0) && approx(c.cut_x1, 40.0 + offset + stroke / 2.0));
+        // Destination above: mirrored.
         let up = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
-        assert!(approx(up.dot_center().y, 5.0));
+        assert!(approx(up.near_rail_y, 5.0 + offset));
+        assert!(approx(up.y_end, 5.0 - offset - stroke / 2.0));
+    }
+
+    #[test]
+    fn subtract_ranges_splits_around_cuts() {
+        assert_eq!(subtract_ranges(0.0, 10.0, &[(3.0, 5.0)]), vec![(0.0, 3.0), (5.0, 10.0)]);
+        assert_eq!(subtract_ranges(0.0, 10.0, &[(-2.0, 2.0), (8.0, 12.0)]), vec![(2.0, 8.0)]);
+        assert_eq!(subtract_ranges(0.0, 10.0, &[(20.0, 30.0)]), vec![(0.0, 10.0)]);
+        assert!(subtract_ranges(0.0, 10.0, &[(-1.0, 11.0)]).is_empty());
     }
 
     #[test]
@@ -1165,7 +1195,7 @@ mod tests {
         let c = result_connector(40.0, 10.0, 50.0, 20.0, 5.0, 40.0, 2.0);
         assert!(approx(c.x, 40.0));
         assert!(approx(c.y_start, 10.0));
-        assert!(approx(c.y_end, 5.0));
+        assert!(approx(c.y_end, 5.0 - classical_rail_geometry_for(40.0, 2.0).0 - 1.0));
         let (offset, stroke) = classical_rail_geometry_for(40.0, 2.0);
         assert!(approx(c.rail_offset, offset) && approx(c.rail_stroke, stroke));
     }

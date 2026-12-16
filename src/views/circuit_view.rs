@@ -114,6 +114,8 @@ impl Render for CircuitView {
         let num_cols = document.columns();
         let classical_wires: Vec<bool> = (0..num_rows).map(|row| document.wire_label(row).is_some_and(|label| label.classical)).collect();
         let measurement_starts = Rc::new(RefCell::new(vec![None::<f32>; num_rows]));
+        // Per destination wire: x extents where the rail nearest a routed meter is opened (upper rail?).
+        let rail_cuts = Rc::new(RefCell::new(vec![Vec::<(f32, f32, bool)>::new(); num_rows]));
         let pending = circuit.pending_cell();
         let mut gap_rows = vec![false; num_rows];
         for gate in document.gates() {
@@ -205,12 +207,19 @@ impl Render for CircuitView {
                         let occupied = occupied.clone();
                         let gap_rows = gap_rows.clone();
                         let measurement_starts = measurement_starts.clone();
+                        let rail_cuts = rail_cuts.clone();
                         col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
                             let x = f32::from(bounds.origin.x);
                             let right = x + f32::from(bounds.size.width);
                             if measurement_has_output {
                                 let mut starts = measurement_starts.borrow_mut();
                                 starts[measurement_row] = Some(starts[measurement_row].map_or(right, |previous| previous.min(right)));
+                            }
+                            if let Some(dest) = result_wire {
+                                // Open the destination rail nearest the meter between the connector rails.
+                                let (offset, stroke) = layout::classical_rail_geometry(&render_settings);
+                                let centre = (x + right) / 2.0;
+                                rail_cuts.borrow_mut()[dest].push((centre - offset - stroke / 2.0, centre + offset + stroke / 2.0, dest > measurement_row));
                             }
                             for row in span.clone() {
                                 if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
@@ -287,10 +296,15 @@ impl Render for CircuitView {
                             let rail_start = start.max(transition);
                             if end > rail_start {
                             let (offset, rail_stroke) = layout::classical_rail_geometry(&render_settings);
-                            for rail_y in [center - offset, center + offset] {
+                            for (is_upper, rail_y) in [(true, center - offset), (false, center + offset)] {
                                 let (rail_top, rail_bottom) = pixel_snap::line_span(rail_y, rail_stroke, scale);
-                                let rail_x0 = pixel_snap::edge(rail_start, scale) / scale;
-                                window.paint_quad(fill(Bounds { origin: point(px(rail_x0), px(rail_top / scale)), size: size(px((x1 - rail_x0).max(0.0)), px((rail_bottom - rail_top) / scale)) }, black()));
+                                // The rail nearest a routed meter is opened between the connector rails.
+                                let cuts: Vec<(f32, f32)> = rail_cuts.borrow()[row].iter().filter(|cut| cut.2 == is_upper).map(|cut| (cut.0, cut.1)).collect();
+                                for (a, b) in layout::subtract_ranges(rail_start, end, &cuts) {
+                                    let rail_x0 = pixel_snap::edge(a, scale) / scale;
+                                    let rail_x1 = pixel_snap::edge(b, scale) / scale;
+                                    window.paint_quad(fill(Bounds { origin: point(px(rail_x0), px(rail_top / scale)), size: size(px((rail_x1 - rail_x0).max(0.0)), px((rail_bottom - rail_top) / scale)) }, black()));
+                                }
                             }
                             }
                         } else {
@@ -398,13 +412,14 @@ fn result_connector_element(
     let width = layout::measurement_box_width(settings);
     let meter_top = (measured_row - top_row) as f32 * pitch;
     let destination_y = (destination_row - top_row) as f32 * pitch + gate_size / 2.0;
-    let (y_start, y_end) = if destination_row > measured_row {
-        (meter_top + gate_size, destination_y)
-    } else {
-        (destination_y, meter_top)
-    };
     let (rail_offset, rail_stroke) = layout::classical_rail_geometry_for(gate_size, settings.line_thickness);
-    let dot_radius = layout::CNOT_CONTROL_RADIUS_FRAC * gate_size;
+    // The rails run into the destination and end at the outer edge of its far rail.
+    let reach = rail_offset + rail_stroke / 2.0;
+    let (y_start, y_end) = if destination_row > measured_row {
+        (meter_top + gate_size, destination_y + reach)
+    } else {
+        (destination_y - reach, meter_top)
+    };
     let hit_width = (2.0 * rail_offset + rail_stroke).max(6.0);
     let rail = |x: f32| div().absolute().left(px(x)).top(px(y_start)).w(px(rail_stroke)).h(px(y_end - y_start)).bg(black());
     div()
@@ -415,16 +430,6 @@ fn result_connector_element(
         .child(div().absolute().left(px(0.0)).top(px(meter_top)).child(meter))
         .child(rail(width / 2.0 - rail_offset - rail_stroke / 2.0))
         .child(rail(width / 2.0 + rail_offset - rail_stroke / 2.0))
-        .child(
-            // Join dot where the result lands on the destination wire.
-            div()
-                .absolute()
-                .left(px(width / 2.0 - dot_radius))
-                .top(px(destination_y - dot_radius))
-                .size(px(2.0 * dot_radius))
-                .rounded_full()
-                .bg(black()),
-        )
         .child(
             div()
                 .absolute()

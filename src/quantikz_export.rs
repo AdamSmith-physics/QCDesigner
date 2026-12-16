@@ -10,8 +10,9 @@
 //!   `\setwiretype{c}` goes in the cell that follows the meter (placed after any
 //!   command already in that cell), so the wire entering it is classical. A routed
 //!   measurement draws its result with `\wire[d][k]{c}`/`\wire[u][k]{c}` in the
-//!   meter's cell, and a `\phase{}` join dot in the destination wire's cell of the
-//!   same column; the destination is classical from the start via its label.
+//!   meter's cell, ending on the destination wire (quantikz cannot open a gap in
+//!   the destination rail, so there is no merge drawing); the destination is
+//!   classical from the start via its label.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * `\gate[n]{..}` covers `n` consecutive rows; the cells beneath it are empty.
@@ -185,11 +186,9 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 match gate.result_wire() {
                     Some(dest) if dest > measured => {
                         put(measured, format!(r"\meter{{}}\wire[d][{}]{{c}}", dest - measured));
-                        put(dest, r"\phase{}".into());
                     }
                     Some(dest) if dest < measured => {
                         put(measured, format!(r"\meter{{}}\wire[u][{}]{{c}}", measured - dest));
-                        put(dest, r"\phase{}".into());
                     }
                     _ => put(measured, r"\meter{}".into()),
                 }
@@ -535,9 +534,9 @@ mod tests {
         let b = body(&out);
         // Row 0 carries the meter and the wire reaching down two rows; the
         // destination is classical from the start (declared, not switched) and
-        // gets the join dot in the meter's column.
+        // its cells stay empty.
         assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
-        assert_eq!(b[2], row(&["", r"\phase{}", ""]));
+        assert_eq!(b[2], row(&["", "", ""]));
         assert!(out.contains(r"wire types={q,q,c}"), "{out}");
     }
 
@@ -551,7 +550,7 @@ mod tests {
         let out = export_quantikz(&d).unwrap();
         let b = body(&out);
         assert_eq!(b[2][1], r"\meter{}\wire[u][2]{c}");
-        assert_eq!(b[0], row(&["", r"\phase{}", ""]));
+        assert_eq!(b[0], row(&["", "", ""]));
         assert!(out.contains(r"wire types={c,q,q}"), "{out}");
     }
 
@@ -568,7 +567,7 @@ mod tests {
         // and the measured wire keeps its quantum label with no \setwiretype{c}.
         assert_eq!(b[0][1], r"\meter{}\wire[d][2]{c}");
         assert_eq!(b[0][2], r"");
-        assert_eq!(b[2][1], r"\phase{}");
+        assert_eq!(b[2][1], "");
     }
 
     #[test]
