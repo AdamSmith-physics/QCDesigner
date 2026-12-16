@@ -53,5 +53,6 @@ Expected: all tests pass except the known pdflatex test. Manual check on a Mac: 
 - GPUI font registration: confirm the exact `add_fonts` signature in the pinned `gpui-pre` 0.3.9 before relying on it. If `TextStyle` cannot name a registered family by string, report this rather than working around it with a hack.
 - Text widths feed layout, so any mismatch between the family measured by GPUI and the family rendered by resvg shows up as clipped or loose labels. The SVG already uses `textLength` to pin widths; keep that.
 - The fontdb in `src/figure_export.rs` currently removes placeholder faces and sets a sans-serif fallback. Keep that logic working with the bundled fonts added.
-- Binary size grows by about 1.5 MB for the five added fonts (Inter was already bundled).
+- Binary size grows by about 2.1 MB. The font data added by this branch is Inter 605 KB, New Computer Modern 586 KB, New Computer Modern Sans 460 KB, TeX Gyre Heros 134 KB, TeX Gyre Termes 141 KB and TeX Gyre Pagella 218 KB.
+- SVG files name the font but do not embed it, so on machines without the font a viewer uses the generic serif or sans-serif fallback. PNG, JPEG and PDF are unaffected. Embedding or outlining is a possible follow-up.
 - Inter ships under OFL 1.1; New Computer Modern and TeX Gyre under the GUST Font License. Keep each licence file next to its fonts and do not rename the fonts.
