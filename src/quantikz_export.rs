@@ -186,7 +186,15 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let label = label_math(&gate.label, gate.render_latex);
         let mut put = |row: usize, text: String| cells[row][column] = Some(text);
         match gate.operation() {
-            GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
+            GateType::SingleQubit => {
+                put(operands[0], format!(r"\gate{{{label}}}"));
+                if let Some(source_id) = gate.condition_source() {
+                    let source = document.gate(source_id).ok_or_else(|| unsupported(gate, operands[0], "has an invalid measurement condition"))?;
+                    let wire = source.result_wire().ok_or_else(|| unsupported(gate, operands[0], "has an unrouted measurement condition"))?;
+                    let offset = operands[0] as isize - wire as isize;
+                    put(wire, format!(r"\ctrl[vertical wire=c]{{{offset}}}"));
+                }
+            },
             GateType::Measurement => {
                 let measured = operands[0];
                 // An arrowhead is a one-row, line-less quantum wire ending on the destination's

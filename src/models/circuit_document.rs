@@ -420,6 +420,9 @@ impl CircuitDocument {
     /// leaves the gate unchanged. Clearing also resets the connector style to
     /// the default, since an unrouted measurement does not save one.
     pub(crate) fn set_result_wire(&mut self, id: GateId, wire: Option<usize>) -> Result<(), PlacementError> {
+        if self.gates.iter().any(|gate| gate.condition_source == Some(id)) {
+            return Err(PlacementError::InvalidConditionSource);
+        }
         self.check_result_wire(id, wire)?;
         let gate = self.gate_mut(id).unwrap();
         gate.result_wire = wire;
