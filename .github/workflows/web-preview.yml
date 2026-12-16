@@ -1,0 +1,50 @@
+name: Web preview (spike)
+
+# Builds the experimental browser version for manual checking. Runs only on the
+# spike branch. Download the artifact from the run page and serve it locally.
+# No release, no deploy, no secrets.
+on:
+  push:
+    branches: [chore/086-web-spike]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_BINDGEN_VERSION: "0.2.130"
+
+jobs:
+  web:
+    name: Web build (wasm32)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-31
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "true"
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - name: Build
+        run: bash scripts/build-web.sh target/web
+      - name: Add instructions
+        run: |
+          cat > target/web/README.txt <<'TXT'
+          QCDesigner web preview (experimental).
+          1. Unzip this folder.
+          2. In it run:  python3 -m http.server 8000
+          3. Open http://localhost:8000 in a recent Chrome or Edge (needs WebGPU).
+          The first load downloads tens of MB. Saving files is not available yet.
+          TXT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QCDesigner-web-preview
+          path: target/web
+          retention-days: 14
+          if-no-files-found: error
