@@ -564,7 +564,10 @@ impl Render for RootView {
                 .overflow_y_scroll()
                 .child(gate_settings_view)
                 .into_any_element(),
-            _ => div().w_full().child(circuit_settings_view).into_any_element(),
+            // The circuit settings view scrolls itself (overflow_y_scrollbar), but only
+            // if this wrapper is height-bounded; without flex_1/min_h_0 it grows to its
+            // content and the window clips it.
+            _ => div().w_full().flex_1().min_h_0().child(circuit_settings_view).into_any_element(),
         };
 
         div()
