@@ -50,9 +50,3 @@ pub mod render_settings {
     pub const COLUMN_GAP_INCREMENT: f32 = 1.0;
 }
 
-
-pub mod gate_button {
-    use super::*;
-    
-    pub const LABEL_PADDING: Pixels = px(crate::layout::LABEL_PADDING);
-}

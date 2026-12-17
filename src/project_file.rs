@@ -137,6 +137,13 @@ impl Project {
     }
 
     fn into_document(self) -> Result<CircuitDocument> {
+        if self.rows > CircuitDocument::MAX_ROWS {
+            anyhow::bail!(
+                "This project has {} qubits; at most {} are supported",
+                self.rows,
+                CircuitDocument::MAX_ROWS
+            );
+        }
         let mut document = CircuitDocument::new(self.rows, self.columns).with_context(|| {
             format!(
                 "Invalid grid dimensions: expected positive rows and columns with at most {} cells",
@@ -435,6 +442,20 @@ mod tests {
             let error = Project::from_bytes(&bytes).unwrap_err();
             assert!(error.to_string().contains("Unsupported project version"), "{error}");
         }
+    }
+
+    #[test]
+    fn projects_with_more_than_the_maximum_wires_are_rejected() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tall.qcd");
+        let document = CircuitDocument::new(CircuitDocument::MAX_ROWS, 4).unwrap();
+        Project::capture(&document).write(&path).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["rows"] = serde_json::json!(CircuitDocument::MAX_ROWS + 1);
+        std::fs::write(&path, value.to_string()).unwrap();
+        let error = Project::read(&path).err().expect("too many wires must be rejected");
+        assert!(error.to_string().contains("at most"), "{error}");
     }
 
     #[test]

@@ -31,6 +31,17 @@ pub fn zoom_step_out(zoom: f32) -> f32 {
     ZOOM_STEPS.iter().rev().copied().find(|step| *step < zoom / 1.001).unwrap_or(ZOOM_MIN)
 }
 
+/// Round the dimensions that size stacked cells to whole device pixels. GPUI rounds element
+/// sizes and gaps to device pixels, so fractional values would drift away from the exactly
+/// placed wires over many rows.
+pub(crate) fn snap_to_device_pixels(mut settings: crate::models::RenderSettings, scale: f32) -> crate::models::RenderSettings {
+    let snap = |value: f32| ((value * scale).round().max(1.0)) / scale;
+    settings.gate_size = snap(settings.gate_size);
+    settings.row_gap = snap(settings.row_gap);
+    settings.column_gap = snap(settings.column_gap);
+    settings
+}
+
 /// An in-progress drag that pans the canvas.
 struct PanDrag {
     mouse_start: Point<Pixels>,
@@ -61,12 +72,21 @@ pub struct CircuitView {
 }
 
 impl CircuitView {
-    pub fn new(circuit: Entity<Circuit>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 
         cx.observe(&circuit, |_,_entity, cx| {
             cx.notify()
         }).detach();
         
+        // A key-up delivered to another window would leave Space stuck on.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && (this.space_held || this.pan.is_some()) {
+                this.space_held = false;
+                this.pan = None;
+                cx.notify();
+            }
+        }).detach();
+
         Self {
             circuit: circuit,
             scroll_handle: ScrollHandle::new(),
@@ -81,10 +101,6 @@ impl CircuitView {
         }
     }
 
-    pub fn zoom(&self) -> f32 {
-        self.zoom
-    }
-
     /// Set the zoom, keeping the content point under `anchor` (a window position;
     /// the viewport centre if `None`) where it is.
     pub fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -95,12 +111,12 @@ impl CircuitView {
         let factor = zoom / self.zoom;
         let bounds = self.scroll_handle.bounds();
         let anchor = anchor.unwrap_or_else(|| bounds.center());
-        let relative = anchor - bounds.origin;
+        let relative = anchor - bounds.origin - point(dimensions::PADDING, dimensions::PADDING);
         let offset = self.scroll_handle.offset();
-        // Content scales about its top-left (the padding is the only fixed part).
+        // The scaled content starts after the (unscaled) padding, so zoom about that origin.
         let new_offset = point(
-            (relative.x - (relative.x - offset.x) * factor).min(px(0.0)),
-            (relative.y - (relative.y - offset.y) * factor).min(px(0.0)),
+            (relative.x - (relative.x - offset.x) * factor - dimensions::PADDING).min(px(0.0)),
+            (relative.y - (relative.y - offset.y) * factor - dimensions::PADDING).min(px(0.0)),
         );
         self.zoom = zoom;
         self.scroll_handle.set_offset(new_offset);
@@ -242,7 +258,8 @@ impl Render for CircuitView {
             }
             // Like GPUI's unwrapped text layout, count blank and trailing lines.
             f32::from(line_height) * gate.label.split('\n').count() as f32
-        }).scaled(zoom);
+        });
+        let render_settings = snap_to_device_pixels(render_settings.scaled(zoom), window.scale_factor());
         let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE * zoom);
         let connector_height = crate::components::label_line_height(&self.label_style, connector_font_size, window);
         let connector_labels: HashMap<_, _> = document.gates()
@@ -276,6 +293,7 @@ impl Render for CircuitView {
         let gap_rows = Rc::new(gap_rows);
         let wire_gaps = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let occupied = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
+        let cells = document.cell_map();
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
         for col in 0..num_cols {
@@ -284,7 +302,7 @@ impl Render for CircuitView {
 
                 let coord = Coordinate {row: row, column: col};
 
-                match document.gate_at(coord) {
+                match cells.get(&(row, col)).copied() {
                     // A multi-row gate is one element at the top row of its
                     // span; the rows it covers get no element of their own.
                     Some(gate) if *document.gate_span(gate).start() != row => {}
@@ -630,7 +648,7 @@ impl Render for CircuitView {
         let line_height = window.line_height();
         let scroll_zoom = move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| -> bool {
             // Platform modifier + scroll zooms about the pointer; plain scroll pans as before.
-            if !event.modifiers.secondary(cx) { return false; }
+            if !(event.modifiers.secondary(cx) || event.modifiers.control) { return false; }
             let delta = f32::from(event.delta.pixel_delta(line_height).y);
             let position = event.position;
             weak.update(cx, |this: &mut CircuitView, cx| {
@@ -859,6 +877,27 @@ mod tests {
         let mut zoom = ZOOM_MIN;
         for _ in 0..40 { zoom = zoom_step_in(zoom); }
         assert_eq!(zoom, ZOOM_MAX);
+    }
+
+    #[test]
+    fn stacked_rows_stay_on_whole_device_pixels_at_fractional_zoom() {
+        use crate::layout::row_pitch;
+        use crate::models::RenderSettings;
+        let base = RenderSettings::default();
+        for scale in [1.0_f32, 2.0] {
+            for zoom in [0.25_f32, 0.33, 0.67, 1.1, 1.75] {
+                let settings = super::snap_to_device_pixels(base.scaled(zoom), scale);
+                let device = |value: f32| value * scale;
+                for value in [settings.gate_size, settings.row_gap, settings.column_gap, row_pitch(&settings)] {
+                    assert!((device(value) - device(value).round()).abs() < 1e-3, "{zoom} {scale} {value}");
+                }
+                // Row 40's offset is exactly 40 pitches, as the wires are placed.
+                let drift = device(40.0 * row_pitch(&settings)) - device(40.0 * row_pitch(&settings)).round();
+                assert!(drift.abs() < 1e-2, "{zoom} {scale}");
+                // Snapping moves a dimension by less than a device pixel.
+                assert!((settings.gate_size - base.gate_size * zoom).abs() <= 1.0 / scale);
+            }
+        }
     }
 
     /// Rough cost of one editor frame for a large circuit. Run with

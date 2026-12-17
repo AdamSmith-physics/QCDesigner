@@ -23,3 +23,7 @@ The full text of the SIL OFL 1.1 licence for Inter is in `src/assets/fonts/Inter
 ## Not bundled: Helvetica
 
 Helvetica is a proprietary typeface and is not bundled. Figures can use it if it is installed on the machine, where it then appears in the Circuit settings font chooser. Check its licence before embedding it in a published PDF. The bundled TeX Gyre Heros is a metric-compatible, Helvetica-style alternative under the GUST Font License.
+
+# Third-party icons
+
+`src/assets/hand.svg` (the canvas hand tool) is the Lucide `hand` icon, https://lucide.dev, ISC licence (with the Feather MIT notice); the licence text is in `src/assets/LICENSE-LUCIDE.txt`. The other toolbar icons come from the `gpui-kit-assets` crate, which bundles Lucide under the same licence.

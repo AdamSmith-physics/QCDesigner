@@ -29,3 +29,18 @@ Run cargo with `--locked` and `< /dev/null`. Launch the native app and check zoo
 ## Risks and implementation notes
 
 Other tasks in flight edit `src/app.rs` (menus, 105) and the export handler (108); keep edits out of those. `root_view.rs` edits should be small. Uniform scaling must also scale pointer coordinates in the canvas hit-testing.
+
+## Implementation notes
+
+- Zoom is a view setting: `RenderSettings::scaled(zoom)` (editor only) scales gate size, label font, line thickness, corner radius and gaps; constants in `layout.rs` multiply by `settings.zoom()`. The editor then snaps gate size, row gap and column gap to whole device pixels (`snap_to_device_pixels`) because GPUI rounds element sizes to device pixels and would otherwise drift from the exactly placed wires at fractional zoom.
+- Panning and zooming re-render the whole element tree (about 16 ms per frame for 50 wires x 60 columns in the test platform). Virtualising off-screen columns is a follow-up.
+- Projects with more than `MAX_ROWS` wires are rejected on load; the file version is unchanged.
+
+## Known limitations / follow-ups
+
+- L2, L4, L6, L7 from the review were deliberately skipped (see the PR discussion).
+- No gpui test compares rendered cell bounds with wire positions (the test platform has a 1.0 scale factor and debug selectors are off in release); only the snapping arithmetic is tested at scale factors 1.0 and 2.0.
+- The classical-rail gap and swap erase margin do not scale with zoom.
+- Cmd/Ctrl + `=`/`-`/`0`, Space-drag, middle-drag, modifier-scroll and pinch zoom were not verified running (the browser pane did not appear to deliver the shortcut keys; the native window could not be seen).
+- First-click quirk: in the web bundle the first click after a zoom change sometimes only hovered and a second click worked. Not diagnosed; may be the test harness.
+- Fit-to-window and a minimap are not implemented.

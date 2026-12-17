@@ -733,6 +733,18 @@ impl CircuitDocument {
             .find(|gate| gate.column == cell.column && self.gate_span(gate).contains(&cell.row))
     }
 
+    /// Every occupied cell (row, column) mapped to the gate covering it, built in one pass.
+    /// Equivalent to calling `gate_at` for each cell.
+    pub fn cell_map(&self) -> std::collections::HashMap<(usize, usize), &Gate> {
+        let mut map = std::collections::HashMap::new();
+        for gate in &self.gates {
+            for row in self.gate_span(gate) {
+                map.entry((row, gate.column)).or_insert(gate);
+            }
+        }
+        map
+    }
+
     pub fn gates(&self) -> impl Iterator<Item = &Gate> {
         self.gates.iter()
     }
