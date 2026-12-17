@@ -43,6 +43,7 @@ pub(crate) enum ExportKind {
 }
 
 impl ExportKind {
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn label(self) -> &'static str {
         EXPORT_FORMATS.iter().find(|(kind, ..)| *kind == self).map_or("", |(_, label, _)| label)
     }
