@@ -682,7 +682,7 @@ impl Render for CircuitView {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 let Some(pan) = &this.pan else { return };
                 if event.pressed_button.is_none() {
                     this.pan = None;
@@ -695,7 +695,8 @@ impl Render for CircuitView {
                     (pan.offset_start.x + moved.x).clamp(-max.x, px(0.0)),
                     (pan.offset_start.y + moved.y).clamp(-max.y, px(0.0)),
                 ));
-                cx.notify();
+                // Only the scroll offset changed: repaint without rebuilding the element tree.
+                window.refresh();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
@@ -858,5 +859,41 @@ mod tests {
         let mut zoom = ZOOM_MIN;
         for _ in 0..40 { zoom = zoom_step_in(zoom); }
         assert_eq!(zoom, ZOOM_MAX);
+    }
+
+    /// Rough cost of one editor frame for a large circuit. Run with
+    /// `cargo test --release --locked perf_ -- --ignored --nocapture`.
+    /// The test platform has no real fonts or GPU, so it measures element-tree
+    /// construction, layout and paint-command generation, not rasterisation.
+    #[gpui::test]
+    #[ignore]
+    fn perf_large_circuit_frame_time(cx: &mut gpui::TestAppContext) {
+        use crate::models::{Circuit, CircuitDocument};
+        use crate::utils::GateType;
+        use gpui::AppContext as _;
+        let _guard = crate::models::test_support::lock_ids();
+        let mut document = CircuitDocument::new(50, 60).unwrap();
+        for column in 0..57 {
+            for row in (column % 3..50).step_by(3) {
+                document.place(GateType::SingleQubit, column, vec![row], "H").ok();
+            }
+        }
+        let circuit = cx.new(|cx| {
+            let mut circuit = Circuit::default();
+            circuit.replace_document(document, cx);
+            circuit
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
+        for zoom in [1.0_f32, 0.5, 2.0] {
+            view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
+            cx.run_until_parked();
+            let started = std::time::Instant::now();
+            let frames = 5;
+            for _ in 0..frames {
+                view.update(cx, |_, cx| cx.notify());
+                cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            }
+            println!("zoom {zoom}: {:?} per frame", started.elapsed() / frames);
+        }
     }
 }
