@@ -1,6 +1,6 @@
 # Third-party fonts
 
-QCDesigner bundles the following fonts. Each is listed with its own licence. The licence text is kept verbatim next to the font files in `src/assets/fonts/`.
+QCDesigner bundles the following fonts. Each is listed with its own licence. The licence text is kept verbatim next to the font files in `src/assets/fonts/`, or in `web/fonts/` for the web build's font.
 
 | Font | Files | Source | Licence |
 | --- | --- | --- | --- |

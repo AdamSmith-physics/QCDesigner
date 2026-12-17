@@ -23,11 +23,11 @@ Out of scope: file open/save/export in the browser, GitHub Pages deploy, size op
 
 ## Acceptance criteria
 
-- [ ] `cargo +1.100.1 test --release --locked` passes with the same test count as `main`.
-- [ ] `cargo +1.100.1 build --release --locked` for native still works and desktop code paths are unchanged.
-- [ ] `scripts/build-web.sh <dir>` produces a bundle that loads in a browser and renders the editor.
-- [ ] The web CI job passes and uploads the bundle.
-- [ ] `Cargo.lock` diff contains only the intended dependency edges.
+- [x] `cargo +1.100.1 test --release --locked` passes with the same test count as `main`.
+- [x] `cargo +1.100.1 build --release --locked` for native still works and desktop code paths are unchanged.
+- [x] `scripts/build-web.sh <dir>` produces a bundle that loads in a browser and renders the editor.
+- [x] The web CI job passes and uploads the bundle.
+- [x] `Cargo.lock` diff contains only the intended dependency edges.
 
 ## Verification
 
