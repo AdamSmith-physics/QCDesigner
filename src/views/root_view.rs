@@ -31,7 +31,7 @@ use anyhow::{Context as _, Result};
 // --- end of imports ---
 
 /// Export formats offered by the title bar's Export menu.
-const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
+pub(crate) const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
     (FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
     (FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
     (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
@@ -392,41 +392,7 @@ impl RootView {
                     return;
                 }
             };
-            let prompt = cx.update(|window, cx| {
-                root.update(cx, |this, cx| {
-                    let current = Project::capture(this.circuit.read(cx).document());
-                    if current == this.saved_project {
-                        return None;
-                    }
-                    let answer = window.prompt(
-                        PromptLevel::Warning,
-                        "Discard unsaved circuit changes?",
-                        Some("Cancel to keep editing or save this circuit before opening another."),
-                        &[PromptButton::cancel("Cancel"), PromptButton::new("Discard Changes")],
-                        cx,
-                    );
-                    Some((current, answer))
-                })
-            });
-            let Ok(prompt) = prompt else { return };
-            let confirmed_project = match prompt {
-                Some((project, answer)) => {
-                    let choice = answer.await.ok();
-                    // GPUI's native macOS prompt forwards NSAlert's raw
-                    // response code (1000 for the first button), while GPUI's
-                    // custom prompt returns the zero-based button index.
-                    let discard = choice == Some(1)
-                        || (cfg!(target_os = "macos") && choice == Some(1001));
-                    if !discard {
-                        let _ = cx.update(|_, cx| {
-                            root.update(cx, |this, _| this.file_action_pending = false);
-                        });
-                        return;
-                    }
-                    Some(project)
-                }
-                None => None,
-            };
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "opening another").await else { return };
             let _ = cx.update(|window, cx| {
                 root.update(cx, |this, cx| {
                     this.file_action_pending = false;
@@ -446,6 +412,94 @@ impl RootView {
         }).detach();
     }
 
+    /// Ask before unsaved changes are thrown away. `None` means keep editing (the
+    /// pending flag is cleared); `Some(None)` means nothing needed discarding and
+    /// `Some(Some(project))` is the circuit state the user agreed to discard.
+    async fn confirm_discard(
+        root: &Entity<Self>,
+        cx: &mut AsyncWindowContext,
+        before: &str,
+    ) -> Option<Option<Project>> {
+        let prompt = cx.update(|window, cx| {
+            root.update(cx, |this, cx| {
+                let current = Project::capture(this.circuit.read(cx).document());
+                if current == this.saved_project {
+                    return None;
+                }
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Discard unsaved circuit changes?",
+                    Some(&format!("Cancel to keep editing or save this circuit before {before}.")),
+                    &[PromptButton::cancel("Cancel"), PromptButton::new("Discard Changes")],
+                    cx,
+                );
+                Some((current, answer))
+            })
+        });
+        let Ok(prompt) = prompt else { return None };
+        let Some((project, answer)) = prompt else { return Some(None) };
+        let choice = answer.await.ok();
+        // GPUI's native macOS prompt forwards NSAlert's raw
+        // response code (1000 for the first button), while GPUI's
+        // custom prompt returns the zero-based button index.
+        let discard = choice == Some(1) || (cfg!(target_os = "macos") && choice == Some(1001));
+        if !discard {
+            let _ = cx.update(|_, cx| {
+                root.update(cx, |this, _| this.file_action_pending = false);
+            });
+            return None;
+        }
+        Some(Some(project))
+    }
+
+    /// File > New: an empty, unnamed circuit with no file and a clean history, after
+    /// the same discard confirmation as Open.
+    pub(crate) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        self.file_action_pending = true;
+        let root = cx.entity();
+        window.spawn(cx, async move |cx| {
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "starting a new one").await else { return };
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
+                    if &current == expected {
+                        this.use_document(None, CircuitDocument::default(), window, cx);
+                    } else {
+                        Self::show_file_error(
+                            "start a new circuit",
+                            &anyhow::anyhow!("The circuit changed during confirmation. Try again."),
+                            window, cx,
+                        );
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    /// The About dialog: version, description, licence and bundled-asset credits.
+    pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert
+                .title(format!("QCDesigner {}", env!("CARGO_PKG_VERSION")))
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .children(constants::about::LINES.iter().map(|line| div().child(*line))),
+                )
+                .ok_text("Close")
+                .show_cancel(false)
+        });
+    }
+
     fn use_project(
         &mut self,
         path: PathBuf,
@@ -453,8 +507,18 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.use_document(Some(path), document, window, cx);
+    }
+
+    fn use_document(
+        &mut self,
+        path: Option<PathBuf>,
+        document: CircuitDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.saved_project = Project::capture(&document);
-        self.project_path = Some(path);
+        self.project_path = path;
         self.circuit.update(cx, |circuit, cx| {
             circuit.replace_document(document, cx);
             cx.notify();
@@ -472,6 +536,13 @@ impl RootView {
     }
 
      // --- Titlebar ---
+
+    /// Run entry `ix` of `EXPORT_FORMATS`, for the menu bar's Export submenu.
+    pub(crate) fn export_as(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(_, export)) = EXPORT_FORMATS.get(ix) {
+            export(self, window, cx);
+        }
+    }
 
     fn export_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_action_pending {
@@ -745,6 +816,21 @@ impl RootView {
                                 Theme::change(app_settings.theme, None, cx);
                             })
                     )
+                    // macOS shows About in the app menu; elsewhere there is no native menu bar.
+                    .when(!cfg!(target_os = "macos"), |actions| {
+                        actions.child(
+                            Button::new("about")
+                                .small()
+                                .icon(Icon::default().path("icons/info.svg"))
+                                .accessibility_label("About QCDesigner")
+                                .tooltip("About QCDesigner")
+                                .with_variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.show_about(window, cx);
+                                })),
+                        )
+                    })
                     .child({
                         let root = cx.entity().downgrade();
                         Button::new("export")

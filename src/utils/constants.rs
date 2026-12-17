@@ -9,6 +9,17 @@ pub mod titlebar {
 }
 
 
+pub mod about {
+    /// Body of the About dialog, one paragraph per line. No links: the licences are
+    /// named so they can be found in the repository and the source download.
+    pub const LINES: &[&str] = &[
+        "A quantum circuit diagram designer. Build a circuit, then export it as SVG, PNG, JPEG, PDF, LaTeX (Quantikz or TikZ) or OpenQASM.",
+        "Copyright (c) 2026 Adam Gammon-Smith. Released under the MIT licence (see the LICENSE file).",
+        "Bundled fonts: New Computer Modern, TeX Gyre, STIX Two Math and Inter, under the GUST Font License and the SIL Open Font License 1.1. Icons come from the GPUI Component library. See THIRD_PARTY_FONTS.md for the full list and licence texts.",
+    ];
+}
+
+
 pub mod root_view {
     pub const GATE_SETTINGS: &str = "Gate Settings";
     pub const CIRCUIT_SETTINGS: &str = "Circuit Settings";
@@ -104,4 +115,14 @@ pub mod gate_button {
         spread_radius: px(1.0),
         inset: false,
     };
+}
+
+#[cfg(test)]
+mod about_tests {
+    #[test]
+    fn about_text_credits_licences_without_links() {
+        let text = super::about::LINES.join(" ");
+        assert!(text.contains("MIT") && text.contains("Open Font License"));
+        assert!(!text.contains("http"));
+    }
 }
