@@ -28,3 +28,9 @@ The source repository is private. The web build is published from a separate pub
 
 - The wasm file is about 70 MB raw; GitHub warns above 50 MB per file and rejects above 100 MB. Size reduction is a follow-up.
 - Force-pushing replaces history in the public repo on every deploy, by design.
+
+## Owner steps after merge (reviewer hardening)
+
+- Create the GitHub environment `github-pages` in the QCDesigner repo, restrict it to the `main` branch, and store `PAGES_DEPLOY_KEY` as an **environment** secret (not a repository secret). Keep "Send secrets to workflows from fork pull requests" off.
+- The deploy key on the Pages repo needs write access; its `main` must not block force pushes.
+- Known and accepted: the `web` job uses unpinned third-party actions (`dtolnay/rust-toolchain@master`, `Swatinem/rust-cache@v2`) that could tamper with the published bundle but cannot reach the key. Pinning them to commit SHAs is a follow-up.

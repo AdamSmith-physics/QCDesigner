@@ -71,9 +71,13 @@ jobs:
     name: Publish to GitHub Pages repo
     needs: web
     # Off until the owner sets the repository variable DEPLOY_WEB to "true".
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_WEB == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.DEPLOY_WEB == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions: {}
+    # Keep PAGES_DEPLOY_KEY as a secret of this environment and restrict the environment to
+    # the main branch, so no other ref can read it even if this file is edited on a branch.
+    environment: github-pages
     concurrency:
       group: web-deploy
       cancel-in-progress: false
@@ -92,13 +96,14 @@ jobs:
           mkdir -p ~/.ssh
           umask 077
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
-          ssh-keyscan github.com >> ~/.ssh/known_hosts
+          # GitHub's published ed25519 host key, pinned instead of trusting the first answer.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> ~/.ssh/known_hosts
           touch site/.nojekyll
           if [ -n "$CUSTOM_DOMAIN" ]; then printf '%s\n' "$CUSTOM_DOMAIN" > site/CNAME; fi
           cd site
           git init -q -b main
-          git config user.name "QCDesigner deploy"
-          git config user.email "deploy@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -q -m "Deploy ${GITHUB_SHA}"
           # One commit per deploy, replacing history, keeps the public repo small.
