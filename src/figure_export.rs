@@ -1,11 +1,8 @@
 //! Save the standalone circuit SVG, rasterize it for PNG and JPEG export, or convert it to a vector PDF.
 
-use std::{
-    fs::File,
-    io::{BufWriter, Write as _},
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use image::{
@@ -49,70 +46,54 @@ impl FigureFormat {
     }
 }
 
-pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
-    save_file(path, |file| {
-        match format {
-            FigureFormat::Svg => file.write_all(svg.as_bytes())?,
-            FigureFormat::Png => {
-                let pixels = rasterize(svg, None)?;
-                let (width, height) = (pixels.width(), pixels.height());
-                PngEncoder::new(file)
-                    .write_image(
-                        &pixels.take_demultiplied(),
-                        width,
-                        height,
-                        ExtendedColorType::Rgba8,
-                    )
-                    .context("encode PNG")?;
-            }
-            FigureFormat::Jpeg => {
-                let pixels = rasterize(svg, Some(tiny_skia::Color::WHITE))?;
-                let rgb: Vec<u8> = pixels
-                    .data()
-                    .chunks_exact(4)
-                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-                    .collect();
-                JpegEncoder::new_with_quality(file, JPEG_QUALITY)
-                    .encode(
-                        &rgb,
-                        pixels.width(),
-                        pixels.height(),
-                        ExtendedColorType::Rgb8,
-                    )
-                    .context("encode JPEG")?;
-            }
-            FigureFormat::Pdf => {
-                file.write_all(&convert_to_pdf(svg)?)?;
-            }
+/// Render the figure to the bytes of a file in `format`.
+pub fn render_figure(svg: &str, format: FigureFormat) -> Result<Vec<u8>> {
+    match format {
+        FigureFormat::Svg => Ok(svg.as_bytes().to_vec()),
+        FigureFormat::Png => {
+            let pixels = rasterize(svg, None)?;
+            let (width, height) = (pixels.width(), pixels.height());
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(
+                    &pixels.take_demultiplied(),
+                    width,
+                    height,
+                    ExtendedColorType::Rgba8,
+                )
+                .context("encode PNG")?;
+            Ok(bytes)
         }
-        Ok(())
-    })
-}
-
-pub fn save_text(path: &Path, source: &str) -> Result<()> {
-    save_file(path, |file| {
-        file.write_all(source.as_bytes())?;
-        Ok(())
-    })
-}
-
-/// Finish writing before replacing an existing export.
-fn save_file(
-    path: &Path,
-    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<()>,
-) -> Result<()> {
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    {
-        let mut writer = BufWriter::new(file.as_file_mut());
-        write(&mut writer)?;
-        writer.flush()?;
+        FigureFormat::Jpeg => {
+            let pixels = rasterize(svg, Some(tiny_skia::Color::WHITE))?;
+            let rgb: Vec<u8> = pixels
+                .data()
+                .chunks_exact(4)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            let mut bytes = Vec::new();
+            JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
+                .encode(
+                    &rgb,
+                    pixels.width(),
+                    pixels.height(),
+                    ExtendedColorType::Rgb8,
+                )
+                .context("encode JPEG")?;
+            Ok(bytes)
+        }
+        FigureFormat::Pdf => convert_to_pdf(svg),
     }
-    file.persist(path)?;
-    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
+    crate::file_io::write_atomic(path, &render_figure(svg, format)?)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn save_text(path: &Path, source: &str) -> Result<()> {
+    crate::file_io::write_atomic(path, source.as_bytes())
 }
 
 /// Convert the circuit SVG to a single-page PDF whose page is the SVG's logical size
@@ -178,6 +159,7 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
         use usvg::fontdb::{Database, Family, Query};
 
         let mut fonts = Database::new();
+        #[cfg(not(target_family = "wasm"))]
         fonts.load_system_fonts();
 
         // macOS LastResort supplies placeholders for whole scripts. Let real
@@ -384,6 +366,15 @@ mod tests {
             default.data(),
             "a different bundled family should change the rendered glyphs"
         );
+    }
+
+    #[test]
+    fn render_figure_produces_files_with_the_expected_signatures() {
+        let svg = label_svg(crate::fonts::DEFAULT_FAMILY);
+        assert!(render_figure(&svg, FigureFormat::Svg).unwrap().starts_with(b"<svg"));
+        assert!(render_figure(&svg, FigureFormat::Png).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(render_figure(&svg, FigureFormat::Jpeg).unwrap().starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert!(render_figure(&svg, FigureFormat::Pdf).unwrap().starts_with(b"%PDF"));
     }
 
     #[test]

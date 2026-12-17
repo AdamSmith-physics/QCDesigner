@@ -438,7 +438,7 @@ impl RootView {
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
                 Ok(Ok(Some(path))) => executor.spawn(async move { save_text(&path, &source) })
-                    .await.err().map(|error| error.to_string()),
+                    .await.err().map(|error| format!("{error:#}")),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(error.to_string()),
                 Err(_) => Some("The save dialog closed unexpectedly.".into()),

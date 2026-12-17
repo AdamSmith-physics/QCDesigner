@@ -1,0 +1,83 @@
+{
+  "version": 12,
+  "rows": 3,
+  "columns": 6,
+  "figure": {
+    "gate_size": 40.0,
+    "gate_label_font_size": 16.0,
+    "line_thickness": 2.0,
+    "corner_radius": 4.0,
+    "row_gap": 8.0,
+    "column_gap": 8.0
+  },
+  "text_font": "NewComputerModern10",
+  "math_font": "NewComputerModernMath",
+  "gates": [
+    {
+      "operation": "measurement",
+      "column": 1,
+      "operands": [
+        0
+      ],
+      "label": "",
+      "render_latex": false,
+      "classical_output": false,
+      "meter_output": "end"
+    },
+    {
+      "operation": "reset",
+      "column": 3,
+      "operands": [
+        0
+      ],
+      "label": "0",
+      "render_latex": false
+    },
+    {
+      "operation": "single_qubit",
+      "column": 4,
+      "operands": [
+        0
+      ],
+      "label": "H",
+      "render_latex": false
+    },
+    {
+      "operation": "measurement",
+      "column": 2,
+      "operands": [
+        1
+      ],
+      "label": "",
+      "render_latex": false,
+      "classical_output": false,
+      "meter_output": "quantum"
+    },
+    {
+      "operation": "reset",
+      "column": 4,
+      "operands": [
+        1
+      ],
+      "label": "1",
+      "render_latex": false
+    }
+  ],
+  "wire_labels": [
+    {
+      "text": "q_0",
+      "render_latex": true,
+      "classical": false
+    },
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": false
+    },
+    {
+      "text": "Anc",
+      "render_latex": false,
+      "classical": false
+    }
+  ]
+}
