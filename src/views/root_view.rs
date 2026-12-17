@@ -564,7 +564,16 @@ impl Render for RootView {
                 .overflow_y_scroll()
                 .child(gate_settings_view)
                 .into_any_element(),
-            _ => div().w_full().child(circuit_settings_view).into_any_element(),
+            // Like the gate settings tab, the wrapper scrolls; flex_1/min_h_0 bound its
+            // height so it does not grow to its content and get clipped by the window.
+            _ => div()
+                .id("circuit-settings-scroll")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(circuit_settings_view)
+                .into_any_element(),
         };
 
         div()
@@ -576,7 +585,7 @@ impl Render for RootView {
                     .size_full()
                     .child(titlebar)
                     .child(Separator::horizontal())
-                    .child(
+                    .child(div().w_full().flex_1().min_h_0().child(
                         h_resizable("main")
                             .child(resizable_panel().child(
                                 v_resizable("vertical resize")
@@ -610,7 +619,7 @@ impl Render for RootView {
                                         .child(right_panel)
                                     )
                             )
-                    )
+                    ))
             )
     }
 }
