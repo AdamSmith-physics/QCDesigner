@@ -823,7 +823,7 @@ mod tests {
             (FigureFormat::Jpeg, ImageFormat::Jpeg, 255),
         ] {
             let path = directory.path().join(format.filename());
-            save_figure(&path, &svg, format).unwrap();
+            save_figure(&path, &svg, format, &crate::figure_export::RasterOptions::default()).unwrap();
             let reader = ImageReader::open(path).unwrap().with_guessed_format().unwrap();
             assert_eq!(reader.format(), Some(encoded_format));
             let pixels = reader.decode().unwrap().into_rgba8();

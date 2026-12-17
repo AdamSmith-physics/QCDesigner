@@ -12,10 +12,12 @@ use image::{
 use resvg::{tiny_skia, usvg};
 use svg2pdf::{ConversionOptions, PageOptions};
 
-const RASTER_SCALE: f32 = 2.0;
-const MAX_RASTER_PIXELS: u64 = 16_000_000;
-const MAX_RASTER_DIMENSION: u32 = u16::MAX as u32;
-const JPEG_QUALITY: u8 = 95;
+/// Largest raster export, in total pixels.
+pub const MAX_RASTER_PIXELS: u64 = 16_000_000;
+/// Largest raster export along either side, in pixels.
+pub const MAX_RASTER_DIMENSION: u32 = u16::MAX as u32;
+/// One SVG pixel is one point, so scale 1 is 72 dpi (as in the PDF export).
+pub const BASE_DPI: f32 = 72.0;
 const PLACEHOLDER_FAMILIES: &[&str] = &[".LastResort", "LastResort", "Last Resort"];
 
 #[derive(Clone, Copy)]
@@ -58,12 +60,88 @@ impl FigureFormat {
     }
 }
 
+/// Background behind the figure in a PNG or JPEG export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RasterBackground {
+    /// Alpha 0 outside the ink. JPEG has no alpha and falls back to white.
+    Transparent,
+    Solid([u8; 3]),
+}
+
+impl RasterBackground {
+    pub const WHITE: Self = Self::Solid([255; 3]);
+
+    fn fill_color(self, format: FigureFormat) -> Option<tiny_skia::Color> {
+        match self {
+            Self::Solid([r, g, b]) => Some(tiny_skia::Color::from_rgba8(r, g, b, 255)),
+            Self::Transparent if matches!(format, FigureFormat::Jpeg) => Some(tiny_skia::Color::WHITE),
+            Self::Transparent => None,
+        }
+    }
+}
+
+/// How the figure is rasterized for PNG and JPEG. The default reproduces the
+/// original fixed export: 2x scale, no margin, transparent PNG, white JPEG at quality 95.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RasterOptions {
+    /// Output pixels per SVG pixel.
+    pub scale: f32,
+    pub background: RasterBackground,
+    /// Padding around the figure, in figure units (SVG pixels).
+    pub margin: f32,
+    /// JPEG quality, 1 to 100. Ignored for PNG.
+    pub jpeg_quality: u8,
+}
+
+impl Default for RasterOptions {
+    fn default() -> Self {
+        Self {
+            scale: 2.0,
+            background: RasterBackground::Transparent,
+            margin: 0.0,
+            jpeg_quality: 95,
+        }
+    }
+}
+
+impl RasterOptions {
+    pub fn dpi(&self) -> f32 {
+        self.scale * BASE_DPI
+    }
+
+    /// Pixel size of a `width` by `height` figure exported with these options.
+    pub fn pixel_size(&self, width: f32, height: f32) -> (u32, u32) {
+        let pixels = |length: f32| ((length + 2.0 * self.margin) * self.scale).ceil() as u32;
+        (pixels(width), pixels(height))
+    }
+}
+
+/// Whether a raster of this size is within the export limits.
+pub fn raster_size_allowed(width: u32, height: u32) -> bool {
+    width <= MAX_RASTER_DIMENSION
+        && height <= MAX_RASTER_DIMENSION
+        && u64::from(width) * u64::from(height) <= MAX_RASTER_PIXELS
+}
+
+/// Logical size of the figure SVG, read from its root `width` and `height`.
+pub fn figure_size(svg: &str) -> Result<(f32, f32)> {
+    let document = roxmltree::Document::parse(svg).context("parse circuit SVG")?;
+    let root = document.root_element();
+    let length = |name: &str| {
+        root.attribute(name)
+            .and_then(|value| value.trim_end_matches("px").parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .with_context(|| format!("the circuit SVG has no usable {name}"))
+    };
+    Ok((length("width")?, length("height")?))
+}
+
 /// Render the figure to the bytes of a file in `format`.
-pub fn render_figure(svg: &str, format: FigureFormat) -> Result<Vec<u8>> {
+pub fn render_figure(svg: &str, format: FigureFormat, options: &RasterOptions) -> Result<Vec<u8>> {
     match format {
         FigureFormat::Svg => Ok(svg.as_bytes().to_vec()),
         FigureFormat::Png => {
-            let pixels = rasterize(svg, None)?;
+            let pixels = rasterize(svg, options, format)?;
             let (width, height) = (pixels.width(), pixels.height());
             let mut bytes = Vec::new();
             PngEncoder::new(&mut bytes)
@@ -77,14 +155,14 @@ pub fn render_figure(svg: &str, format: FigureFormat) -> Result<Vec<u8>> {
             Ok(bytes)
         }
         FigureFormat::Jpeg => {
-            let pixels = rasterize(svg, Some(tiny_skia::Color::WHITE))?;
+            let pixels = rasterize(svg, options, format)?;
             let rgb: Vec<u8> = pixels
                 .data()
                 .chunks_exact(4)
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect();
             let mut bytes = Vec::new();
-            JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
+            JpegEncoder::new_with_quality(&mut bytes, options.jpeg_quality.clamp(1, 100))
                 .encode(
                     &rgb,
                     pixels.width(),
@@ -99,8 +177,8 @@ pub fn render_figure(svg: &str, format: FigureFormat) -> Result<Vec<u8>> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
-    crate::file_io::write_atomic(path, &render_figure(svg, format)?)
+pub fn save_figure(path: &Path, svg: &str, format: FigureFormat, options: &RasterOptions) -> Result<()> {
+    crate::file_io::write_atomic(path, &render_figure(svg, format, options)?)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -139,27 +217,29 @@ fn contains_emoji(text: &str) -> bool {
     })
 }
 
-fn rasterize(svg: &str, background: Option<tiny_skia::Color>) -> Result<tiny_skia::Pixmap> {
-    let options = usvg::Options {
+fn rasterize(svg: &str, options: &RasterOptions, format: FigureFormat) -> Result<tiny_skia::Pixmap> {
+    ensure!(
+        options.scale.is_finite() && options.scale > 0.0 && options.margin.is_finite() && options.margin >= 0.0,
+        "the export scale and margin must be positive numbers"
+    );
+    let usvg_options = usvg::Options {
         fontdb: Arc::clone(system_fonts()),
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(svg, &options).context("parse circuit SVG")?;
-    let width = (tree.size().width() * RASTER_SCALE).ceil() as u32;
-    let height = (tree.size().height() * RASTER_SCALE).ceil() as u32;
+    let tree = usvg::Tree::from_str(svg, &usvg_options).context("parse circuit SVG")?;
+    let (width, height) = options.pixel_size(tree.size().width(), tree.size().height());
     ensure!(
-        width <= MAX_RASTER_DIMENSION
-            && height <= MAX_RASTER_DIMENSION
-            && u64::from(width) * u64::from(height) <= MAX_RASTER_PIXELS,
+        raster_size_allowed(width, height),
         "the figure is too large to export as a raster image ({width} × {height} pixels)"
     );
     let mut pixels = tiny_skia::Pixmap::new(width, height).context("allocate raster image")?;
-    if let Some(background) = background {
+    if let Some(background) = options.background.fill_color(format) {
         pixels.fill(background);
     }
+    let offset = options.margin * options.scale;
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE),
+        tiny_skia::Transform::from_row(options.scale, 0.0, 0.0, options.scale, offset, offset),
         &mut pixels.as_mut(),
     );
     Ok(pixels)
@@ -249,7 +329,7 @@ mod tests {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20.25" height="16.125" viewBox="-6 -8 20.25 16.125">
           <rect x="-4" y="-5" width="2" height="3" fill="black"/>
         </svg>"#;
-        let pixels = rasterize(svg, None).unwrap();
+        let pixels = rasterize(svg, &RasterOptions::default(), FigureFormat::Png).unwrap();
         assert_eq!((pixels.width(), pixels.height()), (41, 33));
         assert_eq!(pixels.pixel(4, 6).unwrap().alpha(), 255);
         assert_eq!(pixels.pixel(3, 6).unwrap().alpha(), 0);
@@ -275,7 +355,7 @@ mod tests {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="50">
           <text x="10" y="25" font-family="system-ui, sans-serif" font-size="16">😁</text>
         </svg>"#;
-        let pixels = rasterize(svg, None).unwrap();
+        let pixels = rasterize(svg, &RasterOptions::default(), FigureFormat::Png).unwrap();
         assert!(pixels.pixels().iter().any(|pixel| pixel.alpha() > 0));
     }
 
@@ -287,7 +367,7 @@ mod tests {
         std::fs::write(&path, original).unwrap();
 
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#;
-        let error = save_figure(&path, svg, FigureFormat::Png).unwrap_err();
+        let error = save_figure(&path, svg, FigureFormat::Png, &RasterOptions::default()).unwrap_err();
         assert!(error.to_string().contains("too large"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
@@ -383,8 +463,8 @@ mod tests {
             "the embedded font should be TeX Gyre Heros: {names:?}"
         );
 
-        let heros = rasterize(&svg, Some(tiny_skia::Color::WHITE)).unwrap();
-        let default = rasterize(&label_svg(crate::fonts::DEFAULT_FAMILY), Some(tiny_skia::Color::WHITE)).unwrap();
+        let heros = rasterize(&svg, &white(), FigureFormat::Png).unwrap();
+        let default = rasterize(&label_svg(crate::fonts::DEFAULT_FAMILY), &white(), FigureFormat::Png).unwrap();
         assert!(ink_pixels(&heros) > 0, "the label should draw ink");
         assert_ne!(
             heros.data(),
@@ -396,10 +476,10 @@ mod tests {
     #[test]
     fn render_figure_produces_files_with_the_expected_signatures() {
         let svg = label_svg(crate::fonts::DEFAULT_FAMILY);
-        assert!(render_figure(&svg, FigureFormat::Svg).unwrap().starts_with(b"<svg"));
-        assert!(render_figure(&svg, FigureFormat::Png).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert!(render_figure(&svg, FigureFormat::Jpeg).unwrap().starts_with(&[0xFF, 0xD8, 0xFF]));
-        assert!(render_figure(&svg, FigureFormat::Pdf).unwrap().starts_with(b"%PDF"));
+        assert!(render_figure(&svg, FigureFormat::Svg, &RasterOptions::default()).unwrap().starts_with(b"<svg"));
+        assert!(render_figure(&svg, FigureFormat::Png, &RasterOptions::default()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(render_figure(&svg, FigureFormat::Jpeg, &RasterOptions::default()).unwrap().starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert!(render_figure(&svg, FigureFormat::Pdf, &RasterOptions::default()).unwrap().starts_with(b"%PDF"));
     }
 
     #[test]
@@ -409,7 +489,7 @@ mod tests {
         let original = b"existing export";
         std::fs::write(&path, original).unwrap();
 
-        let error = save_figure(&path, "<svg", FigureFormat::Pdf).unwrap_err();
+        let error = save_figure(&path, "<svg", FigureFormat::Pdf, &RasterOptions::default()).unwrap_err();
         assert!(error.to_string().contains("parse circuit SVG"));
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
@@ -427,5 +507,101 @@ mod tests {
             !text.contains("/FontFile"),
             "emoji text must not rely on an embedded font"
         );
+    }
+
+    fn white() -> RasterOptions {
+        RasterOptions { background: RasterBackground::WHITE, ..RasterOptions::default() }
+    }
+
+    fn decode(bytes: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(bytes).unwrap().into_rgba8()
+    }
+
+    /// A 40 x 20 figure with one black 10 x 10 square at (10, 5).
+    const SQUARE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20">
+      <rect x="10" y="5" width="10" height="10" fill="black"/>
+    </svg>"#;
+
+    #[test]
+    fn transparent_png_has_no_alpha_outside_the_ink() {
+        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions::default()).unwrap();
+        let pixels = decode(&png);
+        assert_eq!(pixels.get_pixel(0, 0)[3], 0);
+        assert_eq!(pixels.get_pixel(50, 10)[3], 0);
+        assert_eq!(pixels.get_pixel(30, 15), &image::Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn white_and_custom_backgrounds_fill_the_canvas() {
+        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &white()).unwrap();
+        assert_eq!(decode(&png).get_pixel(0, 0), &image::Rgba([255, 255, 255, 255]));
+
+        let options = RasterOptions { background: RasterBackground::Solid([18, 52, 86]), ..Default::default() };
+        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap();
+        assert_eq!(decode(&png).get_pixel(0, 0), &image::Rgba([18, 52, 86, 255]));
+    }
+
+    #[test]
+    fn jpeg_treats_transparent_as_white() {
+        let jpeg = render_figure(SQUARE_SVG, FigureFormat::Jpeg, &RasterOptions::default()).unwrap();
+        let corner = *decode(&jpeg).get_pixel(0, 0);
+        assert!(corner.0[..3].iter().all(|&channel| channel >= 250), "{corner:?}");
+    }
+
+    #[test]
+    fn scale_multiplies_the_pixel_dimensions_exactly() {
+        for scale in [1.0, 2.0, 4.0] {
+            let options = RasterOptions { scale, ..Default::default() };
+            let png = render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap();
+            assert_eq!(decode(&png).dimensions(), ((40.0 * scale) as u32, (20.0 * scale) as u32));
+        }
+        let single = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions { scale: 1.0, ..Default::default() }).unwrap());
+        let double = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions::default()).unwrap());
+        assert_eq!(double.dimensions(), (single.width() * 2, single.height() * 2));
+    }
+
+    #[test]
+    fn margin_pads_every_side_and_shifts_the_ink() {
+        let options = RasterOptions { margin: 5.0, scale: 2.0, ..Default::default() };
+        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap();
+        let pixels = decode(&png);
+        // (40 + 10) x (20 + 10) figure units at 2x.
+        assert_eq!(pixels.dimensions(), (100, 60));
+        // The square starts at (10 + 5) * 2 = 30 and (5 + 5) * 2 = 20.
+        assert_eq!(pixels.get_pixel(30, 20)[3], 255);
+        assert_eq!(pixels.get_pixel(29, 20)[3], 0);
+        assert_eq!(pixels.get_pixel(30, 19)[3], 0);
+        assert_eq!(pixels.get_pixel(99, 59)[3], 0);
+
+        let filled = RasterOptions { background: RasterBackground::WHITE, ..options };
+        let pixels = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &filled).unwrap());
+        assert_eq!(pixels.get_pixel(0, 0), &image::Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn higher_jpeg_quality_gives_a_larger_file() {
+        let svg = label_svg(crate::fonts::DEFAULT_FAMILY);
+        let size = |jpeg_quality| {
+            let options = RasterOptions { jpeg_quality, ..Default::default() };
+            render_figure(&svg, FigureFormat::Jpeg, &options).unwrap().len()
+        };
+        assert!(size(95) > size(50));
+        assert!(size(50) > size(5));
+    }
+
+    #[test]
+    fn pixel_size_and_limits_match_what_rasterizing_enforces() {
+        assert_eq!(figure_size(SQUARE_SVG).unwrap(), (40.0, 20.0));
+        let options = RasterOptions { scale: 8.0, margin: 10.0, ..Default::default() };
+        assert_eq!(options.pixel_size(40.0, 20.0), (480, 320));
+        assert!(raster_size_allowed(4000, 4000));
+        assert!(!raster_size_allowed(4001, 4000));
+        assert!(!raster_size_allowed(70_000, 10));
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"/>"#;
+        let ok = RasterOptions { scale: 4.0, ..Default::default() };
+        assert!(render_figure(svg, FigureFormat::Png, &ok).is_ok());
+        let too_big = RasterOptions { scale: 5.0, ..Default::default() };
+        assert!(render_figure(svg, FigureFormat::Png, &too_big).unwrap_err().to_string().contains("too large"));
     }
 }
