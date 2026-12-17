@@ -1,7 +1,8 @@
 name: Web build
 
-# Builds the browser (wasm) bundle and uploads it as an artifact. This workflow
-# never deploys anything and uses no secrets.
+# Builds the browser (wasm) bundle and uploads it as an artifact. Pull requests only
+# build; they never see a secret. The separate deploy job runs only for pushes to main
+# and only when the repository variable DEPLOY_WEB is "true".
 on:
   # Pushes to main run this workflow so its Rust caches can be restored by PR branches.
   push:
@@ -35,6 +36,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  PAGES_REPO: QC-Designer/qc-designer.github.io
   CARGO_TERM_COLOR: always
   WASM_BINDGEN_VERSION: "0.2.130"
 
@@ -64,3 +66,46 @@ jobs:
           path: target/web
           retention-days: 14
           if-no-files-found: error
+
+  deploy:
+    name: Publish to GitHub Pages repo
+    needs: web
+    # Off until the owner sets the repository variable DEPLOY_WEB to "true".
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.DEPLOY_WEB == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    # Keep PAGES_DEPLOY_KEY as a secret of this environment and restrict the environment to
+    # the main branch, so no other ref can read it even if this file is edited on a branch.
+    environment: github-pages
+    concurrency:
+      group: web-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: QCDesigner-web
+          path: site
+      - name: Publish
+        env:
+          DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+          CUSTOM_DOMAIN: ${{ vars.PAGES_CNAME }}
+        run: |
+          set -euo pipefail
+          test -f site/index.html
+          mkdir -p ~/.ssh
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          # GitHub's published ed25519 host key, pinned instead of trusting the first answer.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> ~/.ssh/known_hosts
+          touch site/.nojekyll
+          if [ -n "$CUSTOM_DOMAIN" ]; then printf '%s\n' "$CUSTOM_DOMAIN" > site/CNAME; fi
+          cd site
+          git init -q -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Deploy ${GITHUB_SHA}"
+          # One commit per deploy, replacing history, keeps the public repo small.
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes" \
+            git push --force "git@github.com:${PAGES_REPO}.git" main
