@@ -123,8 +123,9 @@ impl CircuitDocument {
     /// whitespace. An empty name unnames the circuit. Returns false and
     /// changes nothing when the result equals the current name.
     pub fn set_name(&mut self, name: &str) -> bool {
-        let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_NAME_CHARS).collect();
-        let name = name.trim();
+        let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+        let name = name.trim_end();
         if name == self.name {
             return false;
         }

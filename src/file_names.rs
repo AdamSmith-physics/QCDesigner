@@ -101,7 +101,6 @@ pub fn default_file_name(name: &str, kind: FileKind) -> String {
     format!("{}{}", file_stem(name), kind.suffix())
 }
 
-
 /// What the title field must show after the name is committed or an edit is
 /// abandoned: the stored name when the field differs from it (untrimmed text,
 /// text the document rejected or normalised, an abandoned edit), else nothing.
@@ -190,7 +189,7 @@ mod tests {
         assert_eq!(file_stem("nul.tar.gz"), "nul_.tar.gz");
         assert_eq!(file_stem("com10"), "com10");
         assert_eq!(file_stem("x.con"), "x.con");
-        // A name cut to the cap can become a device name.
+        // Long names are cut to the cap without trailing whitespace.
         assert_eq!(file_stem(&format!("{} x", "a".repeat(MAX_STEM_BYTES - 1))).len(), MAX_STEM_BYTES - 1);
     }
 
