@@ -4,6 +4,8 @@ use gpui_kit::{Pixels, px};
 
 pub const PADDING: Pixels = px(16.0);
 pub const NUMBER_INPUT_WIDTH: Pixels = px(120.0);
+/// Width of the circuit name field in the title bar.
+pub const TITLE_NAME_WIDTH: Pixels = px(220.0);
 
 // --- RootView panel sizes ---
 

@@ -10,9 +10,9 @@ use gpui_kit::component::{
     h_flex, v_flex, 
     button::*, 
     menu::{DropdownMenu as _, PopupMenuItem},
+    input::{Escape, Input, InputEvent, InputState},
     tab::*,
     separator::Separator,
-    label::Label,
     tooltip::Tooltip,
     resizable::{
         h_resizable, resizable_panel, v_resizable
@@ -22,6 +22,7 @@ use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, Cir
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
 use crate::figure_export::FigureFormat;
+use crate::file_names::{FileKind, default_file_name};
 #[cfg(not(target_family = "wasm"))]
 use crate::figure_export::{save_figure, save_text};
 use crate::project_file::Project;
@@ -49,6 +50,8 @@ pub struct RootView {
     gate_settings_view: Entity<GateSettingsView>,
 
     circuit: Entity<Circuit>,
+    /// Title-bar editor for the circuit name; the document holds the committed name.
+    name_input: Entity<InputState>,
     project_path: Option<PathBuf>,
     saved_project: Project,
     file_action_pending: bool,
@@ -56,6 +59,7 @@ pub struct RootView {
     // Private fields
     active_tab_ix: usize,
     focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl RootView {
@@ -113,9 +117,19 @@ impl RootView {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
+        let initial_name = circuit.read(cx).document().name().to_string();
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(constants::titlebar::TITLE_PLACEHOLDER)
+                .default_value(initial_name)
+        });
+        let subscriptions = vec![cx.subscribe_in(&name_input, window, Self::on_name_event)];
+
         let saved_project = Project::capture(circuit.read(cx).document());
         Self {
             focus_handle,
+            name_input,
+            _subscriptions: subscriptions,
             circuit,
             project_path: None,
             saved_project,
@@ -147,6 +161,11 @@ impl RootView {
     }
 
     fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // While the name field has focus, an undo that the field itself did not take would
+        // change the circuit and then overwrite the text being typed.
+        if self.name_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
         let changed = self.circuit.update(cx, |circuit, cx| {
             let changed = if undo { circuit.undo(cx) } else { circuit.redo(cx) };
             if changed {
@@ -156,8 +175,70 @@ impl RootView {
         });
         if changed {
             self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
+            self.sync_name_input(window, cx);
             cx.notify();
         }
+    }
+
+    /// Commit edits still sitting in a text field, so a save or export sees them.
+    fn commit_pending_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_name(window, cx);
+    }
+
+    /// Enter commits the name and returns focus to the editor; blur commits it too.
+    fn on_name_event(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::PressEnter { .. } => {
+                self.commit_name(window, cx);
+                window.focus(&self.focus_handle, cx);
+            }
+            InputEvent::Blur => self.commit_name(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Write the name field to the document as one undo step, then show the
+    /// stored (trimmed, single-line) name. Empty unnames the circuit.
+    fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.name_input.read(cx).value().to_string();
+        let changed = self.circuit.update(cx, |circuit, cx| {
+            let changed = circuit.set_name(&text);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        self.sync_name_input(window, cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Show the document's name in the field, unless it already does.
+    fn sync_name_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.circuit.read(cx).document().name().to_string();
+        if self.name_input.read(cx).value().as_ref() != name.as_str() {
+            self.name_input.update(cx, |input, cx| input.set_value(name, window, cx));
+        }
+    }
+
+    /// Escape abandons the edit: restore the stored name and leave the field.
+    fn cancel_name_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_name_input(window, cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// Default file name offered for `kind`: the circuit's name, or `circuit.*`
+    /// when it has none. An unnamed project that was opened keeps its file's name.
+    fn default_name(&self, kind: FileKind, cx: &App) -> String {
+        let name = self.circuit.read(cx).document().name();
+        if name.is_empty() && kind == FileKind::Project {
+            if let Some(file) = self.project_path.as_deref().and_then(|path| path.file_name()).and_then(|file| file.to_str()) {
+                return file.to_string();
+            }
+        }
+        default_file_name(name, kind)
     }
 
     /// Switch the bottom panel between gate and circuit settings.
@@ -178,7 +259,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         self.file_action_pending = true;
 
         let project = Project::capture(self.circuit.read(cx).document());
@@ -188,13 +269,10 @@ impl RootView {
         {
             let _ = choose_destination;
             self.file_action_pending = false;
-            let name = self.project_path.as_deref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
-                .unwrap_or("circuit.qcd");
+            let name = self.default_name(FileKind::Project, cx);
             match project.to_bytes() {
                 Ok(bytes) => {
-                    crate::web_files::download(name, crate::web_files::PROJECT_MIME, &bytes);
+                    crate::web_files::download(&name, crate::web_files::PROJECT_MIME, &bytes);
                     self.saved_project = project;
                     cx.notify();
                 }
@@ -204,11 +282,14 @@ impl RootView {
         }
 
         #[cfg(not(target_family = "wasm"))]
-        self.write_project_to_path(project, choose_destination, window, cx);
+        {
+            let default_name = self.default_name(FileKind::Project, cx);
+            self.write_project_to_path(project, choose_destination, default_name, window, cx);
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn write_project_to_path(&mut self, project: Project, choose_destination: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn write_project_to_path(&mut self, project: Project, choose_destination: bool, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
         let mut path = self.project_path.clone();
         let picker = (choose_destination || path.is_none()).then(|| {
@@ -218,11 +299,7 @@ impl RootView {
                 .filter(|directory| !directory.as_os_str().is_empty())
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            let filename = current
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or("circuit.qcd");
-            cx.prompt_for_new_path(&directory, Some(filename))
+            cx.prompt_for_new_path(&directory, Some(&default_name))
         });
         let executor = cx.background_executor().clone();
 
@@ -261,7 +338,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         self.file_action_pending = true;
 
         let root = cx.entity().downgrade();
@@ -383,6 +460,7 @@ impl RootView {
             cx.notify();
         });
         self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
+        self.sync_name_input(window, cx);
         cx.notify();
     }
 
@@ -399,7 +477,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         let label = format.label();
         let svg = match self.circuit_view.read(cx).export_svg(window, cx) {
             Ok(svg) => svg,
@@ -414,7 +492,7 @@ impl RootView {
         #[cfg(target_family = "wasm")]
         {
             match crate::figure_export::render_figure(&svg, format) {
-                Ok(bytes) => crate::web_files::download(format.filename(), format.mime(), &bytes),
+                Ok(bytes) => crate::web_files::download(&self.default_name(format.into(), cx), format.mime(), &bytes),
                 Err(error) => window.push_notification(
                     Notification::new().message(format!("Could not save {label}: {error:#}")),
                     cx,
@@ -423,15 +501,18 @@ impl RootView {
             return;
         }
         #[cfg(not(target_family = "wasm"))]
-        self.save_figure_to_path(svg, format, label, window, cx);
+        {
+            let default_name = self.default_name(format.into(), cx);
+            self.save_figure_to_path(svg, format, label, default_name, window, cx);
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, label: &'static str, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
-        let selection = crate::export_dialog::prompt(window, cx, &directory, format.filename());
+        let selection = crate::export_dialog::prompt(window, cx, &directory, &default_name);
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
@@ -459,7 +540,7 @@ impl RootView {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         let source = match crate::quantikz_export::export_quantikz(self.circuit.read(cx).document()) {
             Ok(source) => source,
             Err(error) => {
@@ -470,14 +551,14 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, "circuit.tex", "LaTeX", window, cx);
+        self.save_source(source, FileKind::Latex, "LaTeX", window, cx);
     }
 
     fn export_tikz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         let source = match self.circuit_view.read(cx).export_tikz(window, cx) {
             Ok(source) => source,
             Err(error) => {
@@ -488,14 +569,14 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, "circuit-tikz.tex", "TikZ", window, cx);
+        self.save_source(source, FileKind::Tikz, "TikZ", window, cx);
     }
 
     fn export_openqasm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_action_pending {
             return;
         }
-        self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
+        self.commit_pending_edits(window, cx);
         let source = match crate::qasm_export::export_openqasm(self.circuit.read(cx).document()) {
             Ok(source) => source,
             Err(error) => {
@@ -506,20 +587,21 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, "circuit.qasm", "OpenQASM 3", window, cx);
+        self.save_source(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
     }
 
     /// Ask where to save exported text and write it there, reporting failures.
-    fn save_source(&mut self, source: String, default_name: &str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_source(&mut self, source: String, kind: FileKind, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let default_name = self.default_name(kind, cx);
         #[cfg(target_family = "wasm")]
         {
             let _ = (label, window);
-            crate::web_files::download(default_name, crate::web_files::TEXT_MIME, source.as_bytes());
+            crate::web_files::download(&default_name, crate::web_files::TEXT_MIME, source.as_bytes());
             cx.notify();
             return;
         }
         #[cfg(not(target_family = "wasm"))]
-        self.save_source_to_path(source, default_name, label, window, cx);
+        self.save_source_to_path(source, &default_name, label, window, cx);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -551,7 +633,28 @@ impl RootView {
         }).detach();
     }
 
-    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The circuit name as an input that reads like a label until hovered or
+    /// focused. It is the one part of the title bar that does not drag the window.
+    fn render_name_field(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
+        div()
+            .id("circuit-name")
+            .w(dimensions::TITLE_NAME_WIDTH)
+            .flex_shrink_0()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(if focused { cx.theme().ring } else { gpui::transparent_black() })
+            .hover(|style| style.bg(cx.theme().muted.opacity(0.5)))
+            // Keep a click or double-click in the field from reaching the title bar's
+            // own handling (maximise on double-click).
+            .on_click(|_, _, cx| cx.stop_propagation())
+            // Escape reaches the field as the input's own action, ahead of any key-down handler.
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_name_edit(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ExitFullscreen, window, cx| this.cancel_name_edit(window, cx)))
+            .child(Input::new(&self.name_input).appearance(false).bordered(false).small())
+    }
+
+    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project_path = self.project_path.as_ref().map(|path| {
             SharedString::from(path.to_string_lossy().into_owned())
         });
@@ -561,7 +664,7 @@ impl RootView {
             .overflow_hidden()
             .px(dimensions::PADDING)
             .gap_2()
-            .child(Label::new(constants::titlebar::TITLE_PLACEHOLDER).flex_shrink_0())
+            .child(self.render_name_field(window, cx))
             .when_some(project_path, |title, path| {
                 title.child(
                     // Stretch the text to the path column's resolved width.
@@ -669,8 +772,8 @@ impl RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let titlebar = self.render_titlebar(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
         let gate_selector_view = self.gate_selector_view.clone();

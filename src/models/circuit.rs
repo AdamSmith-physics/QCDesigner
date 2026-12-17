@@ -244,6 +244,16 @@ impl Circuit {
         }
     }
 
+    /// Sets the circuit name as one undo step. Returns whether it changed.
+    pub fn set_name(&mut self, name: &str) -> bool {
+        let before = self.document.clone();
+        let changed = self.document.set_name(name);
+        if changed {
+            self.record(before);
+        }
+        changed
+    }
+
     pub fn set_text_font(&mut self, name: &str, cx: &mut App) {
         let before = self.document.clone();
         if self.document.set_text_font(name) {
