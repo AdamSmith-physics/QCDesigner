@@ -19,8 +19,8 @@ Out of scope: GitHub Pages deploy, size optimisation, File System Access API (pe
 
 ## Acceptance criteria
 
-- [ ] `cargo +1.100.1 test --release --locked < /dev/null` passes; desktop code paths unchanged (existing tests still pass, none removed).
-- [ ] The web build (`scripts/build-web.sh <dir>`) compiles with `cargo +nightly-2026-10-31 ... --target wasm32-unknown-unknown`, and the web CI job passes.
+- [x] `cargo +1.100.1 test --release --locked < /dev/null` passes; desktop code paths unchanged (existing tests still pass, none removed).
+- [x] The web build (`scripts/build-web.sh <dir>`) compiles with `cargo +nightly-2026-10-31 ... --target wasm32-unknown-unknown`, and the web CI job passes.
 - [ ] In a browser: Save downloads a `.qcd` that the desktop app and the web Open both load back to the same circuit; Open of a corrupt file shows an error notification and leaves the current circuit untouched.
 - [ ] Each export format downloads a non-empty file with the right extension; SVG/LaTeX/TikZ/OpenQASM contents match what desktop produces for the same circuit (same code path).
 - [ ] Where pure logic is added (file names, MIME types), it has unit tests runnable natively.

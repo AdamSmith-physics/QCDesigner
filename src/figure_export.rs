@@ -45,6 +45,7 @@ impl FigureFormat {
         }
     }
 
+    #[cfg(any(test, target_family = "wasm"))]
     pub const fn mime(self) -> &'static str {
         match self {
             Self::Svg => "image/svg+xml",

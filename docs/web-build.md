@@ -29,6 +29,9 @@ Open http://localhost:8000 in a recent Chrome or Edge (WebGPU is required). The 
 ## Known gaps
 
 - Files: Open uses a file picker and Save and every Export download a file (there is no persistent path, so Save always downloads, named after the opened file). The File System Access API, drag and drop and unsaved-change prompts on closing the tab are not implemented. PNG, JPEG and PDF export use only the bundled fonts on the web (no system fonts), so text in fonts that are not bundled falls back to the bundled sans.
+- Save marks the circuit as saved as soon as the download starts, so if you cancel the browser's own save prompt the editor still treats the work as saved (and Open will not warn about discarding changes).
+- Open relies on the browser's `cancel` event on the file input. In a browser without it, cancelling the dialog leaves Open, Save and Export disabled until the page is reloaded.
+- Some browsers may append `.json` or `.txt` to downloaded `.qcd`, `.tex` or `.qasm` files; only Chrome has been tried.
 - The bundle is large (about 70 MB raw before compression); no size optimisation has been done.
 - Only Chrome with WebGPU has been tried. Firefox, Safari, touch, high-DPI and clipboard are untested.
 - `web/fonts/IBMPlexSans-Regular.ttf` is a placeholder for the system UI font that the web platform expects.
