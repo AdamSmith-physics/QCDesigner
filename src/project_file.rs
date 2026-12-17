@@ -1,4 +1,5 @@
 //! Versioned, editable circuit documents.
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
@@ -379,17 +380,6 @@ impl Project {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn write(&self, path: &Path) -> Result<()> {
         crate::file_io::write_atomic(path, &self.to_bytes()?)
-    }
-
-    /// Browsers have no file system; opening and saving projects is a follow-up task.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn read(_path: &Path) -> Result<CircuitDocument> {
-        anyhow::bail!("opening files is not available on the web yet")
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn write(&self, _path: &Path) -> Result<()> {
-        anyhow::bail!("saving files is not available on the web yet")
     }
 }
 
