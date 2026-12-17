@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 use gpui_kit::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement,
+    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
     LayoutId, Pixels, SharedString, Size, Style, TransformationMatrix, Window,
 };
 
@@ -115,21 +115,6 @@ impl SvgInlineElement {
             height,
             color: color.into(),
         }
-    }
-}
-
-/// `IntoElement` is GPUI's "type-erased element factory" trait.
-///
-/// Implementing it for `SvgInlineElement` (with `Element = Self`) means the
-/// struct is *already* its own element — no conversion or wrapping is needed.
-/// This satisfies GPUI's `child()` / `into_any_element()` call sites that
-/// accept `impl IntoElement`.
-impl IntoElement for SvgInlineElement {
-    type Element = Self;
-
-    /// Return self unchanged — no allocation or conversion required.
-    fn into_element(self) -> Self {
-        self
     }
 }
 

@@ -167,7 +167,7 @@ fn cnot_parts(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotPa
 }
 
 /// A closed circular path built from two half-arcs.
-fn circle_path(mut builder: PathBuilder, circle: LogicalCircle) -> Option<Path<Pixels>> {
+fn circle_path(mut builder: PathBuilder, circle: LogicalCircle) -> Option<Path> {
     let (cx, cy) = circle.center;
     let r = circle.radius;
     let radii = point(px(r), px(r));

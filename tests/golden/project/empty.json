@@ -1,0 +1,28 @@
+{
+  "version": 12,
+  "rows": 2,
+  "columns": 2,
+  "figure": {
+    "gate_size": 40.0,
+    "gate_label_font_size": 16.0,
+    "line_thickness": 2.0,
+    "corner_radius": 4.0,
+    "row_gap": 8.0,
+    "column_gap": 8.0
+  },
+  "text_font": "NewComputerModern10",
+  "math_font": "NewComputerModernMath",
+  "gates": [],
+  "wire_labels": [
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": false
+    },
+    {
+      "text": "",
+      "render_latex": false,
+      "classical": false
+    }
+  ]
+}

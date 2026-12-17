@@ -3,3 +3,4 @@ src/assets/fonts/TeXGyre-LICENSE.txt -whitespace
 src/assets/fonts/STIXTwo-LICENSE.txt -whitespace
 tests/golden/svg/*.svg text eol=lf
 tests/golden/qasm/*.qasm text eol=lf
+tests/golden/project/*.json text eol=lf

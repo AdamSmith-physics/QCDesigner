@@ -20,6 +20,8 @@ mod export_dialog;
 mod quantikz_export;
 mod qasm_export;
 mod project_file;
+#[cfg(not(target_family = "wasm"))]
+mod file_io;
 mod fonts;
 mod theme;
 
@@ -63,7 +65,8 @@ fn main() {
                         let view = _cx.new(|cx| RootView::new(_window, cx));
                         // This first level on the window, should be a Root.
                         _cx.new(|cx| Root::new(view, _window, cx))
-                    })?;
+                    })
+                    .await?;
 
                 window.update(cx, |_, window, _| {
                     window.activate_window();
