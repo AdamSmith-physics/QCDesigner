@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=QCDesigner
+GenericName=Quantum circuit designer
+Comment=Quantum circuit diagram designer
+Exec=QCDesigner
+Icon=QCDesigner
+Terminal=false
+Categories=Education;Science;Physics;
+StartupWMClass=QCDesigner

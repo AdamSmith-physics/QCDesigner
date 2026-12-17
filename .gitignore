@@ -18,6 +18,9 @@ debug
 *.icondb
 .Thumb
 Icon
+# The app icon artwork lives in assets/icon (case-insensitive match on macOS).
+!/assets/icon/
+!/assets/icon/**
 .config
 .networkup
 Spotlight-V100
