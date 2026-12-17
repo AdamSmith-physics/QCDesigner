@@ -19,11 +19,11 @@ PNG and JPEG export currently write with fixed settings (see `src/figure_export.
 
 ## Acceptance criteria
 
-- [ ] PNG export offers transparent / white / custom backgrounds; a transparent PNG has alpha 0 outside the ink (test with a decoded pixel).
-- [ ] 2× scale gives exactly twice the pixel dimensions (test); margin adds the expected pixels (test); JPEG respects quality (larger file at higher quality for a nontrivial figure) if supported.
-- [ ] Over-limit sizes are prevented in the dialog with a clear message.
-- [ ] Defaults give the same bytes as before (existing tests unchanged).
-- [ ] `cargo +1.100.1 test --release --locked` passes; `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown` passes.
+- [x] PNG export offers transparent / white / custom backgrounds; a transparent PNG has alpha 0 outside the ink (test with a decoded pixel).
+- [x] 2× scale gives exactly twice the pixel dimensions (test); margin adds the expected pixels (test); JPEG respects quality (larger file at higher quality for a nontrivial figure) if supported.
+- [x] Over-limit sizes are prevented in the dialog with a clear message.
+- [x] Defaults give the same bytes as before (existing tests unchanged).
+- [x] `cargo +1.100.1 test --release --locked` passes; `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown` passes.
 
 ## Verification
 
@@ -32,3 +32,11 @@ Run cargo with `--locked` and `< /dev/null`. Run the native app (record PID, sto
 ## Risks and implementation notes
 
 Other tasks in flight edit `src/app.rs` (menus) and the circuit model/canvas; keep `root_view.rs` edits to the export handler and a new dialog module. JPEG quality may need a different encoder than the current one.
+
+## Implementation notes
+
+- The JPEG default quality is 95, not 90, so that defaults stay byte-identical to the previous fixed export. The dialog opens at 95.
+- The figure SVG has no background rectangle, so a transparent-background SVG already works. SVG and PDF background options remain out of scope.
+- DPI only sets the pixel size: 1x is 72 dpi (one SVG pixel is one point, as in the PDF export), so 2x is 144 dpi. The encoders write no DPI metadata.
+- JPEG quality is supported by the existing encoder (`JpegEncoder::new_with_quality`); no encoder change was needed.
+- Options are remembered per format (PNG, JPEG) for the session only.

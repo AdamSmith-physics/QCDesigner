@@ -33,8 +33,9 @@ enum BackgroundChoice {
 
 /// Parse `#rgb`, `#rrggbb` or the same without `#`.
 pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
-    let digits = text.trim().trim_start_matches('#');
-    if !digits.is_ascii() {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&digits[range], 16).ok();
@@ -50,13 +51,21 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
 
 /// Parse a margin in figure units: a finite, non-negative number within range.
 pub fn parse_margin(text: &str) -> Option<f32> {
-    let value = text.trim().parse::<f32>().ok()?;
+    let text = text.trim();
+    if text.starts_with(['-', '+']) {
+        return None;
+    }
+    let value = text.parse::<f32>().ok()?;
     (value.is_finite() && (0.0..=MAX_MARGIN).contains(&value)).then_some(value)
 }
 
 /// Parse a JPEG quality from 1 to 100.
 pub fn parse_quality(text: &str) -> Option<u8> {
-    text.trim().parse::<u8>().ok().filter(|quality| (1..=100).contains(quality))
+    let text = text.trim();
+    if !text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u8>().ok().filter(|quality| (1..=100).contains(quality))
 }
 
 /// Message for a raster of `width` by `height` pixels that exceeds the export limits.
@@ -130,14 +139,9 @@ impl ExportOptionsView {
         }
     }
 
-    fn on_input_event(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_input_event(&mut self, _: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => {
-                if self.confirm(window, cx) {
-                    window.close_dialog(cx);
-                }
-            }
             _ => {}
         }
     }
@@ -330,9 +334,19 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let view = cx.new(|cx| ExportOptionsView::new(format, figure_size, initial, on_confirm, window, cx));
+    // Focus the first field once, so Escape and Enter reach the dialog.
+    let first_focus = std::cell::Cell::new(true);
+    let focus_target = view.read(cx).margin_input.clone();
     let title = format!("Export {}", format.label());
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_focus.replace(false) {
+            use gpui_kit::Focusable as _;
+            focus_target.focus_handle(cx).focus(window, cx);
+        }
         let for_ok = view.clone();
         dialog
             .title(title.clone())
@@ -360,7 +374,7 @@ mod tests {
         assert_eq!(parse_hex_color("#ff8000"), Some([255, 128, 0]));
         assert_eq!(parse_hex_color(" 123456 "), Some([0x12, 0x34, 0x56]));
         assert_eq!(parse_hex_color("#f80"), Some([255, 136, 0]));
-        for bad in ["", "#", "#12", "#12345", "#gggggg", "#1234567", "#ééé"] {
+        for bad in ["", "#", "#12", "#12345", "#gggggg", "#1234567", "#ééé", "##fff", "+12345", "#+fff", "#-12345"] {
             assert_eq!(parse_hex_color(bad), None, "{bad}");
         }
     }
@@ -369,12 +383,12 @@ mod tests {
     fn margin_and_quality_reject_out_of_range_values() {
         assert_eq!(parse_margin("12.5"), Some(12.5));
         assert_eq!(parse_margin("0"), Some(0.0));
-        for bad in ["", "-1", "abc", "inf", "NaN", "20000"] {
+        for bad in ["", "-1", "-0", "+5", "abc", "inf", "NaN", "20000"] {
             assert_eq!(parse_margin(bad), None, "{bad}");
         }
         assert_eq!(parse_quality("90"), Some(90));
         assert_eq!(parse_quality("1"), Some(1));
-        for bad in ["0", "101", "-3", "9.5", ""] {
+        for bad in ["0", "101", "-3", "+90", "9.5", ""] {
             assert_eq!(parse_quality(bad), None, "{bad}");
         }
     }
@@ -424,5 +438,62 @@ mod tests {
             });
         }).unwrap();
         assert_eq!(confirmed.borrow().len(), 2);
+    }
+
+    /// Open the dialog in a window with a dialog layer. Returns how many times the
+    /// confirm callback ran.
+    fn open_in_test(cx: &mut ::gpui::TestAppContext, scale: f32) -> (&mut ::gpui::VisualTestContext, Rc<std::cell::Cell<usize>>) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            gpui_kit::component::Root::new(host, window, cx)
+        });
+        cx.simulate_resize(size(px(1000.0), px(800.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let count = Rc::new(std::cell::Cell::new(0));
+        let counter = count.clone();
+        cx.update(|window, cx| {
+            let on_confirm: Confirm = Rc::new(move |_, _, _| counter.set(counter.get() + 1));
+            let initial = RasterOptions { scale, ..Default::default() };
+            open(FigureFormat::Png, (1000.0, 1000.0), initial, on_confirm, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, count)
+    }
+
+    #[::gpui::test]
+    fn enter_in_a_field_confirms_exactly_once_and_closes(cx: &mut ::gpui::TestAppContext) {
+        let (cx, count) = open_in_test(cx, 2.0);
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(count.get(), 1);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+    }
+
+    #[::gpui::test]
+    fn enter_with_invalid_options_does_nothing_and_keeps_the_dialog(cx: &mut ::gpui::TestAppContext) {
+        // 1000 x 1000 at 8x exceeds the pixel limit.
+        let (cx, count) = open_in_test(cx, 8.0);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0);
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    }
+
+    #[::gpui::test]
+    fn escape_cancels_without_confirming(cx: &mut ::gpui::TestAppContext) {
+        let (cx, count) = open_in_test(cx, 2.0);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(count.get(), 0);
+        cx.update(|window, cx| assert!(!window.has_active_dialog(cx)));
     }
 }

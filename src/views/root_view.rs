@@ -482,7 +482,7 @@ impl RootView {
      // --- Titlebar ---
 
     fn export_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
