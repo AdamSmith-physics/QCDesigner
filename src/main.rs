@@ -16,12 +16,15 @@ mod tikz_export;
 #[cfg(test)]
 mod test_circuits;
 mod figure_export;
+#[cfg(not(target_family = "wasm"))]
 mod export_dialog;
 mod quantikz_export;
 mod qasm_export;
 mod project_file;
 #[cfg(not(target_family = "wasm"))]
 mod file_io;
+#[cfg(target_family = "wasm")]
+mod web_files;
 mod fonts;
 mod theme;
 

@@ -28,7 +28,7 @@ Open http://localhost:8000 in a recent Chrome or Edge (WebGPU is required). The 
 
 ## Known gaps
 
-- Open, save and export do nothing useful yet: Export reports "saving files is not available on the web yet".
+- Files: Open uses a file picker and Save and every Export download a file (there is no persistent path, so Save always downloads, named after the opened file). The File System Access API, drag and drop and unsaved-change prompts on closing the tab are not implemented. PNG, JPEG and PDF export use only the bundled fonts on the web (no system fonts), so text in fonts that are not bundled falls back to the bundled sans.
 - The bundle is large (about 70 MB raw before compression); no size optimisation has been done.
 - Only Chrome with WebGPU has been tried. Firefox, Safari, touch, high-DPI and clipboard are untested.
 - `web/fonts/IBMPlexSans-Regular.ttf` is a placeholder for the system UI font that the web platform expects.

@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -19,7 +21,9 @@ use gpui_kit::component::{
 use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, CircuitView };
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
-use crate::figure_export::{FigureFormat, save_figure, save_text};
+use crate::figure_export::FigureFormat;
+#[cfg(not(target_family = "wasm"))]
+use crate::figure_export::{save_figure, save_text};
 use crate::project_file::Project;
 use anyhow::{Context as _, Result};
 
@@ -177,8 +181,35 @@ impl RootView {
         self.circuit_settings_view.update(cx, |settings, cx| settings.commit_wire_label(window, cx));
         self.file_action_pending = true;
 
-        let root = cx.entity().downgrade();
         let project = Project::capture(self.circuit.read(cx).document());
+
+        // Browsers cannot write to a path: Save always downloads the file.
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = choose_destination;
+            self.file_action_pending = false;
+            let name = self.project_path.as_deref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("circuit.qcd");
+            match project.to_bytes() {
+                Ok(bytes) => {
+                    crate::web_files::download(name, crate::web_files::PROJECT_MIME, &bytes);
+                    self.saved_project = project;
+                    cx.notify();
+                }
+                Err(error) => Self::show_file_error("save project", &error, window, cx),
+            }
+            return;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        self.write_project_to_path(project, choose_destination, window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn write_project_to_path(&mut self, project: Project, choose_destination: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let root = cx.entity().downgrade();
         let mut path = self.project_path.clone();
         let picker = (choose_destination || path.is_none()).then(|| {
             let current = path.as_deref();
@@ -234,15 +265,29 @@ impl RootView {
         self.file_action_pending = true;
 
         let root = cx.entity().downgrade();
+        // The browser's file dialog must start inside this click's call stack.
+        #[cfg(target_family = "wasm")]
+        let picker = crate::web_files::choose_file(".qcd");
+        #[cfg(not(target_family = "wasm"))]
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Open circuit project".into()),
         });
+        #[cfg(not(target_family = "wasm"))]
         let executor = cx.background_executor().clone();
 
         window.spawn(cx, async move |cx| {
+            #[cfg(target_family = "wasm")]
+            let result: Result<Option<(PathBuf, CircuitDocument)>> = async {
+                let Some((name, bytes)) = picker.await.context("The open dialog closed unexpectedly")? else {
+                    return Ok(None);
+                };
+                let document = Project::from_bytes(&bytes)?;
+                Ok(Some((PathBuf::from(name), document)))
+            }.await;
+            #[cfg(not(target_family = "wasm"))]
             let result: Result<_> = async {
                 let Some(path) = picker.await.context("The open dialog closed unexpectedly")??
                     .and_then(|paths| paths.into_iter().next())
@@ -366,6 +411,23 @@ impl RootView {
                 return;
             }
         };
+        #[cfg(target_family = "wasm")]
+        {
+            match crate::figure_export::render_figure(&svg, format) {
+                Ok(bytes) => crate::web_files::download(format.filename(), format.mime(), &bytes),
+                Err(error) => window.push_notification(
+                    Notification::new().message(format!("Could not save {label}: {error:#}")),
+                    cx,
+                ),
+            }
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.save_figure_to_path(svg, format, label, window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
@@ -449,6 +511,19 @@ impl RootView {
 
     /// Ask where to save exported text and write it there, reporting failures.
     fn save_source(&mut self, source: String, default_name: &str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (label, window);
+            crate::web_files::download(default_name, crate::web_files::TEXT_MIME, source.as_bytes());
+            cx.notify();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.save_source_to_path(source, default_name, label, window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_source_to_path(&mut self, source: String, default_name: &str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
@@ -524,6 +599,34 @@ impl RootView {
                     .px(dimensions::PADDING)
                     .h_full()
                     .flex_shrink_0()
+                    .when(cfg!(target_family = "wasm"), |actions| {
+                        // The web build has no native menu bar, so file actions live here.
+                        let open = cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_project(window, cx);
+                        });
+                        let save = cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.save_project(window, cx);
+                        });
+                        actions
+                            .child(
+                                Button::new("open project")
+                                    .small()
+                                    .label("Open")
+                                    .tooltip("Open a .qcd project from your computer")
+                                    .with_variant(ButtonVariant::Ghost)
+                                    .on_click(open),
+                            )
+                            .child(
+                                Button::new("save project")
+                                    .small()
+                                    .label("Save")
+                                    .tooltip("Download this circuit as a .qcd project")
+                                    .with_variant(ButtonVariant::Ghost)
+                                    .on_click(save),
+                            )
+                    })
                     .child(
                         Button::new("theme toggle")
                             .small()

@@ -1,5 +1,6 @@
 //! Save the standalone circuit SVG, rasterize it for PNG and JPEG export, or convert it to a vector PDF.
 
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -41,6 +42,15 @@ impl FigureFormat {
             Self::Png => "circuit.png",
             Self::Jpeg => "circuit.jpg",
             Self::Pdf => "circuit.pdf",
+        }
+    }
+
+    pub const fn mime(self) -> &'static str {
+        match self {
+            Self::Svg => "image/svg+xml",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Pdf => "application/pdf",
         }
     }
 }
@@ -93,17 +103,6 @@ pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
 #[cfg(not(target_family = "wasm"))]
 pub fn save_text(path: &Path, source: &str) -> Result<()> {
     crate::file_io::write_atomic(path, source.as_bytes())
-}
-
-/// Browsers have no file system; exporting is a follow-up task.
-#[cfg(target_family = "wasm")]
-pub fn save_figure(_path: &Path, _svg: &str, _format: FigureFormat) -> Result<()> {
-    anyhow::bail!("saving files is not available on the web yet")
-}
-
-#[cfg(target_family = "wasm")]
-pub fn save_text(_path: &Path, _source: &str) -> Result<()> {
-    anyhow::bail!("saving files is not available on the web yet")
 }
 
 /// Convert the circuit SVG to a single-page PDF whose page is the SVG's logical size
@@ -228,6 +227,19 @@ fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_have_matching_extensions_and_mime_types() {
+        let expected = [
+            (FigureFormat::Svg, "circuit.svg", "image/svg+xml"),
+            (FigureFormat::Png, "circuit.png", "image/png"),
+            (FigureFormat::Jpeg, "circuit.jpg", "image/jpeg"),
+            (FigureFormat::Pdf, "circuit.pdf", "application/pdf"),
+        ];
+        for (format, name, mime) in expected {
+            assert_eq!((format.filename(), format.mime()), (name, mime));
+        }
+    }
 
     #[test]
     fn rasterize_scales_fractional_dimensions_and_negative_origin() {
