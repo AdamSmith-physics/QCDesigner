@@ -123,8 +123,19 @@ fn parse_angle(label: &str) -> Result<f64, String> {
         owned = owned.replace(from, to);
     }
     rest = &owned;
+    let numeric = |c: char| c.is_ascii_digit() || c == '.';
+    let chars: Vec<char> = rest.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_whitespace() && i > 0 && numeric(chars[i - 1]) {
+            if let Some(&next) = chars[i..].iter().find(|c| !c.is_whitespace()) {
+                if numeric(next) {
+                    return Err(format!("has the angle \"{}\", which has a space inside a number", label.trim()));
+                }
+            }
+        }
+    }
     text.extend(rest.chars().filter(|c| !c.is_whitespace()));
-    let mut parser = Parser { chars: text.chars().collect(), at: 0 };
+    let mut parser = Parser { chars: text.chars().collect(), at: 0, depth: 0 };
     let value = parser.expression().map_err(|why| format!("has the angle \"{}\", which {why}", label.trim()))?;
     if parser.at != parser.chars.len() {
         return Err(format!("has the angle \"{}\", which is not a plain number of radians", label.trim()));
@@ -138,9 +149,12 @@ fn parse_angle(label: &str) -> Result<f64, String> {
 struct Parser {
     chars: Vec<char>,
     at: usize,
+    depth: usize,
 }
 
 const NOT_NUMERIC: &str = "is not a plain number of radians";
+const AMBIGUOUS: &str = "is ambiguous after a division; write 1/(2π) or 1/2*π";
+const MAX_DEPTH: usize = 64;
 
 impl Parser {
     fn peek(&self) -> Option<char> {
@@ -156,7 +170,21 @@ impl Parser {
         }
     }
 
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MAX_DEPTH {
+            return Err("is nested too deeply".into());
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
     fn expression(&mut self) -> Result<f64, String> {
+        self.nested(Self::sum)
+    }
+
+    fn sum(&mut self) -> Result<f64, String> {
         let mut value = self.term()?;
         loop {
             if self.eat('+') {
@@ -171,12 +199,18 @@ impl Parser {
 
     fn term(&mut self) -> Result<f64, String> {
         let mut value = self.unary()?;
+        let mut divided = false;
         loop {
             if self.eat('*') {
                 value *= self.unary()?;
+                divided = false;
             } else if self.eat('/') {
                 value /= self.unary()?;
+                divided = true;
             } else if matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '.' | 'π' | '(' | '\\')) {
+                if divided {
+                    return Err(AMBIGUOUS.into());
+                }
                 value *= self.power()?;
             } else {
                 return Ok(value);
@@ -185,6 +219,10 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<f64, String> {
+        self.nested(Self::signed)
+    }
+
+    fn signed(&mut self) -> Result<f64, String> {
         if self.eat('-') {
             Ok(-self.unary()?)
         } else if self.eat('+') {
@@ -258,6 +296,9 @@ impl Parser {
                     while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                         self.at += 1;
                     }
+                    if self.peek() == Some('.') {
+                        return Err(NOT_NUMERIC.into());
+                    }
                 }
                 let number: String = self.chars[start..self.at].iter().collect();
                 number.parse().map_err(|_| NOT_NUMERIC.to_string())
@@ -320,6 +361,7 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
             out.push_str(&format!("# Classical bit {index} is circuit wire {} (counted from 1).\n", wire + 1));
         }
     }
+    out.push_str("# Qiskit's measurement count bitstrings are little-endian: the rightmost character is classical bit 0.\n");
     out.push_str("from qiskit import QuantumCircuit\n\n");
     out.push_str(&format!("qc = QuantumCircuit({qubits}, {bits})\n"));
     if !body.is_empty() {
@@ -547,6 +589,29 @@ mod tests {
         assert!(parse_angle("1+").is_err());
         assert!(parse_angle("(1").is_err());
         assert_eq!(float(2.0), "2.0");
+        // Implicit products after a division are ambiguous.
+        for label in ["1/2π", r"a/2\pi", "1/π2", "4/2 π"] {
+            assert!(parse_angle(label).is_err(), "{label}");
+        }
+        assert!(parse_angle("1/2π").unwrap_err().contains("1/2π"));
+        assert_eq!(parse_angle("1/(2π)").unwrap(), 1.0 / (2.0 * std::f64::consts::PI));
+        assert_eq!(parse_angle("π/2").unwrap(), std::f64::consts::FRAC_PI_2);
+        assert_eq!(parse_angle("2π/3").unwrap(), 2.0 * std::f64::consts::PI / 3.0);
+        assert_eq!(parse_angle("1/2*π").unwrap(), std::f64::consts::FRAC_PI_2);
+        // Whitespace never joins two numbers.
+        for label in ["2 3", "2 .5", "1.5 2", "1e5 3"] {
+            assert!(parse_angle(label).is_err(), "{label}");
+        }
+        assert_eq!(parse_angle(" 2 π ").unwrap(), 2.0 * std::f64::consts::PI);
+        assert!(parse_angle("1 + 2").is_ok());
+        // An exponent may not be followed by a fraction.
+        assert!(parse_angle("1e5.3").is_err());
+        assert_eq!(parse_angle("1e5").unwrap(), 100000.0);
+        // Deep nesting is an error, not a stack overflow.
+        let deep = format!("{}1{}", "(".repeat(5000), ")".repeat(5000));
+        assert!(parse_angle(&deep).unwrap_err().contains("too deeply"));
+        assert!(parse_angle(&"-".repeat(5000)).is_err());
+        assert!(parse_angle(&format!("{}1{}", "(".repeat(30), ")".repeat(30))).is_ok());
     }
 
     #[test]
