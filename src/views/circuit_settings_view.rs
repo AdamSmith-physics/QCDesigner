@@ -589,8 +589,9 @@ impl Render for CircuitSettingsView {
 
         v_flex()
             .p_2()
+            .pb_6()
             .gap_2()
-            .size_full()
+            .w_full()
             .items_center()
             .child(
                 h_flex()
@@ -697,7 +698,7 @@ impl Render for CircuitSettingsView {
                     .justify_center()
                     .min_w(dimensions::NUMBER_INPUT_WIDTH)
                     .child(NumberInput::new(&self.column_gap_input).small())
-            ).overflow_y_scrollbar()
+            )
     }
 }
 

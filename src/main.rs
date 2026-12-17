@@ -55,7 +55,13 @@ fn main() {
             cx.on_window_closed(|cx, _window_id| cx.quit()).detach();  // close app when closing the window.
 
             cx.spawn(async move |cx| {
-                let window_options = TitleBar::window_options();
+                let mut window_options = TitleBar::window_options();
+                // Below this height the resizable panels are squeezed under their own
+                // minimum sizes and their content is clipped.
+                window_options.window_min_size = Some(gpui::size(
+                    gpui::px(720.),
+                    gpui::px(520.),
+                ));
 
                 let window = cx
                     .open_window(window_options, |_window, _cx| {
