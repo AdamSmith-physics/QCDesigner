@@ -10,6 +10,7 @@ dependencies = [
  "base64 0.23.1",
  "block2 0.6.2",
  "comemo",
+ "console_error_panic_hook",
  "futures-channel",
  "gpui",
  "gpui-kit",
@@ -31,6 +32,7 @@ dependencies = [
  "typst-layout",
  "typst-render",
  "typst-svg",
+ "wasm-bindgen",
 ]
 
 [[package]]

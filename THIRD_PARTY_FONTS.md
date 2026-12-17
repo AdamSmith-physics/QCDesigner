@@ -13,6 +13,7 @@ QCDesigner bundles the following fonts. Each is listed with its own licence. The
 | TeX Gyre Termes (Times-style) | `src/assets/fonts/texgyretermes-regular.otf` | https://www.gust.org.pl/projects/e-foundry/tex-gyre/termes (Bogusław Jackowski, Janusz M. Nowacki) | GUST Font License (`src/assets/fonts/TeXGyre-LICENSE.txt`) |
 | TeX Gyre Pagella (Palatino-style) | `src/assets/fonts/texgyrepagella-regular.otf` | https://www.gust.org.pl/projects/e-foundry/tex-gyre/pagella (Bogusław Jackowski, Janusz M. Nowacki, Piotr Pianowski, Piotr Strzelczyk; Vietnamese glyphs by Han The Thanh) | GUST Font License (`src/assets/fonts/TeXGyre-LICENSE.txt`) |
 | Inter Regular | `src/assets/fonts/Inter-Regular.otf` | https://github.com/rsms/inter | SIL Open Font License 1.1 (`src/assets/fonts/Inter-LICENSE.txt`) |
+| IBM Plex Sans Regular (web build only: stand-in for the system UI font) | `web/fonts/IBMPlexSans-Regular.ttf` | https://github.com/IBM/plex (IBM Corp.), copied unmodified from the gpui-component repository | SIL Open Font License 1.1 (`web/fonts/OFL.txt`, a combined notice that includes the IBM Plex copyright) |
 
 The GUST Font License is an instance of the LaTeX Project Public License, version 1.3c (LPPL 1.3c, http://www.latex-project.org/lppl.txt). See https://www.gust.org.pl/projects/e-foundry/licenses.
 `NewCM-LICENSE.txt` is GUST Font License version 1.0 (22 June 2009). `TeXGyre-LICENSE.txt` is the copy of the GUST Font License shipped with TeX Live 2025, which is the preliminary 2006 text of the same licence.
