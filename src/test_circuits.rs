@@ -51,6 +51,7 @@ fn bell() -> CircuitDocument {
     let mut doc = CircuitDocument::new(2, 3).unwrap();
     doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
     doc.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
+    doc.set_name("Bell pair");
     doc
 }
 

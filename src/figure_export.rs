@@ -36,6 +36,8 @@ impl FigureFormat {
         }
     }
 
+    /// Default file name of an unnamed circuit.
+    #[cfg(test)]
     pub const fn filename(self) -> &'static str {
         match self {
             Self::Svg => "circuit.svg",

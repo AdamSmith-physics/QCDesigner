@@ -1,0 +1,174 @@
+//! Default file names derived from the circuit name.
+
+use crate::figure_export::FigureFormat;
+
+/// Stem used when the circuit has no name, or nothing usable is left of it.
+pub const FALLBACK_STEM: &str = "circuit";
+
+/// Longest stem in bytes. File systems limit a name to 255 bytes, and this
+/// leaves room for the extension and a `-tikz` suffix.
+const MAX_STEM_BYTES: usize = 100;
+
+/// Names Windows reserves, with or without an extension, in any case.
+const RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// The kinds of file the editor offers to save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Project,
+    Svg,
+    Png,
+    Jpeg,
+    Pdf,
+    Latex,
+    Tikz,
+    OpenQasm,
+}
+
+impl FileKind {
+    /// Text that follows the stem, including the extension.
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::Project => ".qcd",
+            Self::Svg => ".svg",
+            Self::Png => ".png",
+            Self::Jpeg => ".jpg",
+            Self::Pdf => ".pdf",
+            Self::Latex => ".tex",
+            Self::Tikz => "-tikz.tex",
+            Self::OpenQasm => ".qasm",
+        }
+    }
+}
+
+impl From<FigureFormat> for FileKind {
+    fn from(format: FigureFormat) -> Self {
+        match format {
+            FigureFormat::Svg => Self::Svg,
+            FigureFormat::Png => Self::Png,
+            FigureFormat::Jpeg => Self::Jpeg,
+            FigureFormat::Pdf => Self::Pdf,
+        }
+    }
+}
+
+/// Turn a circuit name into a stem that is safe on Windows, macOS and Linux.
+///
+/// Path separators, characters Windows forbids and control characters become
+/// `_` (tabs and line breaks become spaces). Leading and trailing dots and spaces are trimmed, the length is capped
+/// and Windows device names are avoided. Falls back to `circuit` when nothing
+/// is left.
+pub fn file_stem(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| match c {
+            // Tabs and line breaks read as spaces, so ones at the ends are trimmed.
+            c if c.is_whitespace() && c.is_control() => ' ',
+            c if c.is_control() || "/\\:*?\"<>|".contains(c) => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = replaced.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let mut end = trimmed.len().min(MAX_STEM_BYTES);
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let capped = trimmed[..end].trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if capped.is_empty() {
+        return FALLBACK_STEM.to_string();
+    }
+    // `CON.txt` is as reserved as `CON`, so test the part before the first dot.
+    let base = capped.split('.').next().unwrap_or(capped).trim_end();
+    if RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(base)) {
+        return format!("{capped}_");
+    }
+    capped.to_string()
+}
+
+/// Default file name for `kind`, such as `my circuit.svg`.
+pub fn default_file_name(name: &str, kind: FileKind) -> String {
+    format!("{}{}", file_stem(name), kind.suffix())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_names_are_kept() {
+        assert_eq!(file_stem("Bell pair"), "Bell pair");
+        assert_eq!(file_stem("teleport-v2_final"), "teleport-v2_final");
+    }
+
+    #[test]
+    fn empty_or_unusable_names_fall_back() {
+        for name in ["", "   ", ".", "...", " . . ", "\t\n"] {
+            assert_eq!(file_stem(name), "circuit", "{name:?}");
+        }
+    }
+
+    #[test]
+    fn separators_and_reserved_characters_are_replaced() {
+        assert_eq!(file_stem("a/b\\c"), "a_b_c");
+        assert_eq!(file_stem("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(file_stem(r#"a:b*c?d"e<f>g|h"#), "a_b_c_d_e_f_g_h");
+        assert_eq!(file_stem("tab\there\nnew\0nul"), "tab here new_nul");
+        assert_eq!(file_stem("///"), "___");
+    }
+
+    #[test]
+    fn dots_and_spaces_are_trimmed_at_both_ends() {
+        assert_eq!(file_stem("  .hidden. "), "hidden");
+        assert_eq!(file_stem("name. ."), "name");
+        assert_eq!(file_stem("v1.2"), "v1.2");
+    }
+
+    #[test]
+    fn windows_device_names_are_avoided() {
+        assert_eq!(file_stem("con"), "con_");
+        assert_eq!(file_stem("NUL"), "NUL_");
+        assert_eq!(file_stem("com1.final"), "com1.final_");
+        assert_eq!(file_stem("console"), "console");
+    }
+
+    #[test]
+    fn unicode_is_kept_and_the_cap_respects_characters() {
+        assert_eq!(file_stem("Schrödinger — 猫"), "Schrödinger — 猫");
+        let long = "é".repeat(200);
+        let stem = file_stem(&long);
+        assert!(stem.len() <= MAX_STEM_BYTES);
+        assert_eq!(stem, "é".repeat(MAX_STEM_BYTES / 2));
+        assert_eq!(file_stem(&"a".repeat(300)).len(), MAX_STEM_BYTES);
+        // A cut that lands on a space does not leave it trailing.
+        let spaced = format!("{} b", "a".repeat(MAX_STEM_BYTES - 1));
+        assert_eq!(file_stem(&spaced), "a".repeat(MAX_STEM_BYTES - 1));
+    }
+
+    #[test]
+    fn default_names_use_the_stem_and_kind() {
+        let expected = [
+            (FileKind::Project, "Bell.qcd"),
+            (FileKind::Svg, "Bell.svg"),
+            (FileKind::Png, "Bell.png"),
+            (FileKind::Jpeg, "Bell.jpg"),
+            (FileKind::Pdf, "Bell.pdf"),
+            (FileKind::Latex, "Bell.tex"),
+            (FileKind::Tikz, "Bell-tikz.tex"),
+            (FileKind::OpenQasm, "Bell.qasm"),
+        ];
+        for (kind, name) in expected {
+            assert_eq!(default_file_name("Bell", kind), name);
+        }
+        assert_eq!(default_file_name("", FileKind::Tikz), "circuit-tikz.tex");
+        assert_eq!(default_file_name("", FileKind::Project), "circuit.qcd");
+    }
+
+    #[test]
+    fn figure_formats_map_to_their_kinds() {
+        assert_eq!(default_file_name("x", FigureFormat::Jpeg.into()), "x.jpg");
+        assert_eq!(default_file_name("", FigureFormat::Pdf.into()), FigureFormat::Pdf.filename());
+    }
+}

@@ -19,11 +19,11 @@ Out of scope: renaming files on disk, a new menu, multi-document support.
 
 ## Acceptance criteria
 
-- [ ] The circuit name can be edited in the title bar on desktop and web builds, and survives Save then Open.
-- [ ] Default file names in desktop dialogs and web downloads use the sanitised name; an empty name gives today's `circuit.*` names.
-- [ ] A project file from before this change still loads; a golden test pins the new format.
-- [ ] Unit tests cover sanitising (separators, reserved characters, length, empty, only dots/spaces, unicode).
-- [ ] `cargo +1.100.1 test --release --locked < /dev/null` passes; `cargo +nightly-2026-10-31 check --release --locked --target wasm32-unknown-unknown < /dev/null` passes; the web build still builds with `scripts/build-web.sh`.
+- [x] The circuit name can be edited in the title bar on desktop and web builds, and survives Save then Open.
+- [x] Default file names in desktop dialogs and web downloads use the sanitised name; an empty name gives today's `circuit.*` names.
+- [x] A project file from before this change still loads; a golden test pins the new format.
+- [x] Unit tests cover sanitising (separators, reserved characters, length, empty, only dots/spaces, unicode).
+- [x] `cargo +1.100.1 test --release --locked < /dev/null` passes; `cargo +nightly-2026-10-31 check --release --locked --target wasm32-unknown-unknown < /dev/null` passes; the web build still builds with `scripts/build-web.sh`.
 
 ## Verification
 
@@ -34,3 +34,10 @@ Out of scope: renaming files on disk, a new menu, multi-document support.
 - Keep wasm-specific code behind `cfg(target_family = "wasm")`. Always run cargo with `< /dev/null` and `--locked`.
 - The text input in the title bar must not steal keyboard shortcuts while not focused (the editor uses key contexts; see `EDITOR_CONTEXT` in `src/app.rs`) and must keep the title bar draggable.
 - Project format changes need a version constant and a version gate like the existing `*_VERSION` constants in `src/project_file.rs`.
+
+## Implementation notes
+
+- The name lives in `CircuitDocument::name` and in the project file as `name` (version 13; older files open unnamed, and a name in a file older than 13 is rejected like other gated fields). It is part of `Project::capture`, so editing it marks the document unsaved, and `Circuit::set_name` records one undo step.
+- Title bar: the name is an always-present borderless `Input` that looks like a label until hovered or focused. This avoids click-versus-window-drag ambiguity; only the field itself does not drag, the rest of the bar still does. Enter or blur commits (trimmed, line breaks become spaces), Escape restores the stored name, and an empty name shows the "Circuit Title" placeholder. Save, Open and every export commit a pending edit first. Undo and Redo and Open refresh the field.
+- `project_path` still shows the opened file's full path, muted, beside the name. The two are independent: the name is document data, the path is where the file lives. Opening a legacy file does not copy its file name into the circuit name.
+- File names: `src/file_names.rs` turns the name into a stem (`/ \ : * ? " < > |` and control characters become `_`, tabs and line breaks become spaces, dots and spaces trimmed, 100 byte cap on a character boundary, Windows device names get a trailing `_`, empty gives `circuit`). Web Save and exports always use it. Desktop Save As and the export dialogs offer it; plain desktop Save still overwrites the current path. An unnamed project opened from a file keeps offering that file's name for Save As and the web Save, as before.

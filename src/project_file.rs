@@ -29,13 +29,18 @@ const CONNECTOR_LABEL_VERSION: u32 = 11;
 /// `meter_output` to a measurement (`classical_output` is still written for the
 /// quantum and classical cases) and the `reset` operation.
 const WIRE_LIFETIME_VERSION: u32 = 12;
-const VERSION: u32 = WIRE_LIFETIME_VERSION;
+/// The circuit name. Version 13 adds `name`; older files lack it and open unnamed.
+const NAME_VERSION: u32 = 13;
+const VERSION: u32 = NAME_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
     version: u32,
     rows: usize,
     columns: usize,
+    /// Circuit name. Absent in files saved before version 13, which open unnamed.
+    #[serde(default)]
+    name: String,
     figure: RenderSettings,
     /// Family name of the plain-text label font. Absent in files saved before
     /// the font was configurable, which open with the bundled default.
@@ -99,6 +104,7 @@ impl Project {
             version: VERSION,
             rows: document.rows(),
             columns: document.columns(),
+            name: document.name().to_string(),
             figure: document.render_settings,
             text_font: document.text_font().to_string(),
             math_font: document.math_font().to_string(),
@@ -182,6 +188,9 @@ impl Project {
             );
         }
         document.render_settings = figure;
+        ensure!(self.name.is_empty() || self.version >= NAME_VERSION, "name needs project version {NAME_VERSION}");
+        ensure!(!self.name.contains(['\r', '\n']), "Invalid name: contains a line break");
+        document.set_name(&self.name);
         ensure!(!self.text_font.trim().is_empty(), "Invalid text font: name is empty");
         document.set_text_font(&self.text_font);
         ensure!(!self.math_font.trim().is_empty(), "Invalid math font: name is empty");
@@ -452,6 +461,39 @@ mod tests {
     }
 
     #[test]
+    fn name_round_trips_and_older_files_open_unnamed() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("named.qcd");
+        let mut original = CircuitDocument::new(2, 2).unwrap();
+        assert!(original.set_name("Teleport: v2 \u{2014} \u{732b}"));
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        assert_eq!(Project::read(&path).unwrap().name(), "Teleport: v2 \u{2014} \u{732b}");
+        let stored = serde_json::to_value(&expected).unwrap();
+        assert_eq!(stored["version"], NAME_VERSION);
+        assert_eq!(stored["name"], "Teleport: v2 \u{2014} \u{732b}");
+
+        // A version 12 file has no name field and opens unnamed.
+        let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        legacy["version"] = serde_json::json!(WIRE_LIFETIME_VERSION);
+        legacy.as_object_mut().unwrap().remove("name");
+        let document = Project::from_bytes(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(document.name(), "");
+
+        // A name in a file that predates the field is damage, not data.
+        legacy["name"] = serde_json::json!("Early");
+        let error = Project::from_bytes(&serde_json::to_vec(&legacy).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("needs project version 13"), "{error:#}");
+
+        // A name with a line break cannot come from the editor.
+        let mut broken = serde_json::to_value(&expected).unwrap();
+        broken["name"] = serde_json::json!("two\nlines");
+        let error = Project::from_bytes(&serde_json::to_vec(&broken).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("line break"), "{error:#}");
+    }
+
+    #[test]
     fn text_font_round_trips_and_legacy_files_open_with_the_default() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
@@ -461,7 +503,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().text_font(), "Serif");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], VERSION);
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
         legacy.as_object_mut().unwrap().remove("text_font");
@@ -490,7 +532,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().math_font(), "STIX Two Math");
-        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(serde_json::to_value(&expected).unwrap()["version"], VERSION);
         assert_eq!(serde_json::to_value(&expected).unwrap()["math_font"], "STIX Two Math");
 
         let mut legacy = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
@@ -560,7 +602,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["control_count"], 2);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
     }
@@ -575,7 +617,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["operation"], "swap");
         assert!(stored["gates"][0].get("control_count").is_none());
         let reopened = Project::read(&path).unwrap();
@@ -604,7 +646,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["operation"], "cz");
         assert_eq!(stored["gates"][1]["operation"], "controlled_phase");
         assert!(stored["gates"][0].get("control_count").is_none());
@@ -658,7 +700,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["connection_style"], "wire_breaks");
         assert_eq!(stored["gates"][1]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -685,7 +727,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["operands"], serde_json::json!([0, 2, 4]));
         assert_eq!(stored["gates"][0]["connection_style"], "connection_markers");
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -707,7 +749,7 @@ mod tests {
         let expected = Project::capture(&original);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["swap_style"], "crossing");
         assert_eq!(stored["gates"][1]["swap_style"], "cross");
         let reopened = Project::read(&path).unwrap();
@@ -769,7 +811,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
         let mut legacy = stored.clone();
         legacy["version"] = serde_json::json!(7);
@@ -794,7 +836,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["classical_output"], false);
         assert_eq!(stored["wire_labels"][1]["classical"], true);
         assert_eq!(Project::capture(&Project::read(&path).unwrap()), expected);
@@ -833,7 +875,7 @@ mod tests {
         expected.write(&path).unwrap();
 
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         // The routed measurement stores its destination wire; the plain gate does not.
         assert_eq!(stored["gates"][0]["result_wire"], 2);
         assert!(stored["gates"][1].get("result_wire").is_none());
@@ -1340,7 +1382,7 @@ mod tests {
         let expected = Project::capture(&document);
         expected.write(&path).unwrap();
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(stored["version"], WIRE_LIFETIME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["gates"][0]["meter_output"], "end");
         assert_eq!(stored["gates"][0]["classical_output"], false);
         assert_eq!(stored["gates"][1]["operation"], "reset");

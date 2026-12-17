@@ -20,6 +20,7 @@ pub struct CircuitDocument {
     gates: Vec<Gate>,
     wire_labels: Vec<WireLabel>,
     pub render_settings: RenderSettings,
+    name: String,
     text_font: String,
     math_font: String,
     /// Set only while loading a saved file, whose gates may sit after a
@@ -101,10 +102,30 @@ impl CircuitDocument {
             gates: Vec::new(),
             wire_labels: vec![WireLabel::default(); rows],
             render_settings: RenderSettings::default(),
+            name: String::new(),
             text_font: crate::utils::defaults::render_settings::TEXT_FONT.to_string(),
             math_font: crate::utils::defaults::render_settings::MATH_FONT.to_string(),
             lenient: false,
         })
+    }
+
+    /// The circuit's name, shown in the title bar and used as the default file
+    /// name. Empty when the circuit is unnamed.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Sets the name, trimmed of surrounding whitespace and with line breaks
+    /// replaced by spaces. An empty name unnames the circuit. Returns false and
+    /// changes nothing when the result equals the current name.
+    pub fn set_name(&mut self, name: &str) -> bool {
+        let name = name.replace(['\r', '\n'], " ");
+        let name = name.trim();
+        if name == self.name {
+            return false;
+        }
+        self.name = name.to_string();
+        true
     }
 
     /// Family name of the font used for plain-text labels.
@@ -793,6 +814,20 @@ mod tests {
         doc.remove(blocker).unwrap();
         doc.set_operands(target, vec![4], 0).unwrap();
         assert_eq!(doc.gate_span(doc.gate(target).unwrap()), 0..=4);
+    }
+
+    #[test]
+    fn name_is_trimmed_single_line_and_reports_changes() {
+        let mut doc = CircuitDocument::default();
+        assert_eq!(doc.name(), "");
+        assert!(!doc.set_name("   "));
+        assert!(doc.set_name("  Bell pair \n"));
+        assert_eq!(doc.name(), "Bell pair");
+        assert!(!doc.set_name("Bell pair"));
+        assert!(doc.set_name("a\r\nb"));
+        assert_eq!(doc.name(), "a  b");
+        assert!(doc.set_name(""));
+        assert_eq!(doc.name(), "");
     }
 
     #[test]

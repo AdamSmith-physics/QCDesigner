@@ -1,7 +1,8 @@
 {
-  "version": 12,
+  "version": 13,
   "rows": 3,
   "columns": 5,
+  "name": "",
   "figure": {
     "gate_size": 40.0,
     "gate_label_font_size": 16.0,

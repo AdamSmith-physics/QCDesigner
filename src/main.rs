@@ -16,6 +16,7 @@ mod tikz_export;
 #[cfg(test)]
 mod test_circuits;
 mod figure_export;
+mod file_names;
 #[cfg(not(target_family = "wasm"))]
 mod export_dialog;
 mod quantikz_export;
