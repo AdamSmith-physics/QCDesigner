@@ -101,6 +101,14 @@ pub fn default_file_name(name: &str, kind: FileKind) -> String {
     format!("{}{}", file_stem(name), kind.suffix())
 }
 
+
+/// What the title field must show after the name is committed or an edit is
+/// abandoned: the stored name when the field differs from it (untrimmed text,
+/// text the document rejected or normalised, an abandoned edit), else nothing.
+pub fn name_field_correction<'a>(shown: &str, stored: &'a str) -> Option<&'a str> {
+    (shown != stored).then_some(stored)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +172,29 @@ mod tests {
     }
 
     #[test]
+    fn every_other_control_character_is_replaced_and_the_rest_of_the_name_is_kept() {
+        assert_eq!(file_stem("a\u{7}b\u{1b}c\u{7f}d\u{85}e"), "a_b_c_d e");
+        assert_eq!(file_stem("\u{7}"), "_");
+        assert_eq!(file_stem("a\r\nb"), "a  b");
+    }
+
+    #[test]
+    fn invisible_characters_on_their_own_do_not_leave_an_empty_stem() {
+        assert_eq!(file_stem("\u{202e}"), "_");
+        assert_eq!(file_stem("\u{2066}x\u{2069}"), "_x_");
+    }
+
+    #[test]
+    fn device_names_are_matched_before_the_first_dot_only() {
+        assert_eq!(file_stem("aux .txt"), "aux_ .txt");
+        assert_eq!(file_stem("nul.tar.gz"), "nul_.tar.gz");
+        assert_eq!(file_stem("com10"), "com10");
+        assert_eq!(file_stem("x.con"), "x.con");
+        // A name cut to the cap can become a device name.
+        assert_eq!(file_stem(&format!("{} x", "a".repeat(MAX_STEM_BYTES - 1))).len(), MAX_STEM_BYTES - 1);
+    }
+
+    #[test]
     fn default_names_use_the_stem_and_kind() {
         let expected = [
             (FileKind::Project, "Bell.qcd"),
@@ -186,5 +217,18 @@ mod tests {
     fn figure_formats_map_to_their_kinds() {
         assert_eq!(default_file_name("x", FigureFormat::Jpeg.into()), "x.jpg");
         assert_eq!(default_file_name("", FigureFormat::Pdf.into()), FigureFormat::Pdf.filename());
+    }
+
+    #[test]
+    fn the_name_field_is_corrected_only_when_it_differs_from_the_stored_name() {
+        assert_eq!(name_field_correction("Bell", "Bell"), None);
+        assert_eq!(name_field_correction("", ""), None);
+        // Surrounding whitespace is trimmed away on commit.
+        assert_eq!(name_field_correction("  Bell ", "Bell"), Some("Bell"));
+        // An abandoned edit restores the stored name, and an emptied field an existing one.
+        assert_eq!(name_field_correction("Draft", "Bell"), Some("Bell"));
+        assert_eq!(name_field_correction("", "Bell"), Some("Bell"));
+        // Whitespace only unnames the circuit, and the field empties.
+        assert_eq!(name_field_correction("   ", ""), Some(""));
     }
 }
