@@ -161,6 +161,11 @@ impl RootView {
     }
 
     fn step_history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // While the name field has focus, an undo that the field itself did not take would
+        // change the circuit and then overwrite the text being typed.
+        if self.name_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
         let changed = self.circuit.update(cx, |circuit, cx| {
             let changed = if undo { circuit.undo(cx) } else { circuit.redo(cx) };
             if changed {

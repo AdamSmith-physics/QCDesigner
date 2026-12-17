@@ -11,9 +11,16 @@ const MAX_STEM_BYTES: usize = 100;
 
 /// Names Windows reserves, with or without an extension, in any case.
 const RESERVED: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "COM\u{b9}", "COM\u{b2}", "COM\u{b3}", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+    "LPT8", "LPT9", "LPT\u{b9}", "LPT\u{b2}", "LPT\u{b3}",
 ];
+
+/// Invisible formatting characters (bidi overrides and isolates, zero-width marks, byte order
+/// mark) that could make a file name display with a different extension.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
 
 /// The kinds of file the editor offers to save.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +74,7 @@ pub fn file_stem(name: &str) -> String {
         .map(|c| match c {
             // Tabs and line breaks read as spaces, so ones at the ends are trimmed.
             c if c.is_whitespace() && c.is_control() => ' ',
-            c if c.is_control() || "/\\:*?\"<>|".contains(c) => '_',
+            c if c.is_control() || is_invisible_format(c) || "/\\:*?\"<>|".contains(c) => '_',
             c => c,
         })
         .collect();
@@ -82,8 +89,9 @@ pub fn file_stem(name: &str) -> String {
     }
     // `CON.txt` is as reserved as `CON`, so test the part before the first dot.
     let base = capped.split('.').next().unwrap_or(capped).trim_end();
-    if RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(base)) {
-        return format!("{capped}_");
+    if RESERVED.iter().any(|reserved| reserved.to_uppercase() == base.to_uppercase()) {
+        // The underscore goes right after the device name, so `con.final` is not still `con.`.
+        return format!("{base}_{}", &capped[base.len()..]);
     }
     capped.to_string()
 }
@@ -130,8 +138,16 @@ mod tests {
     fn windows_device_names_are_avoided() {
         assert_eq!(file_stem("con"), "con_");
         assert_eq!(file_stem("NUL"), "NUL_");
-        assert_eq!(file_stem("com1.final"), "com1.final_");
+        assert_eq!(file_stem("com1.final"), "com1_.final");
+        assert_eq!(file_stem("Lpt0"), "Lpt0_");
+        assert_eq!(file_stem("COM\u{b2}.x"), "COM\u{b2}_.x");
         assert_eq!(file_stem("console"), "console");
+    }
+
+    #[test]
+    fn invisible_format_characters_are_replaced() {
+        assert_eq!(file_stem("report\u{202e}gnp.exe"), "report_gnp.exe");
+        assert_eq!(file_stem("a\u{200b}b\u{feff}c"), "a_b_c");
     }
 
     #[test]
