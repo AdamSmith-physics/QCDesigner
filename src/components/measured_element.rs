@@ -41,11 +41,6 @@ impl MeasuredElement {
     }
 }
 
-impl IntoElement for MeasuredElement {
-    type Element = Self;
-    fn into_element(self) -> Self { self }
-}
-
 impl Element for MeasuredElement {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

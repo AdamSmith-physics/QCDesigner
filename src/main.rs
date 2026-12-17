@@ -62,7 +62,8 @@ fn main() {
                         let view = _cx.new(|cx| RootView::new(_window, cx));
                         // This first level on the window, should be a Root.
                         _cx.new(|cx| Root::new(view, _window, cx))
-                    })?;
+                    })
+                    .await?;
 
                 window.update(cx, |_, window, _| {
                     window.activate_window();

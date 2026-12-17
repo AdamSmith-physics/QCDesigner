@@ -32,11 +32,22 @@ pub fn text_input_focused(window: &Window) -> bool {
     window.context_stack().iter().any(|context| context.contains("Input"))
 }
 
+/// GPUI 0.3 no longer parses the `secondary-` alias in static bindings, so the
+/// platform modifier is spelled out (Cmd on macOS, Ctrl elsewhere).
+#[cfg(target_os = "macos")]
+const UNDO_KEYS: &str = "cmd-z";
+#[cfg(not(target_os = "macos"))]
+const UNDO_KEYS: &str = "ctrl-z";
+#[cfg(target_os = "macos")]
+const REDO_KEYS: &str = "cmd-shift-z";
+#[cfg(not(target_os = "macos"))]
+const REDO_KEYS: &str = "ctrl-shift-z";
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("Escape", ExitFullscreen, None),
-        KeyBinding::new("secondary-z", Undo, None),
-        KeyBinding::new("secondary-shift-z", Redo, None),
+        KeyBinding::new(UNDO_KEYS, Undo, None),
+        KeyBinding::new(REDO_KEYS, Redo, None),
         // A focused text input's own bindings win, but they pass the key on when
         // there is nothing to delete (Backspace at the start), so the handler
         // also checks `text_input_focused`.
