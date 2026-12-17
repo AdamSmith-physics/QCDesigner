@@ -1,10 +1,7 @@
 use gpui_kit::*;
 use gpui_kit::component::Root;
 
-#[cfg(not(target_family = "wasm"))]
-use crate::figure_export::FigureFormat;
-#[cfg(not(target_family = "wasm"))]
-use crate::utils::constants;
+use crate::views::ExportKind;
 use crate::views::RootView;
 
 // --- Actions ---
@@ -36,40 +33,63 @@ actions!(
     ]
 );
 
+/// Each export action next to the format it runs, so a menu entry's label and
+/// behaviour cannot drift apart.
+macro_rules! export_actions {
+    ($($action:ident => $kind:ident),* $(,)?) => {
+        fn register_exports(cx: &mut App) {
+            $(cx.on_action(|_: &$action, cx| {
+                with_root(cx, |view, window, cx| view.export_as(ExportKind::$kind, window, cx))
+            });)*
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        fn export_menu_items() -> Vec<MenuItem> {
+            vec![$(MenuItem::action(ExportKind::$kind.label(), $action)),*]
+        }
+    };
+}
+
+export_actions!(
+    ExportSvg => Svg,
+    ExportPng => Png,
+    ExportJpeg => Jpeg,
+    ExportPdf => Pdf,
+    ExportLatex => Latex,
+    ExportTikz => Tikz,
+    ExportOpenqasm => Openqasm,
+);
+
 /// Where the Help menu sends the user.
 const HELP_URL: &str = "https://github.com/AdamSmith-physics/QCDesigner";
 
 pub fn init(cx: &mut App) {
     // Register action handlers
-    cx.on_action(quit);
+    cx.on_action(|_: &Quit, cx| with_root(cx, RootView::quit_app));
     cx.on_action(|_: &NewFile, cx| with_root(cx, RootView::new_project));
     cx.on_action(|_: &ShowAbout, cx| with_root(cx, RootView::show_about));
     cx.on_action(|_: &OpenHelp, cx| cx.open_url(HELP_URL));
-    cx.on_action(|_: &DeleteFromMenu, cx| with_root(cx, RootView::delete_selected_gate));
+    cx.on_action(|_: &DeleteFromMenu, cx| with_root(cx, RootView::delete_from_menu));
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
     cx.on_action(|_: &MinimizeWindow, cx| with_active_window(cx, |window| window.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| with_active_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_active_window(cx, |window| window.toggle_fullscreen()));
-    cx.on_action(|_: &ExportSvg, cx| with_root(cx, |view, window, cx| view.export_as(0, window, cx)));
-    cx.on_action(|_: &ExportPng, cx| with_root(cx, |view, window, cx| view.export_as(1, window, cx)));
-    cx.on_action(|_: &ExportJpeg, cx| with_root(cx, |view, window, cx| view.export_as(2, window, cx)));
-    cx.on_action(|_: &ExportPdf, cx| with_root(cx, |view, window, cx| view.export_as(3, window, cx)));
-    cx.on_action(|_: &ExportLatex, cx| with_root(cx, |view, window, cx| view.export_as(4, window, cx)));
-    cx.on_action(|_: &ExportTikz, cx| with_root(cx, |view, window, cx| view.export_as(5, window, cx)));
-    cx.on_action(|_: &ExportOpenqasm, cx| with_root(cx, |view, window, cx| view.export_as(6, window, cx)));
+    register_exports(cx);
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
     cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
-    cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
-    cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
+    // Undo and Redo are handled by the root view while history allows them, so the
+    // menu items enable and disable with it.
     cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
     cx.on_action(exit_fullscreen);
 
-    set_menus(false, false, cx);
-
+    // Bind keys first: macOS reads each menu item's key equivalent from the keymap
+    // when the menu is built.
     bind_keys(cx);
+
+    set_menus(false, false, cx);
 }
 
 /// Key context of the editor root; it stays in the stack while focus is anywhere inside.
@@ -149,22 +169,13 @@ fn menu_bar(can_undo: bool, can_redo: bool) -> Vec<Menu> {
 
     let export = Menu {
         name: "Export".into(),
-        items: vec![
-            MenuItem::action(FigureFormat::Svg.label(), ExportSvg),
-            MenuItem::action(FigureFormat::Png.label(), ExportPng),
-            MenuItem::action(FigureFormat::Jpeg.label(), ExportJpeg),
-            MenuItem::action(FigureFormat::Pdf.label(), ExportPdf),
-            MenuItem::separator(),
-            MenuItem::action(constants::titlebar::EXPORT_LATEX_LABEL, ExportLatex),
-            MenuItem::action(constants::titlebar::EXPORT_TIKZ_LABEL, ExportTikz),
-            MenuItem::action(constants::titlebar::EXPORT_OPENQASM_LABEL, ExportOpenqasm),
-        ],
+        items: export_menu_items(),
         disabled: false,
     };
 
-    let mut view_items = Vec::new();
-    #[cfg(target_os = "macos")]
-    view_items.push(MenuItem::action("Enter Full Screen", ToggleFullScreen));
+    // macOS adds Enter Full Screen to a menu named "View" itself, so adding it here
+    // would duplicate it. The Ctrl-Cmd-F binding below still reaches the window.
+    let view_items = Vec::new();
 
     vec![
         Menu { name: "QCDesigner".into(), items: app_items, disabled: false },
@@ -238,10 +249,6 @@ fn with_active_window(cx: &mut App, action: impl FnOnce(&mut Window) + 'static) 
     }
 }
 
-fn quit(_: &Quit, cx: &mut App) {
-    cx.quit();
-}
-
 fn exit_fullscreen(_: &ExitFullscreen, cx: &mut App) {
     if let Some(window) = cx.active_window() {
         cx.defer(move |cx| {
@@ -261,9 +268,10 @@ fn exit_fullscreen(_: &ExitFullscreen, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeleteSelectedGate, EDITOR_CONTEXT, NewFile, SaveFile, bind_keys, menu_bar, text_input_focused,
+        DeleteSelectedGate, EDITOR_CONTEXT, NewFile, Undo, SaveFile, bind_keys, menu_bar, text_input_focused,
     };
     use gpui_kit::component::input::{Input, InputState};
+    use crate::utils::constants;
     use gpui_kit::{
         AppContext, Context, Entity, FocusHandle, Focusable, Render, TestAppContext, Window, div,
         prelude::*,
@@ -345,8 +353,41 @@ mod tests {
         }
         let disabled = |name: &str| menus[2].items.iter().any(|item| matches!(
             item, MenuItem::Action { name: n, disabled: true, .. } if n.as_ref() == name));
+        let export = menus[1].items.iter().find_map(|item| match item {
+            MenuItem::Submenu(menu) => Some(labels(menu)),
+            _ => None,
+        }).unwrap();
+        assert_eq!(
+            export,
+            ["SVG", "PNG", "JPEG", "PDF", constants::titlebar::EXPORT_LATEX_LABEL,
+             constants::titlebar::EXPORT_TIKZ_LABEL, constants::titlebar::EXPORT_OPENQASM_LABEL]
+        );
         assert!(!disabled("Undo"));
         assert!(disabled("Redo"));
+    }
+
+    /// A handler registered on the root element only while history allows it makes the
+    /// action unavailable otherwise, which is what disables the menu item.
+    #[gpui::test]
+    fn conditional_root_handler_controls_action_availability(cx: &mut TestAppContext) {
+        struct Root { focus: FocusHandle, can_undo: bool }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let undo = cx.listener(|_, _: &Undo, _, _| {});
+                div().size_full().track_focus(&self.focus).when(self.can_undo, |d| d.on_action(undo))
+            }
+        }
+        let window = cx.add_window(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Root { focus, can_undo: false }
+        });
+        let available = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.is_action_available(&Undo, cx)).unwrap()
+        };
+        assert!(!available(cx));
+        window.update(cx, |root, _, cx| { root.can_undo = true; cx.notify(); }).unwrap();
+        assert!(available(cx));
     }
 
     /// File shortcuts work even while a text field has focus.

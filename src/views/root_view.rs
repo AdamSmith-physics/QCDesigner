@@ -30,15 +30,33 @@ use anyhow::{Context as _, Result};
 
 // --- end of imports ---
 
+/// An export target; the title bar's Export menu and the menu bar both use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportKind {
+    Svg,
+    Png,
+    Jpeg,
+    Pdf,
+    Latex,
+    Tikz,
+    Openqasm,
+}
+
+impl ExportKind {
+    pub(crate) fn label(self) -> &'static str {
+        EXPORT_FORMATS.iter().find(|(kind, ..)| *kind == self).map_or("", |(_, label, _)| label)
+    }
+}
+
 /// Export formats offered by the title bar's Export menu.
-pub(crate) const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
-    (FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
-    (FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
-    (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
-    (FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
-    (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
-    (constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
-    (constants::titlebar::EXPORT_OPENQASM_LABEL, RootView::export_openqasm),
+const EXPORT_FORMATS: &[(ExportKind, &str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
+    (ExportKind::Svg, FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
+    (ExportKind::Png, FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
+    (ExportKind::Jpeg, FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
+    (ExportKind::Pdf, FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
+    (ExportKind::Latex, constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
+    (ExportKind::Tikz, constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
+    (ExportKind::Openqasm, constants::titlebar::EXPORT_OPENQASM_LABEL, RootView::export_openqasm),
 ];
 
 /// Top-level view: titlebar, main circuit canvas, gate selector, and settings panels.
@@ -110,6 +128,9 @@ impl RootView {
             if state != menu_state {
                 menu_state = state;
                 crate::app::set_menus(state.0, state.1, cx);
+                // Undo and Redo are only handled while history allows them, which
+                // is what enables their menu items; render registers the handlers.
+                cx.notify();
             }
         }).detach();
 
@@ -482,6 +503,39 @@ impl RootView {
         }).detach();
     }
 
+    /// Quit after the same discard confirmation as New and Open.
+    pub(crate) fn quit_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        self.file_action_pending = true;
+        let root = cx.entity();
+        window.spawn(cx, async move |cx| {
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "quitting").await else { return };
+            let _ = cx.update(|_, cx| {
+                let quit = root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    // Edits made while the prompt was open need a new confirmation.
+                    &current == confirmed_project.as_ref().unwrap_or(&this.saved_project)
+                });
+                if quit {
+                    cx.quit();
+                }
+            });
+        }).detach();
+    }
+
+    /// Edit > Delete: the text selection in a focused field, otherwise the selected gate.
+    pub(crate) fn delete_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::app::text_input_focused(window) {
+            window.dispatch_action(Box::new(gpui_kit::component::input::Backspace), cx);
+        } else {
+            self.delete_selected_gate(window, cx);
+        }
+    }
+
     /// The About dialog: version, description, licence and bundled-asset credits.
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
@@ -537,9 +591,9 @@ impl RootView {
 
      // --- Titlebar ---
 
-    /// Run entry `ix` of `EXPORT_FORMATS`, for the menu bar's Export submenu.
-    pub(crate) fn export_as(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&(_, export)) = EXPORT_FORMATS.get(ix) {
+    /// Run an export, for the menu bar's Export submenu.
+    pub(crate) fn export_as(&mut self, kind: ExportKind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(_, _, export)) = EXPORT_FORMATS.iter().find(|(k, ..)| *k == kind) {
             export(self, window, cx);
         }
     }
@@ -839,7 +893,7 @@ impl RootView {
                             .label(constants::titlebar::EXPORT_LABEL)
                             .with_variant(ButtonVariant::Ghost)
                             .dropdown_menu(move |menu, _, _| {
-                                EXPORT_FORMATS.iter().fold(menu, |menu, &(label, export)| {
+                                EXPORT_FORMATS.iter().fold(menu, |menu, &(_, label, export)| {
                                     let root = root.clone();
                                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                         // Let the popover dismiss and restore focus before opening the save sheet.
@@ -859,6 +913,12 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (can_undo, can_redo) = {
+            let circuit = self.circuit.read(cx);
+            (circuit.can_undo(), circuit.can_redo())
+        };
+        let undo = cx.listener(|this, _: &crate::app::Undo, window, cx| this.undo(window, cx));
+        let redo = cx.listener(|this, _: &crate::app::Redo, window, cx| this.redo(window, cx));
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -891,6 +951,8 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
+            .when(can_undo, |root| root.on_action(undo))
+            .when(can_redo, |root| root.on_action(redo))
             .child(
                 v_flex()
                     .size_full()

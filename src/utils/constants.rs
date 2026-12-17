@@ -15,7 +15,8 @@ pub mod about {
     pub const LINES: &[&str] = &[
         "A quantum circuit diagram designer. Build a circuit, then export it as SVG, PNG, JPEG, PDF, LaTeX (Quantikz or TikZ) or OpenQASM.",
         "Copyright (c) 2026 Adam Gammon-Smith. Released under the MIT licence (see the LICENSE file).",
-        "Bundled fonts: New Computer Modern, TeX Gyre, STIX Two Math and Inter, under the GUST Font License and the SIL Open Font License 1.1. Icons come from the GPUI Component library. See THIRD_PARTY_FONTS.md for the full list and licence texts.",
+        "Bundled fonts: New Computer Modern and TeX Gyre (GUST Font License); STIX Two Math, Inter and, in the web build, IBM Plex Sans (SIL Open Font License 1.1). The licences are listed in THIRD_PARTY_FONTS.md.",
+        "Icons are from Lucide (ISC licence; LICENSE-LUCIDE in the gpui-kit-assets package).",
     ];
 }
 
@@ -122,7 +123,7 @@ mod about_tests {
     #[test]
     fn about_text_credits_licences_without_links() {
         let text = super::about::LINES.join(" ");
-        assert!(text.contains("MIT") && text.contains("Open Font License"));
+        assert!(text.contains("MIT") && text.contains("Open Font License") && text.contains("Lucide"));
         assert!(!text.contains("http"));
     }
 }
