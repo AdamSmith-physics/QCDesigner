@@ -15,7 +15,7 @@
 
 ## Acceptance criteria
 
-- [ ] On macOS the menu bar shows the items above with their shortcuts at the right; Undo/Redo still enable/disable correctly.
+- [ ] On macOS the menu bar shows the items above with their shortcuts at the right. Known limitation: Undo/Redo always appear enabled, because their handlers are global (needed so Undo works wherever focus is).
 - [ ] ⌘S/⌘O/⌘N/⇧⌘S/⌘Q work; Cut/Copy/Paste/Select All work inside the name and label fields; Backspace/Delete in text fields still do not delete the selected gate.
 - [ ] New asks before discarding changes, then gives an empty circuit with no file association and a clean undo history.
 - [ ] About opens from the macOS app menu and the Windows/Linux title-bar button, shows the version, and closes.

@@ -129,9 +129,6 @@ impl RootView {
             if state != menu_state {
                 menu_state = state;
                 crate::app::set_menus(state.0, state.1, cx);
-                // Undo and Redo are only handled while history allows them, which
-                // is what enables their menu items; render registers the handlers.
-                cx.notify();
             }
         }).detach();
 
@@ -914,12 +911,6 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (can_undo, can_redo) = {
-            let circuit = self.circuit.read(cx);
-            (circuit.can_undo(), circuit.can_redo())
-        };
-        let undo = cx.listener(|this, _: &crate::app::Undo, window, cx| this.undo(window, cx));
-        let redo = cx.listener(|this, _: &crate::app::Redo, window, cx| this.redo(window, cx));
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -952,8 +943,6 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
-            .when(can_undo, |root| root.on_action(undo))
-            .when(can_redo, |root| root.on_action(redo))
             .child(
                 v_flex()
                     .size_full()

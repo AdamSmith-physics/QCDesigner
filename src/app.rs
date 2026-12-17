@@ -36,28 +36,30 @@ actions!(
 /// Each export action next to the format it runs, so a menu entry's label and
 /// behaviour cannot drift apart.
 macro_rules! export_actions {
-    ($($action:ident => $kind:ident),* $(,)?) => {
+    (images: [$($iaction:ident => $ikind:ident),* $(,)?], text: [$($taction:ident => $tkind:ident),* $(,)?] $(,)?) => {
         fn register_exports(cx: &mut App) {
-            $(cx.on_action(|_: &$action, cx| {
-                with_root(cx, |view, window, cx| view.export_as(ExportKind::$kind, window, cx))
+            $(cx.on_action(|_: &$iaction, cx| {
+                with_root(cx, |view, window, cx| view.export_as(ExportKind::$ikind, window, cx))
+            });)*
+            $(cx.on_action(|_: &$taction, cx| {
+                with_root(cx, |view, window, cx| view.export_as(ExportKind::$tkind, window, cx))
             });)*
         }
 
         #[cfg(not(target_family = "wasm"))]
         fn export_menu_items() -> Vec<MenuItem> {
-            vec![$(MenuItem::action(ExportKind::$kind.label(), $action)),*]
+            vec![
+                $(MenuItem::action(ExportKind::$ikind.label(), $iaction),)*
+                MenuItem::separator(),
+                $(MenuItem::action(ExportKind::$tkind.label(), $taction),)*
+            ]
         }
     };
 }
 
 export_actions!(
-    ExportSvg => Svg,
-    ExportPng => Png,
-    ExportJpeg => Jpeg,
-    ExportPdf => Pdf,
-    ExportLatex => Latex,
-    ExportTikz => Tikz,
-    ExportOpenqasm => Openqasm,
+    images: [ExportSvg => Svg, ExportPng => Png, ExportJpeg => Jpeg, ExportPdf => Pdf],
+    text: [ExportLatex => Latex, ExportTikz => Tikz, ExportOpenqasm => Openqasm],
 );
 
 /// Where the Help menu sends the user.
@@ -80,8 +82,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
     cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
-    // Undo and Redo are handled by the root view while history allows them, so the
-    // menu items enable and disable with it.
+    // Global, so Undo works wherever focus is. macOS then treats the items as always
+    // available, which overrides the disabled flag set in `menu_bar`.
+    cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
+    cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
     cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
     cx.on_action(exit_fullscreen);
 
@@ -268,7 +272,7 @@ fn exit_fullscreen(_: &ExitFullscreen, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeleteSelectedGate, EDITOR_CONTEXT, NewFile, Undo, SaveFile, bind_keys, menu_bar, text_input_focused,
+        DeleteSelectedGate, EDITOR_CONTEXT, NewFile, SaveFile, bind_keys, menu_bar, text_input_focused,
     };
     use gpui_kit::component::input::{Input, InputState};
     use crate::utils::constants;
@@ -353,10 +357,13 @@ mod tests {
         }
         let disabled = |name: &str| menus[2].items.iter().any(|item| matches!(
             item, MenuItem::Action { name: n, disabled: true, .. } if n.as_ref() == name));
-        let export = menus[1].items.iter().find_map(|item| match item {
-            MenuItem::Submenu(menu) => Some(labels(menu)),
+        let export_menu = menus[1].items.iter().find_map(|item| match item {
+            MenuItem::Submenu(menu) => Some(menu),
             _ => None,
         }).unwrap();
+        // Image formats, a separator, then the text formats.
+        assert!(matches!(export_menu.items[4], MenuItem::Separator));
+        let export = labels(export_menu);
         assert_eq!(
             export,
             ["SVG", "PNG", "JPEG", "PDF", constants::titlebar::EXPORT_LATEX_LABEL,
@@ -364,30 +371,6 @@ mod tests {
         );
         assert!(!disabled("Undo"));
         assert!(disabled("Redo"));
-    }
-
-    /// A handler registered on the root element only while history allows it makes the
-    /// action unavailable otherwise, which is what disables the menu item.
-    #[gpui::test]
-    fn conditional_root_handler_controls_action_availability(cx: &mut TestAppContext) {
-        struct Root { focus: FocusHandle, can_undo: bool }
-        impl Render for Root {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let undo = cx.listener(|_, _: &Undo, _, _| {});
-                div().size_full().track_focus(&self.focus).when(self.can_undo, |d| d.on_action(undo))
-            }
-        }
-        let window = cx.add_window(|window, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            Root { focus, can_undo: false }
-        });
-        let available = |cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, window, cx| window.is_action_available(&Undo, cx)).unwrap()
-        };
-        assert!(!available(cx));
-        window.update(cx, |root, _, cx| { root.can_undo = true; cx.notify(); }).unwrap();
-        assert!(available(cx));
     }
 
     /// File shortcuts work even while a text field has focus.
