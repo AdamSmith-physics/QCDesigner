@@ -1,8 +1,8 @@
-# Task 109 — Export options dialog for bitmap formats
+# Task 108 — Export options dialog for bitmap formats
 
 ## Goal and context
 
-PNG and JPEG export currently write with fixed settings (see `src/figure_export.rs`, `rasterize`). Add a pop-up so the user can choose the output before the file is saved. [Issue #109](https://github.com/AdamSmith-physics/QCDesigner/issues/109)
+PNG and JPEG export currently write with fixed settings (see `src/figure_export.rs`, `rasterize`). Add a pop-up so the user can choose the output before the file is saved. [Issue #108](https://github.com/AdamSmith-physics/QCDesigner/issues/108)
 
 ## Scope
 
