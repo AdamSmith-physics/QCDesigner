@@ -1,0 +1,66 @@
+name: Web build
+
+# Builds the browser (wasm) bundle and uploads it as an artifact. This workflow
+# never deploys anything and uses no secrets.
+on:
+  # Pushes to main run this workflow so its Rust caches can be restored by PR branches.
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "web/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build-web.sh"
+      - "THIRD_PARTY_FONTS.md"
+      - "LICENSE"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "web/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build-web.sh"
+      - "THIRD_PARTY_FONTS.md"
+      - "LICENSE"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_BINDGEN_VERSION: "0.2.130"
+
+jobs:
+  web:
+    name: Web build (wasm32)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-31
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "true"
+          # Only main saves caches, so PR runs cannot evict them from the 10 GiB quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - name: Build
+        run: bash scripts/build-web.sh target/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QCDesigner-web
+          path: target/web
+          retention-days: 14
+          if-no-files-found: error

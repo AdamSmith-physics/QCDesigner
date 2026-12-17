@@ -465,6 +465,13 @@ struct StubWorld {
     time: OffsetDateTime,
 }
 
+/// The system clock panics on `wasm32-unknown-unknown`, so the web build
+/// pins the date; labels never read it in practice.
+#[cfg(target_family = "wasm")]
+fn now_utc() -> OffsetDateTime { OffsetDateTime::UNIX_EPOCH }
+#[cfg(not(target_family = "wasm"))]
+fn now_utc() -> OffsetDateTime { OffsetDateTime::now_utc() }
+
 impl StubWorld {
     /// Create a new `StubWorld` that will compile `source_text` with `math_font`.
     ///
@@ -516,7 +523,7 @@ impl StubWorld {
             source: Source::detached(source_text),
             // Snapshot the current time once; Typst may query it multiple
             // times during compilation and expects a stable value.
-            time: OffsetDateTime::now_utc(),
+            time: now_utc(),
         }
     }
 }

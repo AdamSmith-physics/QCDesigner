@@ -1,6 +1,5 @@
 //! Save the standalone circuit SVG, rasterize it for PNG and JPEG export, or convert it to a vector PDF.
 
-#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -94,6 +93,17 @@ pub fn save_figure(path: &Path, svg: &str, format: FigureFormat) -> Result<()> {
 #[cfg(not(target_family = "wasm"))]
 pub fn save_text(path: &Path, source: &str) -> Result<()> {
     crate::file_io::write_atomic(path, source.as_bytes())
+}
+
+/// Browsers have no file system; exporting is a follow-up task.
+#[cfg(target_family = "wasm")]
+pub fn save_figure(_path: &Path, _svg: &str, _format: FigureFormat) -> Result<()> {
+    anyhow::bail!("saving files is not available on the web yet")
+}
+
+#[cfg(target_family = "wasm")]
+pub fn save_text(_path: &Path, _source: &str) -> Result<()> {
+    anyhow::bail!("saving files is not available on the web yet")
 }
 
 /// Convert the circuit SVG to a single-page PDF whose page is the SVG's logical size

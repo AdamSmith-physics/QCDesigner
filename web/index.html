@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QCDesigner</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <script type="module">
+    import init from "./pkg/QCDesigner.js";
+    init().catch((e) => console.error("start failed", e));
+  </script>
+</body>
+</html>
