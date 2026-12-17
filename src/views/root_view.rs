@@ -449,10 +449,12 @@ impl RootView {
     fn use_project(
         &mut self,
         path: PathBuf,
-        document: CircuitDocument,
+        mut document: CircuitDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Grow before capturing, so opening a tight file is not an unsaved edit.
+        document.ensure_free_columns();
         self.saved_project = Project::capture(&document);
         self.project_path = Some(path);
         self.circuit.update(cx, |circuit, cx| {

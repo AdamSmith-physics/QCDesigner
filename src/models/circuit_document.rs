@@ -89,6 +89,8 @@ pub enum PlacementError {
 
 impl CircuitDocument {
     pub(crate) const MAX_CELLS: usize = 10_000;
+    /// Empty columns kept after the last gate; the grid grows to maintain them.
+    pub const MIN_FREE_COLUMNS: usize = 3;
     /// Most rows the editor will resize to, whether by the + button or typed input.
     pub const MAX_ROWS: usize = 10;
 
@@ -302,6 +304,18 @@ impl CircuitDocument {
 
     pub fn columns(&self) -> usize {
         self.columns
+    }
+
+    /// Grow the grid so `MIN_FREE_COLUMNS` empty columns follow the last gate,
+    /// as far as `MAX_CELLS` allows. Never shrinks. Returns whether it grew.
+    pub fn ensure_free_columns(&mut self) -> bool {
+        let used = self.gates.iter().map(|gate| gate.column() + 1).max().unwrap_or(0);
+        let wanted = (used + Self::MIN_FREE_COLUMNS).min(Self::MAX_CELLS / self.rows.max(1));
+        if wanted <= self.columns {
+            return false;
+        }
+        self.columns = wanted;
+        true
     }
 
     pub fn set_rows(&mut self, rows: usize) -> bool {
