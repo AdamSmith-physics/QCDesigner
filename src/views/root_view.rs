@@ -453,8 +453,8 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Grow before capturing, so opening a tight file is not an unsaved edit.
-        document.ensure_free_columns();
+        // Fit the width before capturing, so opening a file is not an unsaved edit.
+        document.fit_columns();
         self.saved_project = Project::capture(&document);
         self.project_path = Some(path);
         self.circuit.update(cx, |circuit, cx| {
