@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
@@ -15,6 +16,27 @@ use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_but
 const WIRE_END_CHIP_SIZE: f32 = 14.0;
 const WIRE_END_CHIP_TEXT_SIZE: f32 = 9.0;
 
+/// Editor zoom limits and the steps used by the buttons and keys.
+pub const ZOOM_MIN: f32 = 0.25;
+pub const ZOOM_MAX: f32 = 4.0;
+const ZOOM_STEPS: [f32; 16] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+
+/// The zoom one step above `zoom`, or the maximum.
+pub fn zoom_step_in(zoom: f32) -> f32 {
+    ZOOM_STEPS.iter().copied().find(|step| *step > zoom * 1.001).unwrap_or(ZOOM_MAX)
+}
+
+/// The zoom one step below `zoom`, or the minimum.
+pub fn zoom_step_out(zoom: f32) -> f32 {
+    ZOOM_STEPS.iter().rev().copied().find(|step| *step < zoom / 1.001).unwrap_or(ZOOM_MIN)
+}
+
+/// An in-progress drag that pans the canvas.
+struct PanDrag {
+    mouse_start: Point<Pixels>,
+    offset_start: Point<Pixels>,
+}
+
 /// Renders the circuit grid with gate buttons and background wires.
 pub struct CircuitView {
     // Models
@@ -29,6 +51,13 @@ pub struct CircuitView {
     /// Per wire: the LaTeX source, its math font family and the compiled label.
     wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
     wire_edit_request: Option<usize>,
+    /// View scale of the editor canvas. Not saved, not undoable, never used by exports.
+    zoom: f32,
+    /// The hand tool: dragging the canvas pans it instead of editing.
+    hand_tool: bool,
+    /// Space is held, which pans like the hand tool.
+    space_held: bool,
+    pan: Option<PanDrag>,
 }
 
 impl CircuitView {
@@ -45,6 +74,85 @@ impl CircuitView {
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
             wire_edit_request: None,
+            zoom: 1.0,
+            hand_tool: false,
+            space_held: false,
+            pan: None,
+        }
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Set the zoom, keeping the content point under `anchor` (a window position;
+    /// the viewport centre if `None`) where it is.
+    pub fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if (zoom - self.zoom).abs() < 1e-4 {
+            return;
+        }
+        let factor = zoom / self.zoom;
+        let bounds = self.scroll_handle.bounds();
+        let anchor = anchor.unwrap_or_else(|| bounds.center());
+        let relative = anchor - bounds.origin;
+        let offset = self.scroll_handle.offset();
+        // Content scales about its top-left (the padding is the only fixed part).
+        let new_offset = point(
+            (relative.x - (relative.x - offset.x) * factor).min(px(0.0)),
+            (relative.y - (relative.y - offset.y) * factor).min(px(0.0)),
+        );
+        self.zoom = zoom;
+        self.scroll_handle.set_offset(new_offset);
+        cx.notify();
+    }
+
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(zoom_step_in(self.zoom), None, cx);
+    }
+
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(zoom_step_out(self.zoom), None, cx);
+    }
+
+    pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(1.0, None, cx);
+    }
+
+    fn panning_enabled(&self) -> bool {
+        self.hand_tool || self.space_held
+    }
+
+    /// Handle zoom shortcuts and Space-to-pan. Returns whether the key was used.
+    /// Keys typed into a text input are left alone.
+    pub fn handle_key_down(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        if crate::app::text_input_focused(window) {
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.secondary(cx) && !keystroke.modifiers.alt {
+            match keystroke.key.as_str() {
+                "=" | "+" => self.zoom_in(cx),
+                "-" => self.zoom_out(cx),
+                "0" => self.reset_zoom(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        if keystroke.key == "space" && !keystroke.modifiers.modified() {
+            if !self.space_held {
+                self.space_held = true;
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.space_held {
+            self.space_held = false;
+            cx.notify();
         }
     }
 
@@ -114,18 +222,28 @@ impl Render for CircuitView {
             }
         }
         self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
+        // The compiled labels are vector SVGs: scale their display size, don't recompile.
+        let zoom = self.zoom;
+        for label in self.circuit.read(cx).latex_labels() {
+            label.update(cx, |label, cx| label.set_zoom(zoom, cx));
+        }
+        for (_, _, label) in self.wire_math_labels.values() {
+            label.update(cx, |label, cx| label.set_zoom(zoom, cx));
+        }
         let circuit = self.circuit.read(cx);
         let document = circuit.document();
         let font_size = px(document.render_settings.gate_label_font_size());
         let line_height = crate::components::label_line_height(&self.label_style, font_size, window);
+        // Labels are fitted at 100% (measured at the document's own sizes), then every
+        // dimension is scaled: the zoom is a view setting and the shared layout is untouched.
         let render_settings = layout::fit_gate_labels(document, |gate| {
             if gate.render_latex {
                 return circuit.latex_label(gate.id()).read(cx).compiled_svg().map_or(0.0, |(_, _, height)| height);
             }
             // Like GPUI's unwrapped text layout, count blank and trailing lines.
             f32::from(line_height) * gate.label.split('\n').count() as f32
-        });
-        let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE);
+        }).scaled(zoom);
+        let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE * zoom);
         let connector_height = crate::components::label_line_height(&self.label_style, connector_font_size, window);
         let connector_labels: HashMap<_, _> = document.gates()
             .filter(|gate| !gate.connector_label().is_empty())
@@ -398,19 +516,20 @@ impl Render for CircuitView {
         .absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0));
         
 
+        let wire_label_font_size = WIRE_LABEL_FONT_SIZE * zoom;
         let wire_labels = document.wire_labels();
         let mut label_width: f32 = 0.0;
         for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
+                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
             } else {
-                let shaped = window.text_system().shape_text(label.text.clone().into(), px(WIRE_LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
             }.unwrap_or(0.0);
             label_width = label_width.max(width);
         }
-        let gutter_content_width = label_width.max(18.0);
-        let gutter_gap = if label_width > 0.0 { 8.0 } else { 0.0 };
+        let gutter_content_width = label_width.max(18.0 * zoom);
+        let gutter_gap = if label_width > 0.0 { 8.0 * zoom } else { 0.0 };
         let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
             let on_edit = cx.listener(move |this, _, _, cx| {
                 this.wire_edit_request = Some(wire);
@@ -427,7 +546,7 @@ impl Render for CircuitView {
                 }
             } else {
                 div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
-                    .text_size(px(WIRE_LABEL_FONT_SIZE)).font_family(figure_family.clone()).text_right().child(label.text.clone())
+                    .text_size(px(wire_label_font_size)).font_family(figure_family.clone()).text_right().child(label.text.clone())
             };
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
@@ -438,7 +557,7 @@ impl Render for CircuitView {
                 .cursor_pointer().on_click(on_edit).child(label_content);
             if empty {
                 row = row.child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
-                    .flex().items_center().justify_center().text_size(px(12.0)).text_color(rgb(0x777777)).opacity(0.0)
+                    .flex().items_center().justify_center().text_size(px(12.0 * zoom)).text_color(rgb(0x777777)).opacity(0.0)
                     .group_hover("wire-label-row", |style| style.opacity(0.65)).child("+"));
             }
             row
@@ -471,11 +590,11 @@ impl Render for CircuitView {
             let disabled = reason.is_some();
             let chip_colour = if disabled { rgb(0xaaaaaa) } else { rgb(0x555555) };
             let chip = div().id(("wire-end-toggle", wire))
-                .w(px(WIRE_END_CHIP_SIZE.max(18.0))).h(px(WIRE_END_CHIP_SIZE))
+                .w(px(WIRE_END_CHIP_SIZE.max(18.0) * zoom)).h(px(WIRE_END_CHIP_SIZE * zoom))
                 .flex().items_center().justify_center()
-                .rounded(px(3.0)).border_1().border_color(chip_colour)
-                .text_size(px(WIRE_END_CHIP_TEXT_SIZE)).text_color(chip_colour)
-                .line_height(px(WIRE_END_CHIP_SIZE - 2.0)).whitespace_nowrap()
+                .rounded(px(3.0 * zoom)).border(px(zoom)).border_color(chip_colour)
+                .text_size(px(WIRE_END_CHIP_TEXT_SIZE * zoom)).text_color(chip_colour)
+                .line_height(px((WIRE_END_CHIP_SIZE - 2.0) * zoom)).whitespace_nowrap()
                 .child(text)
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .when(!disabled, |chip| chip.cursor_pointer()
@@ -507,19 +626,97 @@ impl Render for CircuitView {
         let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
     
         // --- Root element ---
-        div().id("circuit-canvas").flex_1().min_w(px(0.0)).flex().flex_col()
+        let weak = cx.weak_entity();
+        let line_height = window.line_height();
+        let scroll_zoom = move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| -> bool {
+            // Platform modifier + scroll zooms about the pointer; plain scroll pans as before.
+            if !event.modifiers.secondary(cx) { return false; }
+            let delta = f32::from(event.delta.pixel_delta(line_height).y);
+            let position = event.position;
+            weak.update(cx, |this: &mut CircuitView, cx| {
+                this.set_zoom(this.zoom * (1.0 + delta * 0.005).clamp(0.5, 2.0), Some(position), cx);
+            }).ok();
+            true
+        };
+        let panning = self.pan.is_some();
+        let can_pan = self.panning_enabled();
+        let hand_on = self.hand_tool;
+        let zoom_label = format!("{}%", (self.zoom * 100.0).round() as i32);
+        let overlay_button = |id: &'static str| div().id(id)
+            .w(px(26.0)).h(px(26.0)).flex().items_center().justify_center().rounded(px(4.0))
+            .text_size(px(14.0)).text_color(rgb(0x333333)).cursor_pointer()
+            .hover(|style| style.bg(rgb(0xe6e6e6)));
+        let overlay = div().absolute().right(px(16.0)).bottom(px(16.0))
+            .occlude()
+            .flex().flex_row().items_center().gap(px(2.0)).p(px(3.0))
+            .rounded(px(6.0)).border_1().border_color(rgb(0xcccccc)).bg(rgb(0xf6f6f6))
+            .child(overlay_button("zoom-hand")
+                .when(hand_on, |button| button.bg(rgb(0xd5e3f7)))
+                .tooltip(|window, cx| Tooltip::new("Hand tool: drag to pan (or hold Space, or use the middle mouse button)").build(window, cx))
+                .child(Icon::default().path("assets/hand.svg").small())
+                .on_click(cx.listener(|this, _, _, cx| { this.hand_tool = !this.hand_tool; cx.notify(); cx.stop_propagation(); })))
+            .child(overlay_button("zoom-out")
+                .tooltip(|window, cx| Tooltip::new("Zoom out").build(window, cx))
+                .child("\u{2212}")
+                .on_click(cx.listener(|this, _, _, cx| { this.zoom_out(cx); cx.stop_propagation(); })))
+            .child(overlay_button("zoom-reset").w(px(52.0)).text_size(px(12.0))
+                .tooltip(|window, cx| Tooltip::new("Reset zoom to 100%").build(window, cx))
+                .child(zoom_label)
+                .on_click(cx.listener(|this, _, _, cx| { this.reset_zoom(cx); cx.stop_propagation(); })))
+            .child(overlay_button("zoom-in")
+                .tooltip(|window, cx| Tooltip::new("Zoom in").build(window, cx))
+                .child("+")
+                .on_click(cx.listener(|this, _, _, cx| { this.zoom_in(cx); cx.stop_propagation(); })));
+
+        div().id("circuit-canvas").flex_1().min_w(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
+            .when(panning, |canvas| canvas.cursor_grabbing())
+            .when(!panning && can_pan, |canvas| canvas.cursor_grab())
+            // Left-drag with the hand tool or Space, and any middle-drag, pans. Captured so
+            // the gates underneath never see the press.
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                let pans = event.button == MouseButton::Middle || (event.button == MouseButton::Left && this.panning_enabled());
+                if pans {
+                    this.pan = Some(PanDrag { mouse_start: event.position, offset_start: this.scroll_handle.offset() });
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(pan) = &this.pan else { return };
+                if event.pressed_button.is_none() {
+                    this.pan = None;
+                    cx.notify();
+                    return;
+                }
+                let moved = event.position - pan.mouse_start;
+                let max = this.scroll_handle.max_offset();
+                this.scroll_handle.set_offset(point(
+                    (pan.offset_start.x + moved.x).clamp(-max.x, px(0.0)),
+                    (pan.offset_start.y + moved.y).clamp(-max.y, px(0.0)),
+                ));
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                this.set_zoom(this.zoom * (1.0 + event.delta).clamp(0.5, 2.0), Some(event.position), cx);
+            }))
             // Clicking anywhere in the circuit view that isn't already
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
             .on_click(cx.listener(|this, _, _, cx| {
                 this.deselect(cx);
             }))
-            .child( 
+            .child(
                 ScrollCenter::new(self.scroll_handle.clone(), measured_content)
                     .p(dimensions::PADDING)
-                    .min_content_width(self.content_width),
+                    .min_content_width(self.content_width)
+                    .on_scroll_hook(scroll_zoom),
             )
+            .child(overlay)
     }
 }
 
@@ -645,4 +842,21 @@ fn result_connector_element(
                 .on_click(on_click),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZOOM_MAX, ZOOM_MIN, zoom_step_in, zoom_step_out};
+
+    #[test]
+    fn zoom_steps_walk_the_table_and_stop_at_the_limits() {
+        assert_eq!(zoom_step_in(1.0), 1.1);
+        assert_eq!(zoom_step_out(1.0), 0.9);
+        assert_eq!(zoom_step_in(0.95), 1.0);
+        assert_eq!(zoom_step_out(ZOOM_MIN), ZOOM_MIN);
+        assert_eq!(zoom_step_in(ZOOM_MAX), ZOOM_MAX);
+        let mut zoom = ZOOM_MIN;
+        for _ in 0..40 { zoom = zoom_step_in(zoom); }
+        assert_eq!(zoom, ZOOM_MAX);
+    }
 }

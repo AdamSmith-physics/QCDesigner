@@ -4,7 +4,6 @@ use gpui_kit::*;
 use crate::components::LatexLabel;
 use crate::models::{RenderSettings, Gate};
 use crate::utils::constants::gate_button as constants;
-use crate::utils::dimensions;
 use crate::components::SvgInlineElement;
 use std::sync::Arc;
 
@@ -88,7 +87,7 @@ fn reset_body(render_settings: RenderSettings, gate: &Gate, latex_label: &Entity
     let content = if gate.render_latex { latex_label.clone().into_any_element() } else { gate.label.clone().into_any_element() };
     div()
         .flex_none()
-        .p(dimensions::gate_button::LABEL_PADDING)
+        .p(px(crate::layout::LABEL_PADDING * render_settings.zoom()))
         .text_size(px(render_settings.gate_label_font_size()))
         .font_family(font_family)
         .flex()
@@ -118,7 +117,7 @@ pub(crate) fn gate_box_body(
 pub(crate) fn gate_box_body_with_content(render_settings: RenderSettings, _gate: &Gate, is_selected: bool, height: f32, font_family: SharedString, content: AnyElement) -> AnyElement {
     div()
         .flex_none()
-        .p(dimensions::gate_button::LABEL_PADDING)
+        .p(px(crate::layout::LABEL_PADDING * render_settings.zoom()))
         .text_size(px(render_settings.gate_label_font_size()))
         .font_family(font_family)
         .flex()

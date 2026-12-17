@@ -1873,4 +1873,18 @@ mod tests {
             assert!(golden == svg, "SVG for the {name} reference circuit changed");
         }
     }
+
+    #[test]
+    fn forty_wire_circuit_exports_to_svg_and_scales_with_wires() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(40, 6).unwrap();
+        for row in 0..40 {
+            document.place(GateType::SingleQubit, row % 5, vec![row], "H").unwrap();
+        }
+        let svg = write_svg(&document, &HashMap::new()).unwrap();
+        let parsed = roxmltree::Document::parse(&svg).unwrap();
+        assert!(parsed.root_element().has_tag_name("svg"));
+        let height: f32 = parsed.root_element().attribute("height").unwrap().trim_end_matches("pt").parse().unwrap();
+        assert!(height > 40.0 * document.render_settings.gate_size, "{height}");
+    }
 }

@@ -196,11 +196,12 @@ const CONNECTOR_LABEL_GAP: f32 = 3.0;
 /// Labels sit above the rails and to the right of the widest part of the endpoint.
 pub fn connector_label_bounds(settings: &RenderSettings, endpoint: Point, size: LabelSize) -> Rect {
     let (offset, stroke) = classical_rail_geometry(settings);
+    let gap = CONNECTOR_LABEL_GAP * settings.zoom();
     let rail_edge = offset + stroke / 2.0;
     let marker_edge = (settings.gate_size * CNOT_CONTROL_RADIUS_FRAC).max(rail_edge);
     Rect {
-        x: endpoint.x + marker_edge + CONNECTOR_LABEL_GAP,
-        y: endpoint.y - rail_edge - CONNECTOR_LABEL_GAP - size.height,
+        x: endpoint.x + marker_edge + gap,
+        y: endpoint.y - rail_edge - gap - size.height,
         width: size.width,
         height: size.height,
     }
@@ -383,7 +384,7 @@ pub fn span_height(settings: &RenderSettings, rows: usize) -> f32 {
 /// Width of a gate box holding a label of `label` size: the label plus
 /// padding and border, at least `gate_size`.
 pub fn box_width(settings: &RenderSettings, label: LabelSize) -> f32 {
-    (label.width + 2.0 * (LABEL_PADDING + settings.line_thickness)).max(settings.gate_size)
+    (label.width + 2.0 * (LABEL_PADDING * settings.zoom() + settings.line_thickness)).max(settings.gate_size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -398,7 +399,7 @@ pub struct MeasurementBoxMetrics {
 /// smallest supported gate size and thickest outline.
 pub fn measurement_box_metrics(settings: &RenderSettings) -> MeasurementBoxMetrics {
     let border = settings.line_thickness.min(settings.gate_size * 0.08).max(0.5);
-    let padding = LABEL_PADDING.min(settings.gate_size * 0.08);
+    let padding = (LABEL_PADDING * settings.zoom()).min(settings.gate_size * 0.08);
     let content_size = (settings.gate_size * 0.58)
         .max(6.0)
         .min((settings.gate_size - 2.0 * (border + padding)).max(1.0));
@@ -412,8 +413,8 @@ pub fn measurement_box_width(settings: &RenderSettings) -> f32 {
 }
 
 /// Horizontal room around a spanning box reserved for wire breaks and edge tabs.
-pub const fn box_connection_padding(settings: &RenderSettings) -> f32 {
-    settings.line_thickness + 2.0
+pub fn box_connection_padding(settings: &RenderSettings) -> f32 {
+    settings.line_thickness + 2.0 * settings.zoom()
 }
 
 /// Split a wire around spanning boxes, limiting outside gaps to available space

@@ -775,6 +775,14 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_key_down = cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if this.circuit_view.update(cx, |view, cx| view.handle_key_down(event, window, cx)) {
+                cx.stop_propagation();
+            }
+        });
+        let on_key_up = cx.listener(|this, event: &KeyUpEvent, _, cx| {
+            this.circuit_view.update(cx, |view, cx| view.handle_key_up(event, cx));
+        });
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -807,6 +815,9 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
+            // Zoom shortcuts and Space-to-pan live with the canvas.
+            .on_key_down(on_key_down)
+            .on_key_up(on_key_up)
             .child(
                 v_flex()
                     .size_full()

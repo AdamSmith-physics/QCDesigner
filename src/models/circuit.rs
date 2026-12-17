@@ -714,6 +714,11 @@ impl Circuit {
         &self.labels[&id]
     }
 
+    /// Handles to every gate's label (cloned, so the caller can update them).
+    pub fn latex_labels(&self) -> Vec<Entity<LatexLabel>> {
+        self.labels.values().cloned().collect()
+    }
+
     pub fn set_selected_label(&mut self, text: SharedString, cx: &mut App) {
         if let Some(id) = self.apply_label(&text) {
             let gate = self.document.gate(id).unwrap();
@@ -832,10 +837,10 @@ mod tests {
     #[test]
     fn width_is_a_function_of_content_capped_by_max_cells() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::new(10, 998).unwrap();
-        document.place(GateType::SingleQubit, 997, vec![0], "H").unwrap();
+        let mut document = CircuitDocument::new(10, 4998).unwrap();
+        document.place(GateType::SingleQubit, 4997, vec![0], "H").unwrap();
         assert!(document.fit_columns());
-        assert_eq!(document.columns(), 1000);
+        assert_eq!(document.columns(), CircuitDocument::MAX_CELLS / 10);
         assert!(!document.fit_columns());
         let mut narrow = CircuitDocument::new(1, 4).unwrap();
         narrow.fit_columns();

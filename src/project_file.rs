@@ -438,6 +438,35 @@ mod tests {
     }
 
     #[test]
+    fn many_wire_circuit_round_trips_and_exports_text_formats() {
+        let _guard = lock_ids();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wide.qcd");
+        let mut original = CircuitDocument::new(CircuitDocument::MAX_ROWS, 12).unwrap();
+        for row in 0..CircuitDocument::MAX_ROWS {
+            original.place(GateType::SingleQubit, row % 4, vec![row], "H").unwrap();
+        }
+        original.place(GateType::CNOT, 6, vec![39, 38], "").unwrap();
+        let expected = Project::capture(&original);
+        expected.write(&path).unwrap();
+        let reopened = Project::read(&path).unwrap();
+        assert_eq!(reopened.rows(), CircuitDocument::MAX_ROWS);
+        assert_eq!(Project::capture(&reopened), expected);
+        // The editor zoom is a view setting and never reaches the file.
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("zoom"));
+
+        let mut forty = CircuitDocument::new(40, 8).unwrap();
+        for row in 0..40 {
+            forty.place(GateType::SingleQubit, row % 3, vec![row], "X").unwrap();
+        }
+        forty.place(GateType::CNOT, 5, vec![20, 19], "").unwrap();
+        let qasm = crate::qasm_export::export_openqasm(&forty).unwrap();
+        assert!(qasm.contains("[40]") && qasm.contains("cx"), "{qasm}");
+        let quantikz = crate::quantikz_export::export_quantikz(&forty).unwrap();
+        assert!(quantikz.contains("\\begin{quantikz}"));
+    }
+
+    #[test]
     fn project_round_trips_gates_settings_and_latex() {
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
