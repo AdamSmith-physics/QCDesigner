@@ -1,5 +1,5 @@
 use gpui_kit::*;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
-use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ centre_margin, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
 
@@ -57,7 +57,12 @@ pub struct CircuitView {
     scroll_handle: ScrollHandle,
     /// Taffy-resolved content width from the previous frame; fed back into
     /// ScrollCenter so content doesn't collapse when the viewport is narrower.
-    content_width: Option<Pixels>,
+    content_size: Option<Size<Pixels>>,
+    /// Size of the scroll viewport from the previous frame; with `content_size` it
+    /// decides how a circuit that fits is centred.
+    viewport_size: Option<Size<Pixels>>,
+    /// The circuit's `document_generation` last seen, to reset the view on a new document.
+    document_generation: u64,
     label_style: TextStyle,
     /// Per wire: the LaTeX source, its math font family and the compiled label.
     wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
@@ -74,7 +79,13 @@ pub struct CircuitView {
 impl CircuitView {
     pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 
-        cx.observe(&circuit, |_,_entity, cx| {
+        cx.observe(&circuit, |this, circuit, cx| {
+            // A different document starts at 100% and the origin; edits, undo and redo keep the view.
+            let generation = circuit.read(cx).document_generation();
+            if generation != this.document_generation {
+                this.document_generation = generation;
+                this.reset_view();
+            }
             cx.notify()
         }).detach();
         
@@ -87,10 +98,13 @@ impl CircuitView {
             }
         }).detach();
 
+        let document_generation = circuit.read(cx).document_generation();
         Self {
             circuit: circuit,
             scroll_handle: ScrollHandle::new(),
-            content_width: None,
+            content_size: None,
+            viewport_size: None,
+            document_generation,
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
             wire_edit_request: None,
@@ -98,6 +112,31 @@ impl CircuitView {
             hand_tool: false,
             space_held: false,
             pan: None,
+        }
+    }
+
+    /// Zoom 100%, scrolled to the origin. Used when a different circuit is opened.
+    fn reset_view(&mut self) {
+        self.zoom = 1.0;
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.pan = None;
+    }
+
+    /// The zoom (not the hand tool), for tests.
+    #[cfg(test)]
+    pub(crate) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    fn padding(zoom: f32) -> Size<Pixels> {
+        size(dimensions::PADDING, dimensions::canvas_margin_y(zoom))
+    }
+
+    /// Where the padded content starts: non-zero only while it fits and is centred.
+    fn centre_margin(&self, zoom: f32) -> Point<Pixels> {
+        match (self.viewport_size, self.content_size) {
+            (Some(viewport), Some(content)) => centre_margin(viewport, content, Self::padding(zoom)),
+            _ => point(px(0.0), px(0.0)),
         }
     }
 
@@ -111,13 +150,22 @@ impl CircuitView {
         let factor = zoom / self.zoom;
         let bounds = self.scroll_handle.bounds();
         let anchor = anchor.unwrap_or_else(|| bounds.center());
-        let relative = anchor - bounds.origin - point(dimensions::PADDING, dimensions::PADDING);
+        // Content (at the old zoom) starts after the padding and any centring margin; the
+        // scaled content starts after the new padding. Zoom about the former origin.
+        let (old_padding, old_margin) = (Self::padding(self.zoom), self.centre_margin(self.zoom));
+        let old_origin = point(old_padding.width + old_margin.x, old_padding.height + old_margin.y);
+        let new_padding = Self::padding(zoom);
+        let relative = anchor - bounds.origin;
         let offset = self.scroll_handle.offset();
-        // The scaled content starts after the (unscaled) padding, so zoom about that origin.
-        let new_offset = point(
-            (relative.x - (relative.x - offset.x) * factor - dimensions::PADDING).min(px(0.0)),
-            (relative.y - (relative.y - offset.y) * factor - dimensions::PADDING).min(px(0.0)),
+        let mut new_offset = point(
+            (relative.x - (relative.x - offset.x - old_origin.x) * factor - new_padding.width).min(px(0.0)),
+            (relative.y - (relative.y - offset.y - old_origin.y) * factor - new_padding.height).min(px(0.0)),
         );
+        // Content that will fit after the change is centred, not scrolled.
+        if let (Some(viewport), Some(content)) = (self.viewport_size, self.content_size) {
+            if f32::from(content.width) * factor + 2.0 * f32::from(new_padding.width) <= f32::from(viewport.width) { new_offset.x = px(0.0); }
+            if f32::from(content.height) * factor + 2.0 * f32::from(new_padding.height) <= f32::from(viewport.height) { new_offset.y = px(0.0); }
+        }
         self.zoom = zoom;
         self.scroll_handle.set_offset(new_offset);
         cx.notify();
@@ -133,6 +181,30 @@ impl CircuitView {
 
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
         self.set_zoom(1.0, None, cx);
+    }
+
+    /// Drag the canvas while a pan is in progress; stops if the button is no longer down.
+    fn pan_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pan) = &self.pan else { return };
+        if event.pressed_button.is_none() {
+            self.pan = None;
+            cx.notify();
+            return;
+        }
+        let moved = event.position - pan.mouse_start;
+        let max = self.scroll_handle.max_offset();
+        self.scroll_handle.set_offset(point(
+            (pan.offset_start.x + moved.x).clamp(-max.x, px(0.0)),
+            (pan.offset_start.y + moved.y).clamp(-max.y, px(0.0)),
+        ));
+        // Only the scroll offset changed: repaint without rebuilding the element tree.
+        window.refresh();
+    }
+
+    fn end_pan(&mut self, cx: &mut Context<Self>) {
+        if self.pan.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn panning_enabled(&self) -> bool {
@@ -210,11 +282,10 @@ impl Render for CircuitView {
         let weak = cx.weak_entity();
         let on_measure_cb = move |size: Size<Pixels>, window: &mut Window, cx: &mut App| {
             window.defer(cx, move |_window, cx| {
-                let width = size.width;
                 if let Some(entity) = weak.upgrade() {
                     entity.update(cx, |this: &mut CircuitView, cx| {
-                        if this.content_width != Some(width) {
-                            this.content_width = Some(width);
+                        if this.content_size != Some(size) {
+                            this.content_size = Some(size);
                             cx.notify();
                         }
                     });
@@ -223,6 +294,20 @@ impl Render for CircuitView {
         };
        
         
+        let weak = cx.weak_entity();
+        let on_viewport_cb = move |size: Size<Pixels>, window: &mut Window, cx: &mut App| {
+            window.defer(cx, move |_window, cx| {
+                if let Some(entity) = weak.upgrade() {
+                    entity.update(cx, |this: &mut CircuitView, cx| {
+                        if this.viewport_size != Some(size) {
+                            this.viewport_size = Some(size);
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        };
+
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
         let math_font = self.circuit.read(cx).document().math_font().to_string();
         for (wire, label) in wire_labels.iter().enumerate() {
@@ -660,33 +745,50 @@ impl Render for CircuitView {
         let can_pan = self.panning_enabled();
         let hand_on = self.hand_tool;
         let zoom_label = format!("{}%", (self.zoom * 100.0).round() as i32);
-        let overlay_button = |id: &'static str| div().id(id)
-            .w(px(26.0)).h(px(26.0)).flex().items_center().justify_center().rounded(px(4.0))
-            .text_size(px(14.0)).text_color(rgb(0x333333)).cursor_pointer()
-            .hover(|style| style.bg(rgb(0xe6e6e6)));
-        let overlay = div().absolute().right(px(16.0)).bottom(px(16.0))
-            .occlude()
-            .flex().flex_row().items_center().gap(px(2.0)).p(px(3.0))
-            .rounded(px(6.0)).border_1().border_color(rgb(0xcccccc)).bg(rgb(0xf6f6f6))
-            .child(overlay_button("zoom-hand")
-                .when(hand_on, |button| button.bg(rgb(0xd5e3f7)))
+        let theme = cx.theme();
+        let (bar_bg, bar_border, bar_fg, hover_bg, active_bg) = (theme.muted, theme.border, theme.foreground, theme.secondary_hover, theme.secondary_active);
+        let bar_button = |id: &'static str| div().id(id)
+            .w(px(26.0)).h(px(24.0)).flex().items_center().justify_center().rounded(px(4.0))
+            .text_size(px(14.0)).text_color(bar_fg).cursor_pointer()
+            .hover(move |style| style.bg(hover_bg));
+        // A slim bar under the canvas, so the controls never cover the circuit.
+        let zoom_bar = div().id("zoom-bar").flex_none().w_full().h(dimensions::ZOOM_BAR_HEIGHT)
+            .flex().flex_row().items_center().justify_end().gap(px(2.0)).px(px(8.0))
+            .bg(bar_bg).border_t_1().border_color(bar_border)
+            .child(bar_button("zoom-hand")
+                .when(hand_on, |button| button.bg(active_bg))
                 .tooltip(|window, cx| Tooltip::new("Hand tool: drag to pan (or hold Space, or use the middle mouse button)").build(window, cx))
                 .child(Icon::default().path("assets/hand.svg").small())
                 .on_click(cx.listener(|this, _, _, cx| { this.hand_tool = !this.hand_tool; cx.notify(); cx.stop_propagation(); })))
-            .child(overlay_button("zoom-out")
+            .child(bar_button("zoom-out")
                 .tooltip(|window, cx| Tooltip::new("Zoom out").build(window, cx))
                 .child("\u{2212}")
                 .on_click(cx.listener(|this, _, _, cx| { this.zoom_out(cx); cx.stop_propagation(); })))
-            .child(overlay_button("zoom-reset").w(px(52.0)).text_size(px(12.0))
+            .child(bar_button("zoom-reset").w(px(52.0)).text_size(px(12.0))
                 .tooltip(|window, cx| Tooltip::new("Reset zoom to 100%").build(window, cx))
                 .child(zoom_label)
                 .on_click(cx.listener(|this, _, _, cx| { this.reset_zoom(cx); cx.stop_propagation(); })))
-            .child(overlay_button("zoom-in")
+            .child(bar_button("zoom-in")
                 .tooltip(|window, cx| Tooltip::new("Zoom in").build(window, cx))
                 .child("+")
                 .on_click(cx.listener(|this, _, _, cx| { this.zoom_in(cx); cx.stop_propagation(); })));
 
-        div().id("circuit-canvas").flex_1().min_w(px(0.0)).relative().flex().flex_col()
+        // While panning is on (hand tool or Space), a transparent layer over the canvas
+        // blocks hover and clicks on the cells beneath, so only dragging does anything.
+        // It still passes scroll events through and carries the pan's move and release.
+        let pan_layer = div().id("pan-layer").absolute().top_0().left_0().size_full()
+            .block_mouse_except_scroll()
+            .when(panning, |layer| layer.cursor_grabbing())
+            .when(!panning, |layer| layer.cursor_grab())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.pan_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)));
+
+        let padding = Self::padding(self.zoom);
+        let margin = self.centre_margin(self.zoom);
+        let canvas = div().id("circuit-canvas").flex_1().min_h(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
             .when(panning, |canvas| canvas.cursor_grabbing())
             .when(!panning && can_pan, |canvas| canvas.cursor_grab())
@@ -700,26 +802,11 @@ impl Render for CircuitView {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                let Some(pan) = &this.pan else { return };
-                if event.pressed_button.is_none() {
-                    this.pan = None;
-                    cx.notify();
-                    return;
-                }
-                let moved = event.position - pan.mouse_start;
-                let max = this.scroll_handle.max_offset();
-                this.scroll_handle.set_offset(point(
-                    (pan.offset_start.x + moved.x).clamp(-max.x, px(0.0)),
-                    (pan.offset_start.y + moved.y).clamp(-max.y, px(0.0)),
-                ));
-                // Only the scroll offset changed: repaint without rebuilding the element tree.
-                window.refresh();
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
-            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| { if this.pan.take().is_some() { cx.notify(); } }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.pan_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 this.set_zoom(this.zoom * (1.0 + event.delta).clamp(0.5, 2.0), Some(event.position), cx);
             }))
@@ -730,12 +817,19 @@ impl Render for CircuitView {
                 this.deselect(cx);
             }))
             .child(
-                ScrollCenter::new(self.scroll_handle.clone(), measured_content)
-                    .p(dimensions::PADDING)
-                    .min_content_width(self.content_width)
-                    .on_scroll_hook(scroll_zoom),
+                MeasuredElement::new(
+                    ScrollCenter::new(self.scroll_handle.clone(), measured_content)
+                        .padding_xy(padding.width, padding.height)
+                        .margin(margin)
+                        .min_content_width(self.content_size.map(|size| size.width))
+                        .on_scroll_hook(scroll_zoom),
+                ).on_measure(on_viewport_cb),
             )
-            .child(overlay)
+            .when(can_pan, |canvas| canvas.child(pan_layer));
+
+        div().id("circuit-view").flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col()
+            .child(canvas)
+            .child(zoom_bar)
     }
 }
 
@@ -902,6 +996,56 @@ mod tests {
 
     /// Rough cost of one editor frame for a large circuit. Run with
     /// `cargo test --release --locked perf_ -- --ignored --nocapture`.
+    fn view_with_circuit(cx: &mut gpui::TestAppContext) -> (gpui::Entity<crate::models::Circuit>, gpui::Entity<super::CircuitView>, &mut gpui::VisualTestContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let circuit = cx.new(|_| crate::models::Circuit::default());
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
+        (circuit, view, cx)
+    }
+
+    #[gpui::test]
+    fn opening_a_document_resets_zoom_but_undo_and_redo_do_not(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        view.update(cx, |view, cx| view.set_zoom(2.0, None, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 2.0);
+
+        // An edit followed by undo and redo keeps the zoom.
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_text_font("Arial", cx);
+            circuit.undo(cx);
+            circuit.redo(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 2.0);
+
+        // Opening a document resets it, and later zooming works again.
+        circuit.update(cx, |circuit, cx| {
+            circuit.replace_document(CircuitDocument::default(), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 1.0);
+        view.update(cx, |view, cx| view.set_zoom(0.5, None, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 0.5);
+    }
+
+    #[gpui::test]
+    fn hand_tool_or_space_enables_panning(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        assert!(!view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| view.hand_tool = true);
+        assert!(view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| { view.hand_tool = false; view.space_held = true; });
+        assert!(view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| view.space_held = false);
+        assert!(!view.read_with(cx, |view, _| view.panning_enabled()));
+    }
+
     /// The test platform has no real fonts or GPU, so it measures element-tree
     /// construction, layout and paint-command generation, not rasterisation.
     #[gpui::test]
@@ -911,6 +1055,7 @@ mod tests {
         use crate::utils::GateType;
         use gpui::AppContext as _;
         let _guard = crate::models::test_support::lock_ids();
+        cx.update(|cx| gpui_kit::component::init(cx));
         let mut document = CircuitDocument::new(50, 60).unwrap();
         for column in 0..57 {
             for row in (column % 3..50).step_by(3) {

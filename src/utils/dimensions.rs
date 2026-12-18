@@ -3,6 +3,18 @@ use gpui_kit::{Pixels, px};
 // --- Global dimensions ---
 
 pub const PADDING: Pixels = px(16.0);
+/// Canvas margin above and below the circuit at 100% zoom.
+pub const CANVAS_MARGIN_Y: f32 = 28.0;
+/// Fraction of `CANVAS_MARGIN_Y` that scales with zoom: margin = base * (1 - w + w * zoom).
+pub const CANVAS_MARGIN_Y_ZOOM_WEIGHT: f32 = 0.5;
+
+/// Top and bottom canvas margin at `zoom`: grows gently with it, never below half the base.
+pub fn canvas_margin_y(zoom: f32) -> Pixels {
+    px((CANVAS_MARGIN_Y * (1.0 - CANVAS_MARGIN_Y_ZOOM_WEIGHT + CANVAS_MARGIN_Y_ZOOM_WEIGHT * zoom)).round())
+}
+
+/// Height of the zoom toolbar under the canvas.
+pub const ZOOM_BAR_HEIGHT: Pixels = px(34.0);
 pub const NUMBER_INPUT_WIDTH: Pixels = px(120.0);
 /// Width of the circuit name field in the title bar.
 pub const TITLE_NAME_WIDTH: Pixels = px(220.0);
@@ -50,3 +62,17 @@ pub mod render_settings {
     pub const COLUMN_GAP_INCREMENT: f32 = 1.0;
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertical_margin_grows_gently_with_zoom() {
+        assert_eq!(canvas_margin_y(1.0), px(CANVAS_MARGIN_Y));
+        assert!(canvas_margin_y(0.25) < canvas_margin_y(1.0));
+        assert!(canvas_margin_y(4.0) > canvas_margin_y(1.0));
+        assert!(canvas_margin_y(4.0) < px(CANVAS_MARGIN_Y * 4.0));
+        assert!(canvas_margin_y(0.25) > px(CANVAS_MARGIN_Y / 2.0 - 1.0));
+    }
+}

@@ -8,9 +8,9 @@ This branch is stacked on `feature/106-auto-columns` (PR #111); rebase onto `mai
 
 ## Scope
 
-- **Zoom**: a small zoom control overlay on the canvas (zoom out, current percentage / reset to 100%, zoom in), plus shortcuts (platform modifier with `=`/`+`, `-`, `0`) handled in the canvas view (do NOT edit the native menu code in `src/app.rs`; menu items come later) and pinch / modifier-scroll zoom where GPUI exposes it. Range about 25%–400% with sensible steps. Zoom scales the whole circuit (cells, gates, wires, labels, text) uniformly and keeps hit-testing, selection, placement and the in-canvas inputs correct. Zoom is a view setting: not saved in the project, not undoable, does not affect any export (SVG/PNG/PDF/Quantikz/TikZ/QASM/Qiskit unchanged). Investigate first how the canvas is built (px constants in `src/utils/dimensions.rs`, `src/layout.rs`, `src/views/circuit_view.rs`) and choose the approach (a single zoom factor applied to layout dimensions and font sizes in the editor only) that does not disturb the shared layout used by SVG export; describe the choice in the PR notes.
+- **Zoom**: a slim zoom toolbar in the grey strip directly under the canvas (zoom out, current percentage / reset to 100%, zoom in), plus shortcuts (platform modifier with `=`/`+`, `-`, `0`) handled in the canvas view (do NOT edit the native menu code in `src/app.rs`; menu items come later) and pinch / modifier-scroll zoom where GPUI exposes it. Range about 25%–400% with sensible steps. Zoom scales the whole circuit (cells, gates, wires, labels, text) uniformly and keeps hit-testing, selection, placement and the in-canvas inputs correct. Zoom is a view setting: not saved in the project, not undoable, does not affect any export (SVG/PNG/PDF/Quantikz/TikZ/QASM/Qiskit unchanged). Investigate first how the canvas is built (px constants in `src/utils/dimensions.rs`, `src/layout.rs`, `src/views/circuit_view.rs`) and choose the approach (a single zoom factor applied to layout dimensions and font sizes in the editor only) that does not disturb the shared layout used by SVG export; describe the choice in the PR notes.
 - **Pan**: a "hand" (grabber) toggle in the same overlay; while active, dragging the canvas pans it. Also pan with Space+drag and middle-mouse drag, in addition to existing scrolling. Zooming around the cursor/centre should keep the point under it fixed where practical.
-- **Anchoring**: stop centring a diagram that is narrower than the viewport; anchor it top-left so adding columns/wires does not shift existing content.
+- **Anchoring**: a circuit smaller than the viewport is centred in that axis (as before this task); a larger one is anchored top-left and scrolls. The centring margin falls continuously to zero as the circuit grows, so there is no jump.
 - **Many wires**: raise `MAX_ROWS` to 100 (and keep a cell cap sized so 100 wires × a few hundred columns is allowed, e.g. `MAX_CELLS` 50_000), check the Circuit Settings rows control, wire-label/wire-settings UI and the inspector still work, and measure that editing a 50-wire × 60-column circuit stays responsive on native (report frame/CPU observations; add virtualisation only if clearly needed). Check the web build too.
 - Out of scope: menu items, minimap, fit-to-window (mention as a follow-up if easy).
 
@@ -18,7 +18,10 @@ This branch is stacked on `feature/106-auto-columns` (PR #111); rebase onto `mai
 
 - [ ] Zoom in/out/100% via buttons and shortcuts; the percentage is shown; placing, selecting and editing gates work at 50% and 200%.
 - [ ] Hand tool, Space-drag and middle-drag pan the canvas; Space still types in text inputs.
-- [ ] A narrow circuit is top-left anchored; adding columns does not move existing gates.
+- [ ] A circuit that fits the viewport is centred (per axis); a larger one is top-left anchored and scrolls, with no jump at the transition.
+- [ ] While the hand tool is on or Space is held, cells show no hover effect and clicks do not place or select gates; dragging only pans.
+- [ ] Opening a circuit (File > New / Open) resets zoom to 100% and scroll to the origin; edits, undo and redo keep the zoom.
+- [ ] The zoom controls sit in a bar under the canvas and never overlap the circuit; top and bottom canvas margins are larger and grow gently with zoom.
 - [ ] Circuits up to 100 wires can be created; saved/loaded round-trips; exports of a 40-wire circuit work (test).
 - [ ] Existing goldens and exports are unchanged. `cargo +1.100.1 test --release --locked` passes; `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown` passes.
 
@@ -35,6 +38,11 @@ Other tasks in flight edit `src/app.rs` (menus, 105) and the export handler (108
 - Zoom is a view setting: `RenderSettings::scaled(zoom)` (editor only) scales gate size, label font, line thickness, corner radius and gaps; constants in `layout.rs` multiply by `settings.zoom()`. The editor then snaps gate size, row gap and column gap to whole device pixels (`snap_to_device_pixels`) because GPUI rounds element sizes to device pixels and would otherwise drift from the exactly placed wires at fractional zoom.
 - Panning and zooming re-render the whole element tree (about 16 ms per frame for 50 wires x 60 columns in the test platform). Virtualising off-screen columns is a follow-up.
 - Projects with more than `MAX_ROWS` wires are rejected on load; the file version is unchanged.
+
+- Centring: `ScrollCenter` takes an explicit margin from `centre_margin` (whole logical pixels, per axis, zero when the content does not fit), computed from the previous frame's measured content and viewport sizes (both measured with `MeasuredElement`). Scroll offsets, hit-testing and snapping are therefore unchanged; `set_zoom` includes the margin in its zoom origin and zeroes the offset in an axis that will fit after the change.
+- Hand tool / Space: a transparent `pan-layer` over the canvas uses `block_mouse_except_scroll`, so cells beneath get no hover or click (scroll still passes through). It carries the pan move/up handlers itself, because a parent behind an occluder is not hovered. Side effect: the overlay scrollbars cannot be dragged while the hand tool is on.
+- New document: `Circuit::document_generation` increments in `replace_document`; `CircuitView` resets zoom and scroll when it changes, which covers every replace path and ignores undo/redo.
+- Vertical margin: `dimensions::canvas_margin_y(zoom)` = 28 * (0.5 + 0.5 * zoom) px (constants `CANVAS_MARGIN_Y`, `CANVAS_MARGIN_Y_ZOOM_WEIGHT`); horizontal padding stays 16 px.
 
 ## Known limitations / follow-ups
 

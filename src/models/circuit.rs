@@ -25,6 +25,9 @@ pub struct Circuit {
     /// Gate whose label edit is still open; further label edits on it join
     /// the same undo step until `commit_edit` or another action closes it.
     open_label_edit: Option<GateId>,
+    /// Counts documents swapped in by `replace_document` (not edits, undo or redo), so
+    /// views can reset per-document view state such as zoom.
+    document_generation: u64,
 }
 
 /// Mutable access to figure geometry. Dropping it records one undo step for
@@ -134,6 +137,11 @@ impl Circuit {
         &self.document
     }
 
+    /// Changes whenever a different document is opened; unchanged by edits, undo and redo.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
     /// Replace the document (opening a project or starting a new circuit) and
     /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
@@ -145,6 +153,7 @@ impl Circuit {
         let mut document = document;
         document.fit_columns();
         self.document = document;
+        self.document_generation += 1;
         self.editor.clear();
         self.resize_notice = None;
         self.operand_notice = None;

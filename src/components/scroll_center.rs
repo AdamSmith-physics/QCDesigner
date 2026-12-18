@@ -3,8 +3,9 @@ use gpui_kit::*;
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 
 /// Scrolls its child when larger than the available space. A smaller child is
-/// anchored top-left (not centred), so adding content never shifts what is already
-/// there. The name is historical.
+/// centred in each axis by `margin` (see `centre_margin`), which is zero once the
+/// child no longer fits, so the child is then anchored top-left and scrolls with no
+/// jump at the transition.
 ///
 /// Wrap in a `flex_1().min_h(px(0.0))` container to fill remaining space in a
 /// flex column without any explicit height calculations:
@@ -27,7 +28,9 @@ use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 pub struct ScrollCenter {
     scroll_handle: ScrollHandle,
     child: AnyElement,
-    padding: Pixels,
+    padding: Size<Pixels>,
+    /// Offset of the content wrapper from the top-left, used to centre small content.
+    margin: Point<Pixels>,
     /// When `Some`, the inner content wrapper is given this as its minimum
     /// width with `flex_shrink_0()`.  This prevents the flex cross-axis
     /// `stretch` / shrink behaviour that would otherwise squeeze the wrapper
@@ -43,7 +46,8 @@ impl ScrollCenter {
         Self {
             scroll_handle,
             child: child.into_any_element(),
-            padding: px(0.0),
+            padding: size(px(0.0), px(0.0)),
+            margin: point(px(0.0), px(0.0)),
             min_content_width: None,
             scroll_hook: None,
         }
@@ -55,8 +59,15 @@ impl ScrollCenter {
         self
     }
 
-    pub fn p(mut self, padding: Pixels) -> Self {
-        self.padding = padding;
+    /// Horizontal and vertical padding around the content.
+    pub fn padding_xy(mut self, horizontal: Pixels, vertical: Pixels) -> Self {
+        self.padding = size(horizontal, vertical);
+        self
+    }
+
+    /// Where the padded content starts; use `centre_margin` to centre it.
+    pub fn margin(mut self, margin: Point<Pixels>) -> Self {
+        self.margin = margin;
         self
     }
 
@@ -67,6 +78,19 @@ impl ScrollCenter {
         self.min_content_width = width;
         self
     }
+}
+
+/// Margin that centres padded `content` in `viewport`, per axis, on whole logical
+/// pixels (so everything inside stays on the device-pixel grid). Zero in an axis where
+/// the content does not fit, which makes the transition to scrolling continuous.
+pub fn centre_margin(viewport: Size<Pixels>, content: Size<Pixels>, padding: Size<Pixels>) -> Point<Pixels> {
+    let axis = |viewport: Pixels, content: Pixels, padding: Pixels| {
+        px(((f32::from(viewport) - f32::from(content) - 2.0 * f32::from(padding)) / 2.0).floor().max(0.0))
+    };
+    point(
+        axis(viewport.width, content.width, padding.width),
+        axis(viewport.height, content.height, padding.height),
+    )
 }
 
 impl RenderOnce for ScrollCenter {
@@ -140,11 +164,13 @@ impl RenderOnce for ScrollCenter {
                         // stop the wrapper shrinking below the content width, so it
                         // overflows (rather than compresses) in a narrow viewport and
                         // can scroll horizontally.
-                        let wrapper = div().p(self.padding);
+                        let wrapper = div()
+                            .px(self.padding.width).py(self.padding.height)
+                            .ml(self.margin.x).mt(self.margin.y);
                         let wrapper = if let Some(w) = self.min_content_width {
                             wrapper
                                 .flex()
-                                .min_w(w + self.padding * 2.)
+                                .min_w(w + self.padding.width * 2.)
                                 .flex_shrink_0()
                         } else {
                             wrapper
@@ -153,5 +179,38 @@ impl RenderOnce for ScrollCenter {
                     }),
             )
             .scrollbar(&self.scroll_handle, ScrollbarAxis::Both)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::centre_margin;
+    use gpui_kit::{Pixels, Size, px, size};
+
+    fn s(w: f32, h: f32) -> Size<Pixels> { size(px(w), px(h)) }
+
+    #[test]
+    fn small_content_is_centred_on_whole_pixels() {
+        let margin = centre_margin(s(800.0, 600.0), s(301.0, 100.0), s(16.0, 24.0));
+        assert_eq!(f32::from(margin.x), 233.0); // (800 - 301 - 32) / 2 = 233.5
+        assert_eq!(f32::from(margin.y), 226.0); // (600 - 100 - 48) / 2
+    }
+
+    #[test]
+    fn content_that_does_not_fit_is_anchored_top_left() {
+        let margin = centre_margin(s(400.0, 300.0), s(900.0, 100.0), s(16.0, 24.0));
+        assert_eq!(f32::from(margin.x), 0.0);
+        assert_eq!(f32::from(margin.y), 76.0); // axes are independent
+    }
+
+    #[test]
+    fn margin_shrinks_continuously_to_zero_as_content_grows() {
+        let mut previous = 384.0; // margin at zero width
+        for width in (0..=800).step_by(7) {
+            let margin = f32::from(centre_margin(s(800.0, 600.0), s(width as f32, 10.0), s(16.0, 24.0)).x);
+            assert!(margin <= previous && previous - margin <= 4.0, "{width}");
+            previous = margin;
+        }
+        assert_eq!(previous, 0.0);
     }
 }
