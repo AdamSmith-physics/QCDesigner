@@ -89,3 +89,53 @@ pub const INTERACTION_PRESETS: [GatePreset; 3] = [
     GatePreset { id: "palette-ryy", operation: GateType::RYY, label: r"R_{YY}(\theta)", render_latex: true, subscript: Some("YY"), tooltip: "Rotation about YY" },
     GatePreset { id: "palette-rzz", operation: GateType::RZZ, label: r"R_{ZZ}(\theta)", render_latex: true, subscript: Some("ZZ"), tooltip: "Rotation about ZZ" },
 ];
+
+/// A titled section of the gate palette.
+pub struct PaletteGroup {
+    pub title: &'static str,
+    pub presets: Vec<&'static GatePreset>,
+}
+
+/// Every palette entry, in display order, under its section heading.
+pub fn palette_groups() -> Vec<PaletteGroup> {
+    vec![
+        PaletteGroup { title: "Single-qubit", presets: FIXED_PRESETS.iter().collect() },
+        PaletteGroup { title: "Rotations", presets: ROTATION_PRESETS.iter().collect() },
+        PaletteGroup {
+            title: "Multi-qubit",
+            presets: [&CNOT_PRESET, &CZ_PRESET, &SWAP_PRESET, &CONTROLLED_PHASE_PRESET]
+                .into_iter()
+                .chain(INTERACTION_PRESETS.iter())
+                .chain([&BLOCK_PRESET])
+                .collect(),
+        },
+        PaletteGroup { title: "Measure and reset", presets: vec![&MEASUREMENT_PRESET, &RESET_PRESET] },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_preset_appears_exactly_once_in_the_palette_groups() {
+        let mut expected: Vec<&str> = FIXED_PRESETS.iter().chain(ROTATION_PRESETS.iter()).chain(INTERACTION_PRESETS.iter())
+            .map(|p| p.id)
+            .chain([CNOT_PRESET.id, SWAP_PRESET.id, CZ_PRESET.id, CONTROLLED_PHASE_PRESET.id, BLOCK_PRESET.id, MEASUREMENT_PRESET.id, RESET_PRESET.id])
+            .collect();
+        let mut actual: Vec<&str> = palette_groups().iter().flat_map(|g| g.presets.iter().map(|p| p.id)).collect();
+        assert_eq!(actual.iter().collect::<HashSet<_>>().len(), actual.len(), "duplicate palette entry");
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn every_group_has_a_title_and_entries_have_tooltips() {
+        for group in palette_groups() {
+            assert!(!group.title.is_empty() && !group.presets.is_empty());
+            assert!(group.presets.iter().all(|p| !p.tooltip.is_empty()));
+        }
+    }
+}

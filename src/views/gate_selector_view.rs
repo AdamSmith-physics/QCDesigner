@@ -12,7 +12,7 @@ use crate::models::Circuit;
 use crate::views::CircuitView;
 use gpui_kit::prelude::FluentBuilder;
 use crate::utils::GatePreset;
-use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET, RESET_PRESET};
+use crate::utils::gate_preset::{palette_groups, BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, INTERACTION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET, RESET_PRESET};
 use crate::utils::constants::{self, gate_selector};
 
 /// Gate palette: places a gate at the pending cell.
@@ -144,18 +144,6 @@ impl GateSelectorView {
                 .into_any_element(),
             None => preset.label.into_any_element(),
         }
-    }
-
-    fn entries(
-        &self,
-        presets: &'static [GatePreset],
-        enabled: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        presets
-            .iter()
-            .map(|preset| self.palette_entry(preset, Self::text_glyph(preset), None, enabled, cx))
-            .collect()
     }
 
     /// Small CNOT glyph for the palette box: control dot above, target below.
@@ -383,55 +371,28 @@ impl Render for GateSelectorView {
                     .p_2()
                     .gap_1()
                     .child(hint)
-                    .child(h_flex().flex_wrap().gap_1().children(self.entries(&FIXED_PRESETS, has_pending, cx)))
-                    .child(h_flex().flex_wrap().gap_1()
-                        .child(self.palette_entry(&MEASUREMENT_PRESET, Self::measurement_glyph, None, has_pending, cx))
-                        .child(self.palette_entry(&RESET_PRESET, |_| "|0⟩".into_any_element(), reset_tooltip, reset_enabled, cx)))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
+                    .children(palette_groups().into_iter().map(|group| {
+                        let heading_color = cx.theme().muted_foreground;
+                        v_flex()
                             .gap_1()
-                            .children(self.entries(&ROTATION_PRESETS, has_pending, cx))
-                            .children(INTERACTION_PRESETS.iter().map(|preset| self.palette_entry(
-                                preset,
-                                Self::text_glyph(preset),
-                                interaction_reason,
-                                has_pending && interaction_reason.is_none(),
-                                cx,
-                            )))
-                            .child(self.palette_entry(
-                                &CNOT_PRESET,
-                                Self::cnot_glyph,
-                                cnot_reason,
-                                has_pending && cnot_reason.is_none(),
-                                cx,
-                            ))
-                            .child(self.palette_entry(
-                                &SWAP_PRESET,
-                                Self::swap_glyph,
-                                swap_reason,
-                                has_pending && swap_reason.is_none(),
-                                cx,
-                            ))
-                            .child(self.palette_entry(
-                                &CZ_PRESET,
-                                Self::cz_glyph,
-                                cz_reason,
-                                has_pending && cz_reason.is_none(),
-                                cx,
-                            ))
-                            .child(self.palette_entry(
-                                &CONTROLLED_PHASE_PRESET,
-                                Self::controlled_phase_glyph,
-                                phase_reason,
-                                has_pending && phase_reason.is_none(),
-                                cx,
-                            ))
-                            .child(self.palette_entry(
-                                &BLOCK_PRESET, Self::block_glyph, block_reason,
-                                has_pending && block_reason.is_none(), cx,
-                            )),
-                    )
+                            .child(div().text_size(px(11.0)).text_color(heading_color).child(group.title))
+                            .child(h_flex().flex_wrap().gap_1().children(group.presets.into_iter().map(|preset| {
+                                match preset.id {
+                                    id if id == MEASUREMENT_PRESET.id => self.palette_entry(preset, Self::measurement_glyph, None, has_pending, cx),
+                                    id if id == RESET_PRESET.id => self.palette_entry(preset, |_| "|0⟩".into_any_element(), reset_tooltip, reset_enabled, cx),
+                                    id if id == CNOT_PRESET.id => self.palette_entry(preset, Self::cnot_glyph, cnot_reason, has_pending && cnot_reason.is_none(), cx),
+                                    id if id == SWAP_PRESET.id => self.palette_entry(preset, Self::swap_glyph, swap_reason, has_pending && swap_reason.is_none(), cx),
+                                    id if id == CZ_PRESET.id => self.palette_entry(preset, Self::cz_glyph, cz_reason, has_pending && cz_reason.is_none(), cx),
+                                    id if id == CONTROLLED_PHASE_PRESET.id => self.palette_entry(preset, Self::controlled_phase_glyph, phase_reason, has_pending && phase_reason.is_none(), cx),
+                                    id if id == BLOCK_PRESET.id => self.palette_entry(preset, Self::block_glyph, block_reason, has_pending && block_reason.is_none(), cx),
+                                    id if INTERACTION_PRESETS.iter().any(|p| p.id == id) => self.palette_entry(
+                                        preset, Self::text_glyph(preset), interaction_reason,
+                                        has_pending && interaction_reason.is_none(), cx,
+                                    ),
+                                    _ => self.palette_entry(preset, Self::text_glyph(preset), None, has_pending, cx),
+                                }
+                            })))
+                    }))
             )
     }
 }
