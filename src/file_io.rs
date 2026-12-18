@@ -1,7 +1,12 @@
 //! Desktop-only file access. Project and export logic produce and consume bytes;
 //! this is the one place that touches paths and temporary files.
 
-use std::{io::Write as _, path::Path};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+};
+
+use crate::recovery::Recovery;
 
 use anyhow::{Context as _, Result};
 
@@ -20,9 +25,74 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// What to do with files dropped on the window.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    Open(PathBuf),
+    /// Not openable; the message says why, for a notification.
+    Reject(String),
+}
+
+/// Only a single `.qcd` file opens. Recovery copies are refused so that saving can
+/// never write over one.
+pub(crate) fn classify_drop(paths: &[PathBuf], recovery: Option<&Recovery>) -> Dropped {
+    let reject = |message: &str| Dropped::Reject(message.to_string());
+    let [path] = paths else {
+        return if paths.is_empty() {
+            reject("Nothing to open.")
+        } else {
+            reject("Drop a single .qcd project file to open it.")
+        };
+    };
+    if path.is_dir() {
+        return reject("A folder cannot be opened. Drop a .qcd project file.");
+    }
+    if recovery.is_some_and(|recovery| recovery.contains(path)) {
+        return reject("That is a recovery copy, not a project file.");
+    }
+    let is_project = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("qcd"));
+    if !is_project {
+        return reject("Only .qcd project files can be opened.");
+    }
+    Dropped::Open(path.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_qcd_file_is_opened() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("circuit.QCD");
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(classify_drop(&[file.clone()], None), Dropped::Open(file.clone()));
+
+        let rejected = |paths: &[PathBuf]| matches!(classify_drop(paths, None), Dropped::Reject(_));
+        assert!(rejected(&[]));
+        assert!(rejected(&[file.clone(), file.clone()]));
+        assert!(rejected(&[directory.path().to_path_buf()]));
+        assert!(rejected(&[directory.path().join("notes.txt")]));
+        assert!(rejected(&[directory.path().join("no-extension")]));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_project_is_still_a_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("looks-like.qcd");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(classify_drop(&[folder], None), Dropped::Reject(_)));
+    }
+
+    #[test]
+    fn recovery_copies_are_refused_even_if_renamed() {
+        let directory = tempfile::tempdir().unwrap();
+        let recovery = Recovery::new(directory.path().join("recovery"));
+        let inside = directory.path().join("recovery").join("renamed.qcd");
+        assert!(matches!(classify_drop(&[inside], Some(&recovery)), Dropped::Reject(_)));
+    }
 
     #[test]
     fn writes_and_replaces_a_file() {

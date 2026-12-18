@@ -8,6 +8,15 @@ use crate::views::RootView;
 
 actions!(gpui_menu, [OpenFile, SaveFile, SaveFileAs, Quit, Undo, Redo, DeleteSelectedGate]);
 actions!(app, [ExitFullscreen]);
+
+/// File > Open Recent > a file. Carries the path so a menu that is a moment out of
+/// date can never open the wrong file.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, PartialEq, gpui_kit::Action)]
+#[action(namespace = app_menu, no_json)]
+pub struct OpenRecent {
+    pub path: String,
+}
 actions!(
     app_menu,
     [
@@ -31,6 +40,9 @@ actions!(
         ExportTikz,
         ExportOpenqasm,
         ExportQiskit,
+        ClearRecentFiles,
+        // Shown, disabled, when there are no recent files; it has no handler.
+        NoRecentFiles,
     ]
 );
 
@@ -66,6 +78,89 @@ export_actions!(
 /// Where the Help menu sends the user.
 const HELP_URL: &str = "https://github.com/AdamSmith-physics/QCDesigner";
 
+/// What the menu bar is built from: the Edit menu's history state and the recent files.
+#[cfg(not(target_family = "wasm"))]
+struct MenuState {
+    can_undo: bool,
+    can_redo: bool,
+    recents: crate::recents::RecentFiles,
+    /// Where the list is stored; `None` when the platform gave no data directory.
+    recents_file: Option<std::path::PathBuf>,
+    recovery: Option<crate::recovery::Recovery>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Global for MenuState {}
+
+#[cfg(not(target_family = "wasm"))]
+fn recents_file() -> Option<std::path::PathBuf> {
+    crate::app_data::data_dir().map(|dir| dir.join("recent-files.json"))
+}
+
+/// Lists a project file in File > Open Recent. Recovery copies are never listed.
+#[cfg(not(target_family = "wasm"))]
+pub fn record_recent(path: &std::path::Path, cx: &mut App) {
+    let path = crate::recents::normalize(path);
+    update_recents(cx, |state| {
+        if state.recovery.as_ref().is_some_and(|recovery| recovery.contains(&path)) {
+            return false;
+        }
+        state.recents.push(path);
+        true
+    });
+}
+
+/// Drops a file that no longer exists from File > Open Recent.
+#[cfg(not(target_family = "wasm"))]
+pub fn forget_recent(path: &std::path::Path, cx: &mut App) {
+    update_recents(cx, |state| {
+        let normalized = crate::recents::normalize(path);
+        let listed = state.recents.remove(path);
+        state.recents.remove(&normalized) || listed
+    });
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn clear_recents(cx: &mut App) {
+    update_recents(cx, |state| {
+        let changed = !state.recents.is_empty();
+        state.recents.clear();
+        changed
+    });
+}
+
+/// Applies `change` to the list; when it reports a change, saves the list and
+/// rebuilds the menu bar.
+#[cfg(not(target_family = "wasm"))]
+fn update_recents(cx: &mut App, change: impl FnOnce(&mut MenuState) -> bool) {
+    if !cx.has_global::<MenuState>() {
+        return;
+    }
+    let state = cx.global_mut::<MenuState>();
+    if !change(state) {
+        return;
+    }
+    if let Some(file) = &state.recents_file {
+        if let Err(error) = state.recents.save(file) {
+            eprintln!("Could not save the recent files list: {error:#}");
+        }
+    }
+    rebuild_menus(cx);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn rebuild_menus(cx: &mut App) {
+    let state = cx.global::<MenuState>();
+    let menus = menu_bar(state.can_undo, state.can_redo, state.recents.paths());
+    cx.set_menus(menus);
+}
+
+/// The recovery copy's location, for the start-up offer.
+#[cfg(not(target_family = "wasm"))]
+pub fn recovery(cx: &App) -> Option<crate::recovery::Recovery> {
+    cx.try_global::<MenuState>().and_then(|state| state.recovery.clone())
+}
+
 /// Set once the user has agreed to quit (or nothing needed asking), so the macOS
 /// terminate guard lets the next `terminate:` through instead of asking again.
 static QUIT_APPROVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -78,6 +173,14 @@ pub fn quit_approved() -> bool {
 
 /// Quit without asking. Callers have already confirmed with the user or have nothing to lose.
 pub fn quit_now(cx: &mut App) {
+    // A clean or confirmed-discard quit leaves no recovery copy behind, except one from
+    // an earlier run that the user has not yet answered about.
+    #[cfg(not(target_family = "wasm"))]
+    if !crate::recovery::offer_pending() {
+        if let Some(recovery) = recovery(cx) {
+            let _ = recovery.clear();
+        }
+    }
     QUIT_APPROVED.store(true, std::sync::atomic::Ordering::SeqCst);
     cx.quit();
 }
@@ -114,6 +217,14 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ToggleFullScreen, cx| with_active_window(cx, |window| window.toggle_fullscreen()));
     register_exports(cx);
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cx.on_action(|action: &OpenRecent, cx| {
+            let path = std::path::PathBuf::from(&action.path);
+            with_root(cx, move |view, window, cx| view.open_recent(path, window, cx));
+        });
+        cx.on_action(|_: &ClearRecentFiles, cx| clear_recents(cx));
+    }
     cx.on_action(|_: &SaveFile, cx| with_root(cx, RootView::save_project));
     cx.on_action(|_: &SaveFileAs, cx| with_root(cx, RootView::save_project_as));
     // Global, so Undo works wherever focus is. macOS then treats the items as always
@@ -126,6 +237,20 @@ pub fn init(cx: &mut App) {
     // when the menu is built.
     bind_keys(cx);
 
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let recents_file = recents_file();
+        cx.set_global(MenuState {
+            can_undo: false,
+            can_redo: false,
+            recents: recents_file
+                .as_deref()
+                .map(crate::recents::RecentFiles::load)
+                .unwrap_or_default(),
+            recents_file,
+            recovery: crate::recovery::Recovery::default_location(),
+        });
+    }
     set_menus(false, false, cx);
 }
 
@@ -188,11 +313,20 @@ pub fn set_menus(can_undo: bool, can_redo: bool, cx: &mut App) {
         let _ = (can_undo, can_redo, cx);
     }
     #[cfg(not(target_family = "wasm"))]
-    cx.set_menus(menu_bar(can_undo, can_redo));
+    {
+        if cx.has_global::<MenuState>() {
+            let state = cx.global_mut::<MenuState>();
+            state.can_undo = can_undo;
+            state.can_redo = can_redo;
+            rebuild_menus(cx);
+        } else {
+            cx.set_menus(menu_bar(can_undo, can_redo, &[]));
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn menu_bar(can_undo: bool, can_redo: bool) -> Vec<Menu> {
+fn menu_bar(can_undo: bool, can_redo: bool, recents: &[std::path::PathBuf]) -> Vec<Menu> {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
 
     let mut app_items = vec![MenuItem::action("About QCDesigner", ShowAbout), MenuItem::separator()];
@@ -213,6 +347,22 @@ fn menu_bar(can_undo: bool, can_redo: bool) -> Vec<Menu> {
         disabled: false,
     };
 
+    let open_recent = {
+        let labels = crate::recents::menu_labels(recents);
+        let mut items: Vec<MenuItem> = if recents.is_empty() {
+            vec![MenuItem::action("No Recent Files", NoRecentFiles).disabled(true)]
+        } else {
+            recents
+                .iter()
+                .zip(labels)
+                .map(|(path, label)| MenuItem::action(label, OpenRecent { path: path.to_string_lossy().into_owned() }))
+                .collect()
+        };
+        items.push(MenuItem::separator());
+        items.push(MenuItem::action("Clear Menu", ClearRecentFiles).disabled(recents.is_empty()));
+        Menu { name: "Open Recent".into(), items, disabled: false }
+    };
+
     // macOS adds Enter Full Screen to a menu named "View" itself, so adding it here
     // would duplicate it. The Shift-Cmd-F binding below still reaches the window.
     let view_items = Vec::new();
@@ -224,6 +374,7 @@ fn menu_bar(can_undo: bool, can_redo: bool) -> Vec<Menu> {
             items: vec![
                 MenuItem::action("New", NewFile),
                 MenuItem::action("Open…", OpenFile),
+                MenuItem::submenu(open_recent),
                 MenuItem::separator(),
                 MenuItem::action("Save", SaveFile),
                 MenuItem::action("Save As…", SaveFileAs),
@@ -358,7 +509,7 @@ mod tests {
     #[test]
     fn menu_bar_has_standard_menus_and_history_state() {
         use gpui_kit::{Menu, MenuItem};
-        let menus = menu_bar(true, false);
+        let menus = menu_bar(true, false, &[]);
         let names: Vec<_> = menus.iter().map(|menu| menu.name.to_string()).collect();
         assert_eq!(names, ["QCDesigner", "File", "Edit", "View", "Window", "Help"]);
 
@@ -370,7 +521,7 @@ mod tests {
             }).collect()
         }
         assert!(labels(&menus[0]).contains(&"About QCDesigner".to_string()));
-        assert_eq!(labels(&menus[1]), ["New", "Open…", "Save", "Save As…", "Export"]);
+        assert_eq!(labels(&menus[1]), ["New", "Open…", "Open Recent", "Save", "Save As…", "Export"]);
         let edit = labels(&menus[2]);
         for item in ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All", "Delete"] {
             assert!(edit.contains(&item.to_string()), "Edit menu lacks {item}");
@@ -378,7 +529,7 @@ mod tests {
         let disabled = |name: &str| menus[2].items.iter().any(|item| matches!(
             item, MenuItem::Action { name: n, disabled: true, .. } if n.as_ref() == name));
         let export_menu = menus[1].items.iter().find_map(|item| match item {
-            MenuItem::Submenu(menu) => Some(menu),
+            MenuItem::Submenu(menu) if menu.name.as_ref() == "Export" => Some(menu),
             _ => None,
         }).unwrap();
         // Image formats, a separator, then the text formats.
@@ -392,6 +543,37 @@ mod tests {
         );
         assert!(!disabled("Undo"));
         assert!(disabled("Redo"));
+    }
+
+    #[test]
+    fn open_recent_lists_files_newest_first_with_clear_menu() {
+        use super::OpenRecent;
+        use gpui_kit::MenuItem;
+        use std::path::PathBuf;
+        let describe = |recents: &[PathBuf]| -> Vec<(String, bool, Option<String>)> {
+            let menus = menu_bar(false, false, recents);
+            let menu = menus[1].items.iter().find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name.as_ref() == "Open Recent" => Some(menu),
+                _ => None,
+            }).unwrap();
+            menu.items.iter().filter_map(|item| match item {
+                MenuItem::Action { name, disabled, action, .. } => Some((
+                    name.to_string(),
+                    *disabled,
+                    action.as_any().downcast_ref::<OpenRecent>().map(|open| open.path.clone()),
+                )),
+                _ => None,
+            }).collect()
+        };
+        assert_eq!(describe(&[]), [
+            ("No Recent Files".to_string(), true, None),
+            ("Clear Menu".to_string(), true, None),
+        ]);
+        assert_eq!(describe(&[PathBuf::from("/x/b.qcd"), PathBuf::from("/x/a.qcd")]), [
+            ("b.qcd".to_string(), false, Some("/x/b.qcd".to_string())),
+            ("a.qcd".to_string(), false, Some("/x/a.qcd".to_string())),
+            ("Clear Menu".to_string(), false, None),
+        ]);
     }
 
     /// File shortcuts work even while a text field has focus.
