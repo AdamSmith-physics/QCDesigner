@@ -17,7 +17,11 @@ pub const NUMBER_INPUT_WIDTH: Pixels = px(120.0);
 /// Narrowest and widest the circuit name field in the title bar gets.
 pub const TITLE_NAME_MIN_WIDTH: f32 = 110.0;
 pub const TITLE_NAME_MAX_WIDTH: f32 = 340.0;
-/// Room around the text in the name field: input padding, border and caret.
+/// Font size, in rems, of the small `Input` (its `text_sm`); the measurement must match it.
+pub const TITLE_NAME_FONT_REMS: f32 = 0.875;
+/// Room around the text in the name field, tied to the small `Input`: 2 px border
+/// + 16 px padding (8 each side) + 10 px reserved right margin + 2 px spare.
+/// A different input size needs a different value.
 pub const TITLE_NAME_EXTRA_WIDTH: f32 = 30.0;
 
 /// Width of the name field for text that measures `text_width` pixels. Longer

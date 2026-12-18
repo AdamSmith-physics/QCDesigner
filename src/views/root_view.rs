@@ -836,7 +836,7 @@ impl RootView {
         let text = self.name_input.read(cx).value().to_string();
         let measured = if text.is_empty() { constants::titlebar::TITLE_PLACEHOLDER.to_string() } else { text };
         let style = window.text_style();
-        let font_size = rems(0.875).to_pixels(window.rem_size());
+        let font_size = rems(dimensions::TITLE_NAME_FONT_REMS).to_pixels(window.rem_size());
         let text_width = window
             .text_system()
             .shape_line(measured.clone().into(), font_size, &[style.to_run(measured.len())], None)
