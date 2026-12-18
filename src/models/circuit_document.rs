@@ -438,7 +438,7 @@ impl CircuitDocument {
         self.place_gate(GateType::CNOT, column, operands, control_count, label)
     }
 
-    fn place_gate(
+    pub(super) fn place_gate(
         &mut self,
         operation: GateType,
         column: usize,
@@ -760,6 +760,44 @@ impl CircuitDocument {
 
     pub(super) fn gate_mut(&mut self, id: GateId) -> Option<&mut Gate> {
         self.gates.iter_mut().find(|gate| gate.id() == id)
+    }
+
+    /// Widen the grid to at least `columns` so a block can be placed past the
+    /// right edge; `fit_columns` trims the surplus afterwards. `false` (and no
+    /// change) when the grid would exceed `MAX_CELLS`.
+    pub(super) fn grow_columns(&mut self, columns: usize) -> bool {
+        if columns <= self.columns {
+            return true;
+        }
+        if !Self::supports_grid(self.rows, columns) {
+            return false;
+        }
+        self.columns = columns;
+        true
+    }
+
+    /// Why `edited` breaks a wire-lifetime rule this document does not, if it does.
+    pub(super) fn lifetime_blocker(&self, edited: &CircuitDocument) -> Option<&'static str> {
+        self.new_violation(edited).map(Violation::reason)
+    }
+
+    /// Remove several gates as one edit. Refused, with the document unchanged,
+    /// when a gate left behind depends on a removed measurement's result or the
+    /// removal would strand a later gate, Reset or routed result.
+    pub(super) fn remove_many(&mut self, ids: &[GateId]) -> Result<usize, &'static str> {
+        if self.gates.iter().any(|gate| {
+            !ids.contains(&gate.id()) && gate.condition_source().is_some_and(|source| ids.contains(&source))
+        }) {
+            return Err("Clear the dependent gate's measurement condition first.");
+        }
+        let mut after = self.clone();
+        after.gates.retain(|gate| !ids.contains(&gate.id()));
+        if let Some(reason) = self.lifetime_blocker(&after) {
+            return Err(reason);
+        }
+        let before = self.gates.len();
+        self.gates = after.gates;
+        Ok(before - self.gates.len())
     }
 
     pub fn remove(&mut self, id: GateId) -> Option<Gate> {

@@ -7,7 +7,7 @@ use super::editor_state::EditorState;
 use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
-use crate::models::{CnotRole, Gate, RenderSettings};
+use crate::models::{Clipboard, CnotRole, Gate, GridGeometry, PasteError, PixelRect, RenderSettings, marquee_selection};
 use crate::utils::defaults::render_settings::GATE_LABEL_FONT_SIZE;
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, MeterOutput, ResultStyle, SwapStyle, WireState, constants::{gate_button, gate_selector}};
 
@@ -28,7 +28,13 @@ pub struct Circuit {
     /// Counts documents swapped in by `replace_document` (not edits, undo or redo), so
     /// views can reset per-document view state such as zoom.
     document_generation: u64,
+    /// Copied gates for Paste. Kept across documents so gates can move between files.
+    clipboard: Option<Clipboard>,
 }
+
+/// What a clipboard action tells the user: `Ok` carries an optional remark about
+/// a successful action, `Err` why nothing was done.
+pub type ClipboardOutcome = Result<Option<String>, String>;
 
 /// Mutable access to figure geometry. Dropping it records one undo step for
 /// changes. Font-size changes go through Circuit so the label cache is refreshed.
@@ -344,10 +350,123 @@ impl Circuit {
         }
     }
 
-    pub fn remove_selected_gate(&mut self) {
-        if let Some(id) = self.editor.selected() {
-            self.remove_gate(id);
+    /// Delete every selected gate as one undo step. One selected gate keeps the
+    /// inline explanation when it cannot be removed; several report in the result.
+    pub fn remove_selected_gate(&mut self) -> ClipboardOutcome {
+        match self.editor.selection() {
+            [] => Ok(None),
+            [id] => {
+                let id = *id;
+                self.remove_gate(id);
+                Ok(None)
+            }
+            _ => self.delete_selection().map(|_| None),
         }
+    }
+
+    fn delete_selection(&mut self) -> Result<(), String> {
+        let ids = self.editor.selection().to_vec();
+        let before = self.document.clone();
+        if let Err(reason) = self.document.remove_many(&ids) {
+            self.document = before;
+            return Err(reason.to_string());
+        }
+        self.record(before);
+        for id in &ids {
+            self.labels.remove(id);
+        }
+        self.resize_notice = None;
+        self.operand_notice = None;
+        Ok(())
+    }
+
+    /// Copy the selected gates; with nothing selected, does nothing.
+    pub fn copy_selection(&mut self) -> ClipboardOutcome {
+        if let Some(clipboard) = Clipboard::capture(&self.document, self.editor.selection()) {
+            self.clipboard = Some(clipboard);
+        }
+        Ok(None)
+    }
+
+    /// Copy then delete the selected gates, as one undo step. If the deletion is
+    /// refused the clipboard keeps its previous contents.
+    pub fn cut_selection(&mut self) -> ClipboardOutcome {
+        let Some(clipboard) = Clipboard::capture(&self.document, self.editor.selection()) else { return Ok(None) };
+        self.delete_selection()?;
+        self.clipboard = Some(clipboard);
+        Ok(None)
+    }
+
+    pub fn has_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// Paste the copied gates with their top-left at the pending cell. Without one,
+    /// at the first free place right of the selection, or right of all the gates.
+    /// The pasted gates become the selection.
+    pub fn paste_clipboard(&mut self, cx: &mut App) -> ClipboardOutcome {
+        let outcome = self.paste_gates();
+        if outcome.is_ok() {
+            self.sync_labels(cx);
+        }
+        outcome
+    }
+
+    fn paste_gates(&mut self) -> ClipboardOutcome {
+        let Some(clipboard) = self.clipboard.clone() else {
+            return Err("Nothing to paste. Copy or cut some gates first.".into());
+        };
+        let result = match self.editor.pending() {
+            Some(origin) => clipboard.paste(&self.document, origin),
+            None => {
+                let (row, column) = self.default_paste_position();
+                clipboard.paste_in_free_space(&self.document, row, column)
+            }
+        };
+        self.apply_paste(result)
+    }
+
+    /// Copy the selected gates to the first free place right of them. Leaves the clipboard alone.
+    pub fn duplicate_selection(&mut self, cx: &mut App) -> ClipboardOutcome {
+        let outcome = self.duplicate_gates();
+        if outcome.is_ok() {
+            self.sync_labels(cx);
+        }
+        outcome
+    }
+
+    fn duplicate_gates(&mut self) -> ClipboardOutcome {
+        let Some(clipboard) = Clipboard::capture(&self.document, self.editor.selection()) else { return Ok(None) };
+        let (row, column) = self.default_paste_position();
+        let result = clipboard.paste_in_free_space(&self.document, row, column);
+        self.apply_paste(result)
+    }
+
+    /// Top row and first column right of the selection, or of every gate if nothing is selected.
+    fn default_paste_position(&self) -> (usize, usize) {
+        let selected = || self.editor.selection().iter().filter_map(|&id| self.document.gate(id));
+        if selected().next().is_some() {
+            let row = selected().map(|gate| *self.document.gate_span(gate).start()).min().unwrap_or(0);
+            let column = selected().map(|gate| gate.column() + 1).max().unwrap_or(0);
+            (row, column)
+        } else {
+            (0, self.document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0))
+        }
+    }
+
+    /// Swap in a paste's document as one undo step and select the new gates. Label
+    /// entities for them are made by `sync_labels` afterwards.
+    fn apply_paste(&mut self, result: Result<crate::models::Pasted, PasteError>) -> ClipboardOutcome {
+        let pasted = result.map_err(|error| error.message())?;
+        let note = pasted.dropped_note();
+        let before = self.document.clone();
+        self.document = pasted.document;
+        self.record(before);
+        self.editor.select_many(&self.document, &pasted.ids, false);
+        self.selection_epoch += 1;
+        self.resize_notice = None;
+        self.operand_notice = None;
+        Ok(note)
     }
 
     /// What the pending cell's wire holds there, when a cell is pending. Gates
@@ -366,10 +485,42 @@ impl Circuit {
 
     pub fn select_gate(&mut self, id: GateId) {
         if self.editor.select(&self.document, id) {
-            self.open_label_edit = None;
-            self.selection_epoch += 1;
-            self.operand_notice = None;
+            self.selection_changed();
         }
+    }
+
+    fn selection_changed(&mut self) {
+        self.open_label_edit = None;
+        self.selection_epoch += 1;
+        self.operand_notice = None;
+    }
+
+    /// Shift-click: add the gate to the selection, or remove it from it.
+    pub fn toggle_gate(&mut self, id: GateId) {
+        if self.editor.toggle(&self.document, id) {
+            self.selection_changed();
+        }
+    }
+
+    /// Select the gates wholly inside a marquee, replacing the selection or, when
+    /// `additive`, joining it. An empty marquee clears a replaced selection.
+    pub fn select_in_marquee(&mut self, geometry: &GridGeometry, rect: PixelRect, additive: bool) {
+        let ids = marquee_selection(&self.document, geometry, rect);
+        if ids.is_empty() && !additive {
+            self.clear_selection();
+        } else {
+            self.editor.select_many(&self.document, &ids, additive);
+            self.selection_changed();
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.editor.select_all(&self.document);
+        self.selection_changed();
+    }
+
+    pub fn selection_count(&self) -> usize {
+        self.editor.selection().len()
     }
 
     /// Clear both the gate selection and the pending cell.
@@ -710,7 +861,7 @@ impl Circuit {
     }
 
     pub fn is_selected(&self, id: GateId) -> bool {
-        self.editor.selected() == Some(id)
+        self.editor.is_selected(id)
     }
 
     pub fn selected_gate(&self) -> Option<&Gate> {
@@ -1884,5 +2035,174 @@ mod tests {
         circuit.set_selected_operands(vec![1], 0);
         assert_eq!(circuit.document, before);
         assert!(circuit.operand_notice().unwrap().contains("restart the wire with a Reset"), "{:?}", circuit.operand_notice());
+    }
+
+    fn circuit_with_gates() -> (Circuit, GateId, GateId, GateId) {
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 6).unwrap();
+        let a = circuit.document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let b = circuit.document.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
+        let c = circuit.document.place(GateType::SingleQubit, 3, vec![2], "U").unwrap();
+        (circuit, a, b, c)
+    }
+
+    #[test]
+    fn multi_selection_edits_nothing_in_the_properties_target_and_deletes_in_one_step() {
+        let _guard = lock_ids();
+        let (mut circuit, a, b, c) = circuit_with_gates();
+        circuit.select_gate(a);
+        circuit.toggle_gate(b);
+        assert_eq!(circuit.selection_count(), 2);
+        assert!(circuit.selected_gate().is_none());
+        assert!(circuit.is_selected(a) && circuit.is_selected(b) && !circuit.is_selected(c));
+        let before = circuit.document.clone();
+        assert_eq!(circuit.remove_selected_gate(), Ok(None));
+        assert_eq!(circuit.document.gates().count(), 1);
+        assert_eq!(circuit.selection_count(), 0);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, before);
+        assert!(!circuit.restore(true), "deleting two gates was a single undo step");
+    }
+
+    #[test]
+    fn single_gate_delete_keeps_its_inline_notice_when_blocked() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 6).unwrap();
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_meter_output(meter, MeterOutput::End);
+        let reset = circuit.document.place(GateType::Reset, 1, vec![0], "").unwrap();
+        circuit.document.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+        let other = circuit.document.place(GateType::SingleQubit, 1, vec![1], "X").unwrap();
+        circuit.select_gate(reset);
+        assert_eq!(circuit.remove_selected_gate(), Ok(None));
+        assert!(circuit.operand_notice().unwrap().contains("Reset"));
+        assert!(circuit.document.gate(reset).is_some());
+        // Several gates report in the result and change nothing.
+        circuit.toggle_gate(other);
+        let before = circuit.document.clone();
+        let error = circuit.remove_selected_gate().unwrap_err();
+        assert!(error.contains("Reset"), "{error}");
+        assert_eq!(circuit.document, before);
+        assert_eq!(circuit.selection_count(), 2);
+    }
+
+    #[test]
+    fn copy_then_paste_at_the_pending_cell_is_one_undo_step_with_growth_and_selection() {
+        let _guard = lock_ids();
+        let (mut circuit, a, b, _) = circuit_with_gates();
+        circuit.document.fit_columns();
+        circuit.select_gate(a);
+        circuit.toggle_gate(b);
+        assert_eq!(circuit.copy_selection(), Ok(None));
+        assert!(circuit.has_clipboard());
+        circuit.click_empty_cell(Coordinate { row: 1, column: 4 });
+        let before = circuit.document.clone();
+        assert_eq!(circuit.paste_gates(), Ok(None));
+        // The block spans columns 4 and 5 and rows 1-2; the grid grew in the same step.
+        assert_eq!(circuit.document.gates().count(), 5);
+        assert_eq!(circuit.document.columns(), 5 + 1 + 2);
+        assert_eq!(circuit.selection_count(), 2);
+        assert!(!circuit.is_selected(a) && !circuit.is_selected(b));
+        assert_eq!(circuit.pending_cell(), None);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, before);
+        assert!(!circuit.restore(true));
+    }
+
+    #[test]
+    fn a_refused_paste_changes_nothing_and_says_why() {
+        let _guard = lock_ids();
+        let (mut circuit, a, b, _) = circuit_with_gates();
+        assert_eq!(circuit.paste_gates().unwrap_err(), "Nothing to paste. Copy or cut some gates first.");
+        circuit.select_gate(a);
+        circuit.toggle_gate(b);
+        circuit.copy_selection().unwrap();
+        let before = circuit.document.clone();
+        // Occupied.
+        // The block's CNOT would land on the U gate at row 2, column 3.
+        circuit.click_empty_cell(Coordinate { row: 1, column: 2 });
+        assert!(circuit.paste_gates().unwrap_err().contains("overlap"));
+        // Too tall for the wires left.
+        circuit.editor.force_pending(Coordinate { row: 2, column: 4 });
+        assert!(circuit.paste_gates().unwrap_err().contains("wires"));
+        assert_eq!(circuit.document, before);
+        assert!(!circuit.restore(true), "refusals leave no history");
+        assert_eq!(circuit.pending_cell(), Some(Coordinate { row: 2, column: 4 }));
+    }
+
+    #[test]
+    fn paste_without_a_pending_cell_goes_right_of_the_content_and_duplicate_right_of_the_selection() {
+        let _guard = lock_ids();
+        let (mut circuit, a, _, c) = circuit_with_gates();
+        circuit.select_gate(a);
+        circuit.copy_selection().unwrap();
+        circuit.clear_selection();
+        assert_eq!(circuit.paste_gates(), Ok(None));
+        let pasted = circuit.selected_gate().unwrap();
+        assert_eq!((pasted.column(), pasted.operands().to_vec()), (4, vec![0]));
+        // Duplicate the U gate (column 3): first free column to its right on its wire is 4.
+        circuit.select_gate(c);
+        let clipboard = circuit.clipboard.clone();
+        assert_eq!(circuit.duplicate_gates(), Ok(None));
+        assert_eq!(circuit.clipboard, clipboard, "duplicate leaves the clipboard alone");
+        let copy = circuit.selected_gate().unwrap();
+        assert_eq!((copy.column(), copy.operands().to_vec(), copy.label.as_str()), (4, vec![2], "U"));
+        assert_eq!(circuit.document.gates().count(), 5);
+    }
+
+    #[test]
+    fn cut_removes_in_one_step_and_paste_restores_elsewhere() {
+        let _guard = lock_ids();
+        let (mut circuit, a, b, c) = circuit_with_gates();
+        circuit.select_gate(a);
+        circuit.toggle_gate(b);
+        let before = circuit.document.clone();
+        assert_eq!(circuit.cut_selection(), Ok(None));
+        assert_eq!(circuit.document.gates().count(), 1);
+        assert!(circuit.document.gate(c).is_some());
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, before);
+        // A cut refused by wire rules keeps the clipboard and the gates.
+        let mut blocked = Circuit::default();
+        blocked.document = CircuitDocument::new(2, 6).unwrap();
+        let meter = blocked.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        blocked.document.set_meter_output(meter, MeterOutput::End);
+        let reset = blocked.document.place(GateType::Reset, 1, vec![0], "").unwrap();
+        blocked.document.place(GateType::SingleQubit, 2, vec![0], "H").unwrap();
+        let other = blocked.document.place(GateType::SingleQubit, 1, vec![1], "X").unwrap();
+        blocked.select_gate(other);
+        blocked.copy_selection().unwrap();
+        let kept = blocked.clipboard.clone();
+        blocked.select_gate(reset);
+        blocked.toggle_gate(other);
+        let before = blocked.document.clone();
+        assert!(blocked.cut_selection().unwrap_err().contains("Reset"));
+        assert_eq!(blocked.document, before);
+        assert_eq!(blocked.clipboard, kept);
+        assert_eq!(blocked.selection_count(), 2);
+    }
+
+    #[test]
+    fn marquee_replaces_or_extends_the_selection() {
+        let _guard = lock_ids();
+        let (mut circuit, a, b, c) = circuit_with_gates();
+        let geometry = GridGeometry {
+            columns: (0..6).map(|column| (column as f32 * 50.0, column as f32 * 50.0 + 40.0)).collect(),
+            top: 0.0,
+            pitch: 50.0,
+            cell: 40.0,
+        };
+        let rect = |left, top, right, bottom| PixelRect::from_corners((left, top), (right, bottom));
+        circuit.select_in_marquee(&geometry, rect(0.0, 0.0, 140.0, 100.0), false);
+        assert_eq!(circuit.editor.selection(), [a, b]);
+        circuit.select_in_marquee(&geometry, rect(140.0, 90.0, 190.0, 140.0), true);
+        assert_eq!(circuit.editor.selection(), [a, b, c]);
+        circuit.select_in_marquee(&geometry, rect(0.0, 0.0, 5.0, 5.0), true);
+        assert_eq!(circuit.selection_count(), 3, "an empty additive marquee keeps the selection");
+        circuit.select_in_marquee(&geometry, rect(1000.0, 1000.0, 1010.0, 1010.0), false);
+        assert_eq!(circuit.selection_count(), 0);
+        circuit.select_all();
+        assert_eq!(circuit.selection_count(), 3);
     }
 }

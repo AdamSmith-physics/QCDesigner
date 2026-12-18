@@ -4,42 +4,95 @@ use crate::utils::{Coordinate, GateId, GateType};
 
 /// Window-free selection and pending-cell state for one editing session.
 ///
-/// Invariant: at most one of `selected` and `pending` is set, and both refer
-/// to something that currently exists in the document.
+/// Invariant: a pending cell and a selection are never both set, the selection
+/// holds no duplicates, and both refer to something that currently exists in
+/// the document.
 #[derive(Default)]
 pub struct EditorState {
-    selected: Option<GateId>,
+    selected: Vec<GateId>,
     pending: Option<Coordinate>,
 }
 
 impl EditorState {
+    /// The selected gate when exactly one is selected: what the properties panel edits.
     pub fn selected(&self) -> Option<GateId> {
-        self.selected
+        match self.selected.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Every selected gate, in the order they were selected.
+    pub fn selection(&self) -> &[GateId] {
+        &self.selected
+    }
+
+    pub fn is_selected(&self, id: GateId) -> bool {
+        self.selected.contains(&id)
     }
 
     pub fn pending(&self) -> Option<Coordinate> {
         self.pending
     }
 
+    /// Test hook: a pending cell the UI could not produce, such as an occupied one.
+    #[cfg(test)]
+    pub(super) fn force_pending(&mut self, cell: Coordinate) {
+        self.pending = Some(cell);
+    }
+
     /// Click on an empty cell: mark it pending, or clear it if it already is.
     pub fn click_empty_cell(&mut self, cell: Coordinate) {
-        self.selected = None;
+        self.selected.clear();
         self.pending = if self.pending == Some(cell) { None } else { Some(cell) };
     }
 
-    /// Select an existing gate and clear the pending cell.
+    /// Select an existing gate (alone) and clear the pending cell.
     pub fn select(&mut self, document: &CircuitDocument, id: GateId) -> bool {
         if document.gate(id).is_none() {
             return false;
         }
-        self.selected = Some(id);
+        self.selected = vec![id];
         self.pending = None;
         true
     }
 
+    /// Shift-click: add the gate to the selection, or remove it if already in it.
+    pub fn toggle(&mut self, document: &CircuitDocument, id: GateId) -> bool {
+        if document.gate(id).is_none() {
+            return false;
+        }
+        if let Some(position) = self.selected.iter().position(|&selected| selected == id) {
+            self.selected.remove(position);
+        } else {
+            self.selected.push(id);
+        }
+        self.pending = None;
+        true
+    }
+
+    /// Replace the selection with the existing gates among `ids`, or add them to
+    /// it when `additive`. Clears the pending cell.
+    pub fn select_many(&mut self, document: &CircuitDocument, ids: &[GateId], additive: bool) {
+        if !additive {
+            self.selected.clear();
+        }
+        for &id in ids {
+            if document.gate(id).is_some() && !self.selected.contains(&id) {
+                self.selected.push(id);
+            }
+        }
+        self.pending = None;
+    }
+
+    pub fn select_all(&mut self, document: &CircuitDocument) {
+        let ids: Vec<GateId> = document.gates().map(Gate::id).collect();
+        self.select_many(document, &ids, false);
+    }
+
     /// Click on the background: clear selection and pending cell.
     pub fn clear(&mut self) {
-        self.selected = None;
+        self.selected.clear();
         self.pending = None;
     }
 
@@ -61,24 +114,20 @@ impl EditorState {
         };
         let id = document.place(operation, cell.column, operands, label).ok()?;
         self.pending = None;
-        self.selected = Some(id);
+        self.selected = vec![id];
         Some(id)
     }
 
     pub fn remove(&mut self, document: &mut CircuitDocument, id: GateId) -> Option<Gate> {
         let gate = document.remove(id)?;
-        if self.selected == Some(id) {
-            self.selected = None;
-        }
+        self.selected.retain(|&selected| selected != id);
         Some(gate)
     }
 
-    /// Keep the selection if its gate still exists, otherwise clear it; clear the
-    /// pending cell unless it is still a valid empty cell.
+    /// Keep the selected gates that still exist; clear the pending cell unless it
+    /// is still a valid empty cell.
     pub fn reconcile(&mut self, document: &CircuitDocument) {
-        if self.selected.is_some_and(|id| document.gate(id).is_none()) {
-            self.selected = None;
-        }
+        self.selected.retain(|&id| document.gate(id).is_some());
         if self.pending.is_some_and(|cell| {
             cell.row >= document.rows()
                 || cell.column >= document.columns()
@@ -283,5 +332,45 @@ mod tests {
         let id = state.place_at_pending(&mut doc, GateType::MultiQubit, "U").unwrap();
         assert_eq!(doc.gate(id).unwrap().operands(), [0, 1]);
         assert_eq!(state.selected(), Some(id));
+    }
+
+    #[test]
+    fn multi_selection_toggles_and_only_a_single_gate_is_the_properties_target() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let mut state = EditorState::default();
+        let a = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let b = doc.place(GateType::SingleQubit, 1, vec![1], "U").unwrap();
+        assert!(state.select(&doc, a));
+        assert!(state.toggle(&doc, b));
+        assert_eq!(state.selection(), [a, b]);
+        assert_eq!(state.selected(), None);
+        assert!(state.is_selected(a) && state.is_selected(b));
+        assert!(state.toggle(&doc, a));
+        assert_eq!((state.selection(), state.selected()), (&[b][..], Some(b)));
+        state.select_many(&doc, &[a, a, b], true);
+        assert_eq!(state.selection(), [b, a]);
+        state.select_many(&doc, &[a], false);
+        assert_eq!(state.selection(), [a]);
+        state.select_all(&doc);
+        assert_eq!(state.selection().len(), 2);
+        state.click_empty_cell(cell(2, 2));
+        assert!(state.selection().is_empty());
+    }
+
+    #[test]
+    fn reconcile_and_removal_drop_only_vanished_selected_gates() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::default();
+        let mut state = EditorState::default();
+        let a = doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let b = doc.place(GateType::SingleQubit, 1, vec![1], "U").unwrap();
+        state.select_all(&doc);
+        doc.remove(a);
+        state.reconcile(&doc);
+        assert_eq!(state.selection(), [b]);
+        state.select_all(&doc);
+        assert!(state.remove(&mut doc, b).is_some());
+        assert!(state.selection().is_empty());
     }
 }
