@@ -1013,7 +1013,7 @@ impl RootView {
     }
 
     fn export_latex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1027,11 +1027,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Latex, "LaTeX", window, cx);
+        self.show_code_export(source, FileKind::Latex, "LaTeX", window, cx);
     }
 
     fn export_tikz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1045,11 +1045,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Tikz, "TikZ", window, cx);
+        self.show_code_export(source, FileKind::Tikz, "TikZ", window, cx);
     }
 
     fn export_openqasm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1063,11 +1063,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
+        self.show_code_export(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
     }
 
     fn export_qiskit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1081,7 +1081,25 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Python, "Qiskit", window, cx);
+        self.show_code_export(source, FileKind::Python, "Qiskit", window, cx);
+    }
+
+    /// Show the generated code in a popup with Copy, Cancel and Save File.
+    fn show_code_export(&mut self, source: String, kind: FileKind, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Export {}", match kind {
+            FileKind::Latex => constants::titlebar::EXPORT_LATEX_LABEL,
+            FileKind::Tikz => constants::titlebar::EXPORT_TIKZ_LABEL,
+            FileKind::OpenQasm => constants::titlebar::EXPORT_OPENQASM_LABEL,
+            _ => constants::titlebar::EXPORT_QISKIT_LABEL,
+        });
+        let root = cx.entity().downgrade();
+        let shown = source.clone();
+        let on_save: crate::code_export_dialog::Save = std::rc::Rc::new(move |window, cx| {
+            let Some(root) = root.upgrade() else { return };
+            let source = source.clone();
+            root.update(cx, |this, cx| this.save_source(source, kind, label, window, cx));
+        });
+        crate::code_export_dialog::open(title, shown, on_save, window, cx);
     }
 
     /// Ask where to save exported text and write it there, reporting failures.
