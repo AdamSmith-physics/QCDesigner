@@ -141,7 +141,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-h", HideApp, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", MinimizeWindow, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-shift-f", ToggleFullScreen, None),
     ]);
 }
 
@@ -179,7 +179,7 @@ fn menu_bar(can_undo: bool, can_redo: bool) -> Vec<Menu> {
     };
 
     // macOS adds Enter Full Screen to a menu named "View" itself, so adding it here
-    // would duplicate it. The Ctrl-Cmd-F binding below still reaches the window.
+    // would duplicate it. The Shift-Cmd-F binding below still reaches the window.
     let view_items = Vec::new();
 
     vec![
