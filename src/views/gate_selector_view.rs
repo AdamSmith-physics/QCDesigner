@@ -330,7 +330,6 @@ impl Render for GateSelectorView {
         let circuit = self.circuit.read(cx);
         let wire_state = circuit.pending_wire_state();
         let on_classical = wire_state == Some(WireState::Classical);
-        let ended = wire_state == Some(WireState::Inactive);
         let has_pending = wire_state == Some(WireState::Quantum);
         // A Reset restarts an ended wire and resets a live one; only a classical wire refuses it.
         let reset_enabled = wire_state.is_some() && !on_classical;
@@ -341,16 +340,6 @@ impl Render for GateSelectorView {
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
         let block_reason = circuit.block_unavailable_reason();
-        let hint = if on_classical {
-            constants::gate_selector::CLASSICAL_WIRE_HINT
-        } else if ended {
-            constants::gate_selector::ENDED_WIRE_HINT
-        } else if has_pending {
-            constants::gate_selector::PENDING_HINT
-        } else {
-            constants::gate_selector::NO_PENDING_HINT
-        };
-
         let zoom_controls = self.zoom_controls(cx);
         v_flex()
             .size_full()
@@ -370,11 +359,11 @@ impl Render for GateSelectorView {
                     .overflow_y_scroll()
                     .p_2()
                     .gap_1()
-                    .child(hint)
-                    .children(palette_groups().into_iter().map(|group| {
+                    .child(h_flex().flex_wrap().items_start().gap_x_4().gap_y_2().children(palette_groups().into_iter().map(|group| {
                         let heading_color = cx.theme().muted_foreground;
                         v_flex()
                             .gap_1()
+                            .max_w_full()
                             .child(div().text_size(px(11.0)).text_color(heading_color).child(group.title))
                             .child(h_flex().flex_wrap().gap_1().children(group.presets.into_iter().map(|preset| {
                                 match preset.id {
@@ -392,7 +381,7 @@ impl Render for GateSelectorView {
                                     _ => self.palette_entry(preset, Self::text_glyph(preset), None, has_pending, cx),
                                 }
                             })))
-                    }))
+                    })))
             )
     }
 }

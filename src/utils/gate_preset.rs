@@ -96,10 +96,13 @@ pub struct PaletteGroup {
     pub presets: Vec<&'static GatePreset>,
 }
 
+/// Presets kept out of the palette; loading and placing them elsewhere still works.
+pub const HIDDEN_PALETTE_IDS: [&str; 1] = ["palette-i"];
+
 /// Every palette entry, in display order, under its section heading.
 pub fn palette_groups() -> Vec<PaletteGroup> {
     vec![
-        PaletteGroup { title: "Single-qubit", presets: FIXED_PRESETS.iter().collect() },
+        PaletteGroup { title: "Single-qubit", presets: FIXED_PRESETS.iter().filter(|p| !HIDDEN_PALETTE_IDS.contains(&p.id)).collect() },
         PaletteGroup { title: "Rotations", presets: ROTATION_PRESETS.iter().collect() },
         PaletteGroup {
             title: "Multi-qubit",
@@ -122,6 +125,7 @@ mod tests {
     fn every_preset_appears_exactly_once_in_the_palette_groups() {
         let mut expected: Vec<&str> = FIXED_PRESETS.iter().chain(ROTATION_PRESETS.iter()).chain(INTERACTION_PRESETS.iter())
             .map(|p| p.id)
+            .filter(|id| !HIDDEN_PALETTE_IDS.contains(id))
             .chain([CNOT_PRESET.id, SWAP_PRESET.id, CZ_PRESET.id, CONTROLLED_PHASE_PRESET.id, BLOCK_PRESET.id, MEASUREMENT_PRESET.id, RESET_PRESET.id])
             .collect();
         let mut actual: Vec<&str> = palette_groups().iter().flat_map(|g| g.presets.iter().map(|p| p.id)).collect();
