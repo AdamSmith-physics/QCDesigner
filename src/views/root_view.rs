@@ -559,7 +559,7 @@ impl RootView {
     fn use_project(
         &mut self,
         path: PathBuf,
-        document: CircuitDocument,
+        mut document: CircuitDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -569,10 +569,12 @@ impl RootView {
     fn use_document(
         &mut self,
         path: Option<PathBuf>,
-        document: CircuitDocument,
+        mut document: CircuitDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Fit the width before capturing, so opening a file is not an unsaved edit.
+        document.fit_columns();
         self.saved_project = Project::capture(&document);
         self.project_path = path;
         self.circuit.update(cx, |circuit, cx| {

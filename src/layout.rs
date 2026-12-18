@@ -1217,7 +1217,7 @@ mod tests {
 
     #[test]
     fn default_grid_wires_and_columns() {
-        // Defaults: gate 40, line 2, row gap 8, column gap 8; 3 rows, 10 columns.
+        // Defaults: gate 40, line 2, row gap 8, column gap 8; 3 rows, DEFAULT_COLUMNS columns.
         let doc = CircuitDocument::default();
         let layout = layout(&doc, &HashMap::new());
         assert_eq!(layout.wire_ys, vec![20.0, 68.0, 116.0]);
@@ -1226,9 +1226,9 @@ mod tests {
             assert_eq!(column.width, 40.0);
             assert_eq!(column.x, 8.0 + c as f32 * 48.0);
         }
-        assert_eq!(layout.width, 8.0 + 10.0 * 48.0);
+        assert_eq!(layout.width, 8.0 + CircuitDocument::DEFAULT_COLUMNS as f32 * 48.0);
         assert_eq!(layout.wire_x, (0.0, layout.width));
-        assert_eq!(layout.empty_cells.len(), 30);
+        assert_eq!(layout.empty_cells.len(), 3 * CircuitDocument::DEFAULT_COLUMNS);
         assert!(layout.gates.is_empty() && layout.hit_regions.is_empty());
     }
 

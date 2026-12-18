@@ -142,6 +142,8 @@ impl Circuit {
             .gates()
             .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), &math_font, cx)))
             .collect();
+        let mut document = document;
+        document.fit_columns();
         self.document = document;
         self.editor.clear();
         self.resize_notice = None;
@@ -151,6 +153,9 @@ impl Circuit {
     }
 
     fn record(&mut self, before: CircuitDocument) {
+        // Width follows content and belongs to the same undo step as the edit.
+        self.document.fit_columns();
+        self.editor.reconcile(&self.document);
         self.history.record(before);
         self.open_label_edit = None;
     }
@@ -805,6 +810,57 @@ impl Circuit {
 mod tests {
     use super::*;
     use crate::models::test_support::lock_ids;
+
+    #[test]
+    fn placing_near_the_right_edge_grows_the_grid_in_one_undo_step() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 10).unwrap();
+        // Column 7 leaves columns 8..10, exactly MIN_FREE_COLUMNS free: no growth.
+        circuit.document.place(GateType::SingleQubit, 7, vec![0], "H").unwrap();
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: 8 });
+        let id = circuit.place_pending_gate(GateType::SingleQubit, "X").unwrap();
+        assert_eq!(circuit.document.gate(id).unwrap().column(), 8);
+        assert_eq!(circuit.document.columns(), 11);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.columns(), 10);
+        assert!(circuit.document.gate(id).is_none());
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.columns(), 11);
+    }
+
+    #[test]
+    fn width_is_a_function_of_content_capped_by_max_cells() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(10, 998).unwrap();
+        document.place(GateType::SingleQubit, 997, vec![0], "H").unwrap();
+        assert!(document.fit_columns());
+        assert_eq!(document.columns(), 1000);
+        assert!(!document.fit_columns());
+        let mut narrow = CircuitDocument::new(1, 4).unwrap();
+        narrow.fit_columns();
+        assert_eq!(narrow.columns(), CircuitDocument::DEFAULT_COLUMNS);
+        assert_eq!(CircuitDocument::default().columns(), CircuitDocument::DEFAULT_COLUMNS);
+    }
+
+    #[test]
+    fn deleting_trailing_gates_shrinks_the_grid_and_undo_restores_it() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 30).unwrap();
+        let id = circuit.document.place(GateType::SingleQubit, 20, vec![0], "H").unwrap();
+        circuit.document.fit_columns();
+        let grown = 20 + 1 + CircuitDocument::MIN_FREE_COLUMNS;
+        assert_eq!(circuit.document.columns(), grown);
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: grown - 1 });
+        circuit.remove_gate(id);
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
+        assert!(circuit.pending_cell().is_none());
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.columns(), grown);
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
+    }
 
     #[test]
     fn cnot_role_picks_are_atomic_and_undoable_in_both_modes() {
@@ -1677,7 +1733,7 @@ mod tests {
         assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Cross);
         assert_eq!(circuit.selected_gate().unwrap().id(), id);
         // The style does not apply to other gates.
-        let h = placed(&mut circuit, 2, 3, "H");
+        let h = placed(&mut circuit, 2, 2, "H");
         circuit.select_gate(h);
         circuit.set_selected_swap_style(SwapStyle::Crossing);
         assert_eq!(circuit.document.gate(h).unwrap().swap_style(), SwapStyle::Cross);

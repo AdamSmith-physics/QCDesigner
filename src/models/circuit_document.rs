@@ -92,6 +92,10 @@ pub const MAX_NAME_CHARS: usize = 200;
 
 impl CircuitDocument {
     pub(crate) const MAX_CELLS: usize = 10_000;
+    /// Empty columns kept after the last gate.
+    pub const MIN_FREE_COLUMNS: usize = 2;
+    /// Width of a new circuit and the least the grid is ever fitted to.
+    pub const DEFAULT_COLUMNS: usize = 3;
     /// Most rows the editor will resize to, whether by the + button or typed input.
     pub const MAX_ROWS: usize = 10;
 
@@ -307,6 +311,21 @@ impl CircuitDocument {
 
     pub fn columns(&self) -> usize {
         self.columns
+    }
+
+    /// Size the grid from its content: `DEFAULT_COLUMNS`, or the last used
+    /// column plus `MIN_FREE_COLUMNS` when that is more, limited by
+    /// `MAX_CELLS`. Grows and shrinks. Returns whether the width changed.
+    pub fn fit_columns(&mut self) -> bool {
+        let used = self.gates.iter().map(|gate| gate.column() + 1).max().unwrap_or(0);
+        let wanted = (used + Self::MIN_FREE_COLUMNS)
+            .max(Self::DEFAULT_COLUMNS)
+            .min(Self::MAX_CELLS / self.rows.max(1))
+            .max(used)
+            .max(1);
+        let changed = wanted != self.columns;
+        self.columns = wanted;
+        changed
     }
 
     pub fn set_rows(&mut self, rows: usize) -> bool {
@@ -740,7 +759,7 @@ impl CircuitDocument {
 
 impl Default for CircuitDocument {
     fn default() -> Self {
-        Self::new(3, 10).expect("default circuit dimensions are positive")
+        Self::new(3, Self::DEFAULT_COLUMNS).expect("default circuit dimensions are positive")
     }
 }
 
