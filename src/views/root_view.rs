@@ -76,6 +76,18 @@ pub struct RootView {
     project_path: Option<PathBuf>,
     saved_project: Project,
     file_action_pending: bool,
+    /// Crash-recovery copy of unsaved work (desktop only).
+    #[cfg(not(target_family = "wasm"))]
+    recovery: Option<crate::recovery::Recovery>,
+    /// This session has written a recovery copy that is not yet removed.
+    #[cfg(not(target_family = "wasm"))]
+    recovery_on_disk: bool,
+    /// An autosave timer is running.
+    #[cfg(not(target_family = "wasm"))]
+    autosave_pending: bool,
+    /// The circuit changed since the copy was last captured.
+    #[cfg(not(target_family = "wasm"))]
+    recovery_stale: bool,
     /// Last-used PNG and JPEG export options, remembered for the session.
     png_options: RasterOptions,
     jpeg_options: RasterOptions,
@@ -166,6 +178,14 @@ impl RootView {
             project_path: None,
             saved_project,
             file_action_pending: false,
+            #[cfg(not(target_family = "wasm"))]
+            recovery: crate::app::recovery(cx),
+            #[cfg(not(target_family = "wasm"))]
+            recovery_on_disk: false,
+            #[cfg(not(target_family = "wasm"))]
+            autosave_pending: false,
+            #[cfg(not(target_family = "wasm"))]
+            recovery_stale: false,
             png_options: RasterOptions::default(),
             jpeg_options: RasterOptions {
                 background: crate::figure_export::RasterBackground::WHITE,
@@ -361,6 +381,7 @@ impl RootView {
                         this.file_action_pending = false;
                         match result {
                             Ok(Some((path, project))) => {
+                                crate::app::record_recent(&path, cx);
                                 this.project_path = Some(path);
                                 this.saved_project = project;
                                 this.refresh_unsaved(cx);
@@ -433,24 +454,96 @@ impl RootView {
                     return;
                 }
             };
-            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "opening another").await else { return };
-            let _ = cx.update(|window, cx| {
-                root.update(cx, |this, cx| {
-                    this.file_action_pending = false;
-                    let current = Project::capture(this.circuit.read(cx).document());
-                    let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
-                    if &current == expected {
-                        this.use_project(path, document, window, cx);
-                    } else {
-                        Self::show_file_error(
-                            "open project",
-                            &anyhow::anyhow!("The circuit changed during confirmation. Open the project again."),
-                            window, cx,
-                        );
-                    }
-                });
-            });
+            Self::confirm_and_use(root, path, document, cx).await;
         }).detach();
+    }
+
+    /// Opens a project file chosen outside the file dialog (Open Recent, a drop), going
+    /// through the same read, validation and unsaved-changes prompt as File > Open.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        self.file_action_pending = true;
+        let root = cx.entity();
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |cx| {
+            let read_path = path.clone();
+            let result = executor.spawn(async move { Project::read(&read_path) }).await;
+            let document = match result {
+                Ok(document) => document,
+                Err(error) => {
+                    let _ = cx.update(|window, cx| {
+                        root.update(cx, |this, cx| {
+                            this.file_action_pending = false;
+                            // A file that is gone should not stay in Open Recent.
+                            if !path.exists() {
+                                crate::app::forget_recent(&path, cx);
+                            }
+                            Self::show_file_error("open project", &error, window, cx);
+                        });
+                    });
+                    return;
+                }
+            };
+            Self::confirm_and_use(root, path, document, cx).await;
+        }).detach();
+    }
+
+    /// File > Open Recent.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path(path, window, cx);
+    }
+
+    /// Files dropped on the window: exactly one `.qcd` project is opened, anything else
+    /// is explained in a notification.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        use crate::file_io::{Dropped, classify_drop};
+        if self.file_action_pending {
+            window.push_notification(
+                Notification::new().message("Finish the current file action before opening another file."),
+                cx,
+            );
+            return;
+        }
+        match classify_drop(paths, self.recovery.as_ref()) {
+            Dropped::Open(path) => self.open_path(path, window, cx),
+            Dropped::Reject(message) => {
+                window.push_notification(Notification::new().message(message), cx);
+            }
+        }
+    }
+
+    /// The tail shared by every way of opening a file: the unsaved-changes prompt, then
+    /// replacing the circuit unless it changed while the prompt was open. The caller has
+    /// set `file_action_pending`; this clears it.
+    async fn confirm_and_use(
+        root: Entity<Self>,
+        path: PathBuf,
+        document: CircuitDocument,
+        cx: &mut AsyncWindowContext,
+    ) {
+        let Some(confirmed_project) = Self::confirm_discard(&root, cx, "opening another").await else { return };
+        let _ = cx.update(|window, cx| {
+            root.update(cx, |this, cx| {
+                this.file_action_pending = false;
+                let current = Project::capture(this.circuit.read(cx).document());
+                let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
+                if &current == expected {
+                    this.use_project(path, document, window, cx);
+                } else {
+                    Self::show_file_error(
+                        "open project",
+                        &anyhow::anyhow!("The circuit changed during confirmation. Open the project again."),
+                        window, cx,
+                    );
+                }
+            });
+        });
     }
 
     /// Ask before unsaved changes are thrown away. `None` means keep editing (the
@@ -529,8 +622,174 @@ impl RootView {
     }
 
     /// Publishes the dirty state where the platform's terminate callback can read it.
-    fn refresh_unsaved(&self, cx: &App) {
-        crate::quit_guard::set_unsaved(self.has_unsaved_changes(cx));
+    fn refresh_unsaved(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.has_unsaved_changes(cx);
+        crate::quit_guard::set_unsaved(dirty);
+        #[cfg(not(target_family = "wasm"))]
+        self.sync_recovery(dirty, cx);
+    }
+
+    /// Keeps the recovery copy in step with the circuit: written (after a short delay,
+    /// off the UI thread) while there are unsaved changes, removed once there are none.
+    #[cfg(not(target_family = "wasm"))]
+    fn sync_recovery(&mut self, dirty: bool, cx: &mut Context<Self>) {
+        use crate::recovery::{self, Step};
+        let Some(recovery) = self.recovery.clone() else { return };
+        match recovery::step(dirty, self.recovery_on_disk, recovery::offer_pending()) {
+            Step::Nothing => {}
+            Step::Clear => {
+                self.recovery_on_disk = false;
+                self.recovery_stale = false;
+                if let Err(error) = recovery.clear() {
+                    eprintln!("Could not remove the recovery copy: {error}");
+                }
+            }
+            Step::Schedule => {
+                self.recovery_stale = true;
+                self.schedule_autosave(cx);
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
+        if self.autosave_pending {
+            return;
+        }
+        self.autosave_pending = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(crate::recovery::AUTOSAVE_DELAY).await;
+                let Ok(Some((project, recovery))) = this.update(cx, |this, cx| this.begin_autosave(cx)) else {
+                    break;
+                };
+                let written = cx
+                    .background_executor()
+                    .spawn(async move { recovery.write(&project) })
+                    .await;
+                // Edits made during the write need another round.
+                if !matches!(this.update(cx, |this, cx| this.finish_autosave(written, cx)), Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Captures what to write, or ends the autosave round when there is nothing to keep.
+    #[cfg(not(target_family = "wasm"))]
+    fn begin_autosave(&mut self, cx: &mut Context<Self>) -> Option<(Project, crate::recovery::Recovery)> {
+        let recovery = self.recovery.clone()?;
+        if crate::recovery::offer_pending() || !self.has_unsaved_changes(cx) {
+            self.autosave_pending = false;
+            let dirty = self.has_unsaved_changes(cx);
+            self.sync_recovery(dirty, cx);
+            return None;
+        }
+        self.recovery_stale = false;
+        self.recovery_on_disk = true;
+        Some((Project::capture(self.circuit.read(cx).document()), recovery))
+    }
+
+    /// Returns whether another round is needed.
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_autosave(&mut self, written: Result<()>, cx: &mut Context<Self>) -> bool {
+        if let Err(error) = written {
+            eprintln!("Could not write the recovery copy: {error:#}");
+        }
+        let dirty = self.has_unsaved_changes(cx);
+        if !dirty {
+            // Saved or discarded while the write was in flight: drop the stale copy.
+            self.autosave_pending = false;
+            // The write may have recreated a file `Step::Clear` already removed.
+            self.recovery_on_disk = true;
+            self.sync_recovery(false, cx);
+            return false;
+        }
+        if self.recovery_stale {
+            return true;
+        }
+        self.autosave_pending = false;
+        false
+    }
+
+    /// Start-up: if an earlier run left a recovery copy, ask whether to restore it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recovery) = self.recovery.clone().filter(|recovery| recovery.exists()) else { return };
+        crate::recovery::set_offer_pending(true);
+        // Other file actions wait until the question is answered.
+        self.file_action_pending = true;
+        let root = cx.entity();
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |cx| {
+            let reader = recovery.clone();
+            let read = executor.spawn(async move { reader.read() }).await;
+            let answered = match read {
+                Err(error) => {
+                    let _ = recovery.clear();
+                    let _ = cx.update(|window, cx| {
+                        Self::show_file_error("recover the unsaved circuit (the damaged copy was removed)", &error, window, cx);
+                    });
+                    Some(None)
+                }
+                Ok(document) => {
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Info,
+                            "Restore your unsaved circuit?",
+                            Some("QCDesigner did not close normally last time. A copy of the circuit you were editing was recovered."),
+                            &[PromptButton::ok("Restore"), PromptButton::new("Discard")],
+                            cx,
+                        )
+                    });
+                    let choice = match answer {
+                        Ok(answer) => answer.await.ok().map(crate::recovery::button_index),
+                        Err(_) => None,
+                    };
+                    match choice {
+                        Some(0) => Some(Some(document)),
+                        Some(_) => {
+                            let _ = recovery.clear();
+                            Some(None)
+                        }
+                        // The question went away unanswered: the copy is left untouched
+                        // and autosave stays off for this session, so it is never
+                        // overwritten.
+                        None => None,
+                    }
+                }
+            };
+            if answered.is_some() {
+                crate::recovery::set_offer_pending(false);
+            }
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    if let Some(Some(document)) = answered {
+                        this.use_recovered(document, window, cx);
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    /// Opens a recovered circuit as unsaved work: unnamed file, marked in its title,
+    /// and dirty so closing asks first.
+    #[cfg(not(target_family = "wasm"))]
+    fn use_recovered(&mut self, mut document: CircuitDocument, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match document.name() {
+            "" => "Recovered circuit".to_string(),
+            name => format!("{name} (recovered)"),
+        };
+        document.set_name(&name);
+        self.use_document(None, document, window, cx);
+        // Nothing was saved, so the baseline is the empty circuit (the name differs).
+        self.saved_project = Project::capture(&CircuitDocument::default());
+        // A copy from the previous run may still be on disk; the next clean state removes it.
+        self.recovery_on_disk = true;
+        self.refresh_unsaved(cx);
+        cx.notify();
     }
 
     /// Window close button: let the window close when nothing is unsaved, otherwise
@@ -598,10 +857,20 @@ impl RootView {
     fn use_project(
         &mut self,
         path: PathBuf,
-        mut document: CircuitDocument,
+        document: CircuitDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A recovery copy must never become the save target (clearing it would then
+        // delete the user's file): open it as unsaved work instead.
+        #[cfg(not(target_family = "wasm"))]
+        if self.recovery.as_ref().is_some_and(|recovery| recovery.contains(&path)) {
+            self.use_recovered(document, window, cx);
+            return;
+        }
+        // The web has no stable file paths, so only desktop paths are remembered.
+        #[cfg(not(target_family = "wasm"))]
+        crate::app::record_recent(&path, cx);
         self.use_document(Some(path), document, window, cx);
     }
 
@@ -1028,6 +1297,13 @@ impl Render for RootView {
                 cx.propagate();
             }
         });
+        // The browser never exposes dropped files as paths, so this fires on desktop only.
+        let on_drop = cx.listener(|this, paths: &ExternalPaths, window, cx| {
+            #[cfg(not(target_family = "wasm"))]
+            this.drop_paths(paths.paths(), window, cx);
+            #[cfg(target_family = "wasm")]
+            let _ = (this, paths, window, cx);
+        });
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -1064,6 +1340,7 @@ impl Render for RootView {
             .on_key_down(on_key_down)
             .on_key_up(on_key_up)
             .on_action(exit_fullscreen)
+            .when(cfg!(not(target_family = "wasm")), |this| this.on_drop(on_drop))
             .child(
                 v_flex()
                     .size_full()

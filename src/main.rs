@@ -31,6 +31,12 @@ mod web_files;
 mod fonts;
 mod theme;
 mod quit_guard;
+#[cfg(not(target_family = "wasm"))]
+mod app_data;
+#[cfg(not(target_family = "wasm"))]
+mod recents;
+#[cfg(not(target_family = "wasm"))]
+mod recovery;
 
 // --- Imports ---
 use gpui_kit::*;
@@ -142,8 +148,15 @@ fn launch(cx: &mut App) {
             })
             .await?;
 
-        window.update(cx, |_, window, _| {
+        window.update(cx, |root, window, cx| {
             window.activate_window();
+            // Offer to restore work an earlier run left behind (desktop only).
+            #[cfg(not(target_family = "wasm"))]
+            if let Ok(view) = root.view().clone().downcast::<RootView>() {
+                view.update(cx, |view, cx| view.offer_recovery(window, cx));
+            }
+            #[cfg(target_family = "wasm")]
+            let _ = (root, cx);
         })?;
 
         Ok::<_, anyhow::Error>(())
