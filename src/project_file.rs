@@ -190,6 +190,11 @@ impl Project {
         document.render_settings = figure;
         ensure!(self.name.is_empty() || self.version >= NAME_VERSION, "name needs project version {NAME_VERSION}");
         ensure!(!self.name.contains(['\r', '\n']), "Invalid name: contains a line break");
+        ensure!(!self.name.chars().any(char::is_control), "Invalid name: contains a control character");
+        ensure!(
+            self.name.chars().count() <= crate::models::MAX_NAME_CHARS,
+            "Invalid name: longer than {} characters", crate::models::MAX_NAME_CHARS
+        );
         document.set_name(&self.name);
         ensure!(!self.text_font.trim().is_empty(), "Invalid text font: name is empty");
         document.set_text_font(&self.text_font);
@@ -491,6 +496,20 @@ mod tests {
         broken["name"] = serde_json::json!("two\nlines");
         let error = Project::from_bytes(&serde_json::to_vec(&broken).unwrap()).unwrap_err();
         assert!(error.to_string().contains("line break"), "{error:#}");
+
+        // Other control characters and over-long names are rejected too.
+        for bad in ["tab\there", "nul\u{0}", "esc\u{1b}[0m", "del\u{7f}", "c1\u{85}"] {
+            broken["name"] = serde_json::json!(bad);
+            let error = Project::from_bytes(&serde_json::to_vec(&broken).unwrap()).unwrap_err();
+            assert!(error.to_string().contains("control character"), "{bad:?}: {error:#}");
+        }
+        let cap = crate::models::MAX_NAME_CHARS;
+        broken["name"] = serde_json::json!("x".repeat(cap + 1));
+        let error = Project::from_bytes(&serde_json::to_vec(&broken).unwrap()).unwrap_err();
+        assert!(error.to_string().contains("longer than"), "{error:#}");
+        // Exactly the cap, in multi-byte characters, still loads.
+        broken["name"] = serde_json::json!("é".repeat(cap));
+        assert_eq!(Project::from_bytes(&serde_json::to_vec(&broken).unwrap()).unwrap().name().chars().count(), cap);
     }
 
     #[test]

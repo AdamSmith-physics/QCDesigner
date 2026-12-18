@@ -30,6 +30,7 @@ actions!(
         ExportLatex,
         ExportTikz,
         ExportOpenqasm,
+        ExportQiskit,
     ]
 );
 
@@ -59,7 +60,7 @@ macro_rules! export_actions {
 
 export_actions!(
     images: [ExportSvg => Svg, ExportPng => Png, ExportJpeg => Jpeg, ExportPdf => Pdf],
-    text: [ExportLatex => Latex, ExportTikz => Tikz, ExportOpenqasm => Openqasm],
+    text: [ExportLatex => Latex, ExportTikz => Tikz, ExportOpenqasm => Openqasm, ExportQiskit => Qiskit],
 );
 
 /// Where the Help menu sends the user.
@@ -367,7 +368,8 @@ mod tests {
         assert_eq!(
             export,
             ["SVG", "PNG", "JPEG", "PDF", constants::titlebar::EXPORT_LATEX_LABEL,
-             constants::titlebar::EXPORT_TIKZ_LABEL, constants::titlebar::EXPORT_OPENQASM_LABEL]
+             constants::titlebar::EXPORT_TIKZ_LABEL, constants::titlebar::EXPORT_OPENQASM_LABEL,
+             constants::titlebar::EXPORT_QISKIT_LABEL]
         );
         assert!(!disabled("Undo"));
         assert!(disabled("Redo"));

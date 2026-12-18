@@ -4,3 +4,4 @@ src/assets/fonts/STIXTwo-LICENSE.txt -whitespace
 tests/golden/svg/*.svg text eol=lf
 tests/golden/qasm/*.qasm text eol=lf
 tests/golden/project/*.json text eol=lf
+tests/golden/qiskit/*.py text eol=lf
