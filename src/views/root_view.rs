@@ -251,6 +251,8 @@ impl RootView {
                 window.focus(&self.focus_handle, cx);
             }
             InputEvent::Blur => self.commit_name(window, cx),
+            // Re-render so the field resizes with the text.
+            InputEvent::Change => cx.notify(),
             _ => {}
         }
     }
@@ -332,6 +334,7 @@ impl RootView {
             match project.to_bytes() {
                 Ok(bytes) => {
                     crate::web_files::download(&name, crate::web_files::PROJECT_MIME, &bytes);
+                    self.project_path = Some(PathBuf::from(name));
                     self.saved_project = project;
                     self.refresh_unsaved(cx);
                     cx.notify();
@@ -1131,9 +1134,17 @@ impl RootView {
     /// focused. It is the one part of the title bar that does not drag the window.
     fn render_name_field(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
+        let text = self.name_input.read(cx).value().to_string();
+        let measured = if text.is_empty() { constants::titlebar::TITLE_PLACEHOLDER.to_string() } else { text };
+        let style = window.text_style();
+        let font_size = rems(dimensions::TITLE_NAME_FONT_REMS).to_pixels(window.rem_size());
+        let text_width = window
+            .text_system()
+            .shape_line(measured.clone().into(), font_size, &[style.to_run(measured.len())], None)
+            .width;
         div()
             .id("circuit-name")
-            .w(dimensions::TITLE_NAME_WIDTH)
+            .w(dimensions::title_name_width(f32::from(text_width)))
             .flex_shrink_0()
             .rounded(px(4.0))
             .border_1()
@@ -1148,8 +1159,10 @@ impl RootView {
     }
 
     fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let project_path = self.project_path.as_ref().map(|path| {
-            SharedString::from(path.to_string_lossy().into_owned())
+        // Browsers have no file system paths: show only the file's name there.
+        let project_path = self.project_path.as_ref().and_then(|path| {
+            let shown = if cfg!(target_family = "wasm") { path.file_name()?.to_string_lossy() } else { path.to_string_lossy() };
+            Some(SharedString::from(shown.into_owned()))
         });
         let title = h_flex()
             .flex_1()
