@@ -22,7 +22,7 @@ use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, Cir
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
 use crate::figure_export::FigureFormat;
-use crate::file_names::{FileKind, default_file_name};
+use crate::file_names::{FileKind, default_file_name, name_field_correction};
 #[cfg(not(target_family = "wasm"))]
 use crate::figure_export::{save_figure, save_text};
 use crate::project_file::Project;
@@ -217,8 +217,10 @@ impl RootView {
 
     /// Show the document's name in the field, unless it already does.
     fn sync_name_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.circuit.read(cx).document().name().to_string();
-        if self.name_input.read(cx).value().as_ref() != name.as_str() {
+        let stored = self.circuit.read(cx).document().name().to_string();
+        let shown = self.name_input.read(cx).value().to_string();
+        if let Some(name) = name_field_correction(&shown, &stored) {
+            let name = name.to_string();
             self.name_input.update(cx, |input, cx| input.set_value(name, window, cx));
         }
     }
