@@ -11,7 +11,7 @@ mod render_settings;
 mod gate;
 
 pub use app_settings::AppSettings;
-pub use circuit::Circuit;
+pub use circuit::{Circuit, ClipboardOutcome};
 pub use circuit_document::{CircuitDocument, MAX_NAME_CHARS, LifetimeEvent, WireLabel};
 
 pub use render_settings::RenderSettings;

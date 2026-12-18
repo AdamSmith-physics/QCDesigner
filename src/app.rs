@@ -1,5 +1,6 @@
 use gpui_kit::*;
 use gpui_kit::component::Root;
+use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
 
 use crate::views::ExportKind;
 use crate::views::RootView;
@@ -26,6 +27,7 @@ actions!(
         // Unbound twin of `DeleteSelectedGate` for the Edit menu: a menu item with a bare
         // Backspace key equivalent could swallow the key before a text field sees it.
         DeleteFromMenu,
+        DuplicateSelection,
         HideApp,
         HideOtherApps,
         ShowAllApps,
@@ -289,6 +291,13 @@ pub fn bind_keys(cx: &mut App) {
         // also checks `text_input_focused`.
         KeyBinding::new("delete", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
         KeyBinding::new("backspace", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
+        // Gate clipboard keys. Editor context only, and a focused text input's own
+        // bindings (the same actions) are deeper in the key context, so they win there.
+        KeyBinding::new(platform_keys!("c"), Copy, Some(EDITOR_CONTEXT)),
+        KeyBinding::new(platform_keys!("x"), Cut, Some(EDITOR_CONTEXT)),
+        KeyBinding::new(platform_keys!("v"), Paste, Some(EDITOR_CONTEXT)),
+        KeyBinding::new(platform_keys!("a"), SelectAll, Some(EDITOR_CONTEXT)),
+        KeyBinding::new(platform_keys!("d"), DuplicateSelection, Some(EDITOR_CONTEXT)),
     ]);
     // None of these keys edit text, so they are safe in any focus. The web build has
     // title-bar buttons instead, and the browser owns most of these chords.
@@ -333,8 +342,6 @@ pub fn set_menus(can_undo: bool, can_redo: bool, cx: &mut App) {
 
 #[cfg(not(target_family = "wasm"))]
 fn menu_bar(can_undo: bool, can_redo: bool, recents: &[std::path::PathBuf]) -> Vec<Menu> {
-    use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
-
     let mut app_items = vec![MenuItem::action("About QCDesigner", ShowAbout), MenuItem::separator()];
     #[cfg(target_os = "macos")]
     app_items.extend([
@@ -398,6 +405,7 @@ fn menu_bar(can_undo: bool, can_redo: bool, recents: &[std::path::PathBuf]) -> V
                 MenuItem::os_action("Cut", Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::action("Duplicate", DuplicateSelection),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Delete", DeleteFromMenu),
@@ -512,6 +520,70 @@ mod tests {
         editor.read_with(cx, |editor, cx| assert_eq!(editor.input.read(cx).value(), "b"));
     }
 
+    /// Mirrors `RootView`'s gate clipboard handlers around a text input.
+    struct ClipboardEditor {
+        focus: FocusHandle,
+        input: Entity<InputState>,
+        /// Copy, cut, paste, select all, duplicate: each counted only when no text input is focused.
+        hits: [usize; 5],
+    }
+
+    impl Render for ClipboardEditor {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use super::DuplicateSelection;
+            use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
+            fn count<A: 'static>(
+                index: usize,
+            ) -> impl Fn(&mut ClipboardEditor, &A, &mut Window, &mut Context<ClipboardEditor>) + 'static {
+                move |this, _, window, _| {
+                    if !text_input_focused(window) {
+                        this.hits[index] += 1;
+                    }
+                }
+            }
+            div()
+                .size_full()
+                .key_context(EDITOR_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(count::<Copy>(0)))
+                .on_action(cx.listener(count::<Cut>(1)))
+                .on_action(cx.listener(count::<Paste>(2)))
+                .on_action(cx.listener(count::<SelectAll>(3)))
+                .on_action(cx.listener(count::<DuplicateSelection>(4)))
+                .child(Input::new(&self.input))
+        }
+    }
+
+    #[gpui::test]
+    fn gate_clipboard_keys_reach_the_editor_but_not_a_focused_text_input(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(bind_keys);
+        let window = cx.add_window(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            ClipboardEditor {
+                focus,
+                input: cx.new(|cx| InputState::new(window, cx).default_value("ab")),
+                hits: [0; 5],
+            }
+        });
+        let editor = window.root(cx).unwrap();
+        let hits = |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.hits);
+        let modifier = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let keys = format!("{modifier}-c {modifier}-x {modifier}-v {modifier}-a {modifier}-d");
+
+        cx.simulate_keystrokes(window.into(), &keys);
+        assert_eq!(hits(cx), [1; 5]);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let input = editor.read(cx).input.focus_handle(cx);
+            window.focus(&input, cx);
+        })
+        .unwrap();
+        cx.simulate_keystrokes(window.into(), &keys);
+        assert_eq!(hits(cx), [1; 5], "a focused text field keeps these keys");
+    }
+
     #[test]
     fn menu_bar_has_standard_menus_and_history_state() {
         use gpui_kit::{Menu, MenuItem};
@@ -529,7 +601,7 @@ mod tests {
         assert!(labels(&menus[0]).contains(&"About QCDesigner".to_string()));
         assert_eq!(labels(&menus[1]), ["New", "Open…", "Open Recent", "Save", "Save As…", "Export"]);
         let edit = labels(&menus[2]);
-        for item in ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All", "Delete"] {
+        for item in ["Undo", "Redo", "Cut", "Copy", "Paste", "Duplicate", "Select All", "Delete"] {
             assert!(edit.contains(&item.to_string()), "Edit menu lacks {item}");
         }
         let disabled = |name: &str| menus[2].items.iter().any(|item| matches!(

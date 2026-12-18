@@ -204,13 +204,57 @@ impl RootView {
     }
 
     pub(crate) fn delete_selected_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, _| circuit.remove_selected_gate());
+    }
+
+    /// Copy, cut, paste, duplicate and select-all for gates. Text fields handle
+    /// their own copies and pastes, so nothing happens while one has focus.
+    pub(crate) fn copy_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, _| circuit.copy_selection());
+    }
+
+    pub(crate) fn cut_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, _| circuit.cut_selection());
+    }
+
+    pub(crate) fn paste_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, cx| circuit.paste_clipboard(cx));
+    }
+
+    pub(crate) fn duplicate_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, cx| circuit.duplicate_selection(cx));
+    }
+
+    pub(crate) fn select_all_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gate_action(window, cx, |circuit, _| {
+            circuit.select_all();
+            Ok(None)
+        });
+    }
+
+    /// Run an edit on the selection and tell the user why it was refused, or what
+    /// a paste could not keep.
+    fn gate_action(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Circuit, &mut App) -> crate::models::ClipboardOutcome,
+    ) {
         if crate::app::text_input_focused(window) {
             return;
         }
-        self.circuit.update(cx, |circuit, cx| {
-            circuit.remove_selected_gate();
+        let outcome = self.circuit.update(cx, |circuit, cx| {
+            let outcome = action(circuit, cx);
             cx.notify();
+            outcome
         });
+        let message = match outcome {
+            Ok(note) => note,
+            Err(reason) => Some(reason),
+        };
+        if let Some(message) = message {
+            window.push_notification(Notification::new().message(message), cx);
+        }
     }
 
     pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1310,6 +1354,13 @@ impl Render for RootView {
                 cx.propagate();
             }
         });
+        // Gate clipboard actions, from the Edit menu and the Editor-context key bindings.
+        // A focused text input handles its own and never lets these through.
+        let copy_gates = cx.listener(|this, _: &gpui_kit::component::input::Copy, window, cx| this.copy_gates(window, cx));
+        let cut_gates = cx.listener(|this, _: &gpui_kit::component::input::Cut, window, cx| this.cut_gates(window, cx));
+        let paste_gates = cx.listener(|this, _: &gpui_kit::component::input::Paste, window, cx| this.paste_gates(window, cx));
+        let select_all_gates = cx.listener(|this, _: &gpui_kit::component::input::SelectAll, window, cx| this.select_all_gates(window, cx));
+        let duplicate_gates = cx.listener(|this, _: &crate::app::DuplicateSelection, window, cx| this.duplicate_gates(window, cx));
         // The browser never exposes dropped files as paths, so this fires on desktop only.
         let on_drop = cx.listener(|this, paths: &ExternalPaths, window, cx| {
             #[cfg(not(target_family = "wasm"))]
@@ -1353,6 +1404,11 @@ impl Render for RootView {
             .on_key_down(on_key_down)
             .on_key_up(on_key_up)
             .on_action(exit_fullscreen)
+            .on_action(copy_gates)
+            .on_action(cut_gates)
+            .on_action(paste_gates)
+            .on_action(select_all_gates)
+            .on_action(duplicate_gates)
             .when(cfg!(not(target_family = "wasm")), |this| this.on_drop(on_drop))
             .child(
                 v_flex()
