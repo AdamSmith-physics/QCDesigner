@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn preset_and_rotation_labels_export_in_their_cells() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::default();
+        let mut document = CircuitDocument::new(3, 10).unwrap();
         let mut labels = HashMap::new();
         let rotations = [r"R_x(\theta)", r"R_y(\pi/2)", r"R_z(\pi/4)"];
         for (column, label) in ["I", "S†", "T†"].into_iter().chain(rotations).enumerate() {
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn empty_document_exports_every_wire() {
-        let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
+        let svg = write_svg(&CircuitDocument::new(3, 10).unwrap(), &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();
         let root = xml.root_element();
         assert_eq!(root.attribute("viewBox"), Some("-8 -8 504 152"));
@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn crop_keeps_interior_gaps_and_respects_wide_labels_and_reversed_operands() {
         let _guard = lock_ids();
-        let mut doc = CircuitDocument::default();
+        let mut doc = CircuitDocument::new(3, 10).unwrap();
         let h = doc
             .place(GateType::SingleQubit, 2, vec![0], "<&> 'x'")
             .unwrap();

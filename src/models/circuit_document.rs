@@ -93,9 +93,9 @@ pub const MAX_NAME_CHARS: usize = 200;
 impl CircuitDocument {
     pub(crate) const MAX_CELLS: usize = 10_000;
     /// Empty columns kept after the last gate.
-    pub const MIN_FREE_COLUMNS: usize = 3;
+    pub const MIN_FREE_COLUMNS: usize = 2;
     /// Width of a new circuit and the least the grid is ever fitted to.
-    pub const DEFAULT_COLUMNS: usize = 10;
+    pub const DEFAULT_COLUMNS: usize = 3;
     /// Most rows the editor will resize to, whether by the + button or typed input.
     pub const MAX_ROWS: usize = 10;
 
