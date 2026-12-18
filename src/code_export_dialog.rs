@@ -5,7 +5,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     Icon, IconName, Sizable, WindowExt,
     button::*,
@@ -31,6 +30,10 @@ pub struct CodeExportView {
     text: SharedString,
     editor: Entity<EditorState>,
     copied: bool,
+    /// Resets `copied`; replaced by each copy so a repeat click restarts the timer.
+    reset: Option<Task<()>>,
+    /// Tracks focus in the text box and copy button, so the button can show on focus.
+    focus: FocusHandle,
 }
 
 impl CodeExportView {
@@ -38,7 +41,7 @@ impl CodeExportView {
         let editor = cx.new(|cx| {
             EditorState::new(window, cx).soft_wrap(false).line_number(false).default_value(text.clone())
         });
-        Self { text: text.into(), editor, copied: false }
+        Self { text: text.into(), editor, copied: false, reset: None, focus: cx.focus_handle() }
     }
 
     /// Put the whole text on the clipboard and show the check mark for a moment.
@@ -46,14 +49,13 @@ impl CodeExportView {
         cx.write_to_clipboard(ClipboardItem::new_string(self.text.to_string()));
         self.copied = true;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        self.reset = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(COPIED_FEEDBACK).await;
             let _ = this.update(cx, |this, cx| {
                 this.copied = false;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 }
 
@@ -61,6 +63,7 @@ impl Render for CodeExportView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let copied = self.copied;
+        let focused = self.focus.contains_focused(window, cx);
         // Leave room for the title and footer when the window is short.
         let height = (f32::from(window.viewport_size().height) - 220.0).clamp(160.0, TEXT_HEIGHT);
         let button = Button::new("copy-code")
@@ -70,11 +73,14 @@ impl Render for CodeExportView {
             .tooltip(if copied { "Copied" } else { "Copy" })
             .on_click(move |_, window, cx| this.update(cx, |view, cx| view.copy(window, cx)));
         div()
+            .id("code-export-box")
             .group("code-export-text")
+            .track_focus(&self.focus)
             .relative()
             .w_full()
             .h(px(height))
-            // Enter in the read-only text must not reach the dialog and save the file.
+            // The read-only editor passes Enter on rather than consuming it, so it would
+            // reach the dialog's Enter -> Save binding and save the file. Swallow it here.
             .on_action(|_: &Enter, _, _| {})
             .child(Editor::new(&self.editor).readonly(true).h(px(height)))
             .child(
@@ -82,8 +88,8 @@ impl Render for CodeExportView {
                     .absolute()
                     .top_1()
                     .right_3()
-                    .opacity(0.0)
-                    .when(copied, |element| element.opacity(1.0))
+                    // Faintly visible at rest so touch and web users can find it.
+                    .opacity(if copied || focused { 1.0 } else { 0.35 })
                     .group_hover("code-export-text", |style| style.opacity(1.0))
                     .child(tracked("copy", button)),
             )
@@ -291,5 +297,21 @@ mod tests {
         cx.run_until_parked();
         let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(clipboard.as_deref(), Some(CODE));
+    }
+
+    #[::gpui::test]
+    fn repeated_copy_clicks_keep_the_check_mark_for_the_full_time_after_the_last(cx: &mut ::gpui::TestAppContext) {
+        let (cx, _) = open_in_test(cx);
+        click(cx, "copy");
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        cx.run_until_parked();
+        click(cx, "copy");
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        let view = LAST_VIEW.with(|view| view.borrow().clone()).unwrap();
+        assert!(cx.update(|_, cx| view.read(cx).copied), "first timer must not end the second feedback");
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| view.read(cx).copied));
     }
 }
