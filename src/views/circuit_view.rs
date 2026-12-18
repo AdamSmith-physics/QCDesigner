@@ -92,6 +92,9 @@ pub struct CircuitView {
     /// The circuit content's drawn bounds, one entry per frame, for tests.
     #[cfg(test)]
     content_bounds_log: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The canvas wrapper's drawn bounds, for tests.
+    #[cfg(test)]
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl CircuitView {
@@ -135,6 +138,8 @@ impl CircuitView {
             grid_geometry: Rc::default(),
             #[cfg(test)]
             content_bounds_log: Rc::default(),
+            #[cfg(test)]
+            canvas_bounds: Rc::default(),
         }
     }
 
@@ -841,7 +846,7 @@ impl Render for CircuitView {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)));
 
         let padding = Self::padding(self.zoom);
-        let canvas = div().id("circuit-canvas").debug_selector(|| "canvas-wrapper".into()).flex_1().min_h(px(0.0)).relative().flex().flex_col()
+        let canvas = div().id("circuit-canvas").flex_1().min_h(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
             .when(panning, |canvas| canvas.cursor_grabbing())
             .when(!panning && can_pan, |canvas| canvas.cursor_grab())
@@ -908,6 +913,12 @@ impl Render for CircuitView {
                 div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(height))
                     .border_1().border_color(rgb(0x3b82f6)).bg(rgba(0x3b82f633))
             }));
+
+        #[cfg(test)]
+        let canvas = {
+            let bounds = self.canvas_bounds.clone();
+            MeasuredElement::new(canvas).on_bounds(move |measured| bounds.set(Some(measured)))
+        };
 
         div().id("circuit-view").flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col()
             .child(canvas)
@@ -1343,12 +1354,12 @@ mod tests {
     fn marquee_coordinates_share_the_canvas_wrappers_origin(cx: &mut gpui::TestAppContext) {
         let _guard = crate::models::test_support::lock_ids();
         let (_circuit, view, cx, _) = marquee_fixture(cx);
-        let wrapper = cx.debug_bounds("canvas-wrapper").expect("canvas wrapper drawn");
+        let wrapper = view.read_with(cx, |view, _| view.canvas_bounds.get()).expect("canvas wrapper drawn");
         let viewport = view.read_with(cx, |view, _| view.scroll_handle.bounds());
         assert_eq!(wrapper.origin, viewport.origin);
         view.update(cx, |view, cx| view.set_zoom(2.0, None, cx));
         settle(&view, cx);
-        let wrapper = cx.debug_bounds("canvas-wrapper").unwrap();
+        let wrapper = view.read_with(cx, |view, _| view.canvas_bounds.get()).unwrap();
         assert_eq!(wrapper.origin, view.read_with(cx, |view, _| view.scroll_handle.bounds().origin));
     }
 
