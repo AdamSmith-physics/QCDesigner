@@ -223,6 +223,11 @@ impl RootView {
         if self.name_input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
+        // A modal dialog (such as the code export popup) owns the keyboard: history
+        // shortcuts must not change the circuit behind it.
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let changed = self.circuit.update(cx, |circuit, cx| {
             let changed = if undo { circuit.undo(cx) } else { circuit.redo(cx) };
             if changed {
@@ -1016,7 +1021,7 @@ impl RootView {
     }
 
     fn export_latex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1030,11 +1035,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Latex, "LaTeX", window, cx);
+        self.show_code_export(source, FileKind::Latex, "LaTeX", constants::titlebar::EXPORT_LATEX_LABEL, window, cx);
     }
 
     fn export_tikz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1048,11 +1053,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Tikz, "TikZ", window, cx);
+        self.show_code_export(source, FileKind::Tikz, "TikZ", constants::titlebar::EXPORT_TIKZ_LABEL, window, cx);
     }
 
     fn export_openqasm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1066,11 +1071,11 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
+        self.show_code_export(source, FileKind::OpenQasm, "OpenQASM 3", constants::titlebar::EXPORT_OPENQASM_LABEL, window, cx);
     }
 
     fn export_qiskit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -1084,7 +1089,20 @@ impl RootView {
                 return;
             }
         };
-        self.save_source(source, FileKind::Python, "Qiskit", window, cx);
+        self.show_code_export(source, FileKind::Python, "Qiskit", constants::titlebar::EXPORT_QISKIT_LABEL, window, cx);
+    }
+
+    /// Show the generated code in a popup with Copy, Cancel and Save File.
+    fn show_code_export(&mut self, source: String, kind: FileKind, label: &'static str, menu_label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Export {menu_label}");
+        let root = cx.entity().downgrade();
+        let shown = source.clone();
+        let on_save: crate::code_export_dialog::Save = std::rc::Rc::new(move |window, cx| {
+            let Some(root) = root.upgrade() else { return };
+            let source = source.clone();
+            root.update(cx, |this, cx| this.save_source(source, kind, label, window, cx));
+        });
+        crate::code_export_dialog::open(title, shown, on_save, window, cx);
     }
 
     /// Ask where to save exported text and write it there, reporting failures.
@@ -1395,5 +1413,64 @@ impl Render for RootView {
                             )
                     ))
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[::gpui::test]
+    fn undo_and_redo_shortcuts_do_nothing_while_the_code_popup_is_open(cx: &mut ::gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_reduce_motion(true);
+            crate::app::init(cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| RootView::new(window, cx));
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| root.read(cx).view().clone().downcast::<RootView>().unwrap());
+        cx.simulate_resize(size(px(1400.0), px(900.0)));
+        // The app's global handlers act on the active window.
+        cx.update(|window, _| window.activate_window());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let circuit = cx.update(|_, cx| view.read(cx).circuit.clone());
+        circuit.update(cx, |circuit, _| {
+            circuit.set_wire_classical(0, true);
+            circuit.commit_edit();
+        });
+        let state = |cx: &mut ::gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let circuit = circuit.read(cx);
+                (circuit.can_undo(), circuit.can_redo(), crate::qiskit_export::export_qiskit(circuit.document()).unwrap())
+            })
+        };
+        let before = state(cx);
+        assert!(before.0 && !before.1);
+
+        cx.update(|window, cx| view.update(cx, |view, cx| view.export_qiskit(window, cx)));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before);
+        cx.simulate_keystrokes("secondary-shift-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before);
+
+        // With the popup closed, undo works again.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("secondary-z");
+        cx.run_until_parked();
+        assert_ne!(state(cx), before);
     }
 }
