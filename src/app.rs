@@ -66,6 +66,39 @@ export_actions!(
 /// Where the Help menu sends the user.
 const HELP_URL: &str = "https://github.com/AdamSmith-physics/QCDesigner";
 
+/// Set once the user has agreed to quit (or nothing needed asking), so the macOS
+/// terminate guard lets the next `terminate:` through instead of asking again.
+static QUIT_APPROVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the app may terminate without asking.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn quit_approved() -> bool {
+    QUIT_APPROVED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Quit without asking. Callers have already confirmed with the user or have nothing to lose.
+pub fn quit_now(cx: &mut App) {
+    QUIT_APPROVED.store(true, std::sync::atomic::Ordering::SeqCst);
+    cx.quit();
+}
+
+/// A quit the platform started on its own (Dock > Quit, logout): route it through the
+/// same confirmation as Cmd-Q, or quit at once when no window is left to ask from.
+/// The window is fronted first so the prompt is visible. The request is dropped while a
+/// file action is pending (`quit_app` returns early), which leaves the app running.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn request_quit(cx: &mut App) {
+    let window = cx.windows().into_iter().find_map(|window| window.downcast::<Root>());
+    let Some(window) = window else { return quit_now(cx) };
+    cx.activate(true);
+    let _ = window.update(cx, |root, window, cx| {
+        window.activate_window();
+        if let Ok(view) = root.view().clone().downcast::<RootView>() {
+            view.update(cx, |view, cx| view.quit_app(window, cx));
+        }
+    });
+}
+
 pub fn init(cx: &mut App) {
     // Register action handlers
     cx.on_action(|_: &Quit, cx| with_root(cx, RootView::quit_app));

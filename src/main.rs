@@ -30,6 +30,7 @@ mod file_io;
 mod web_files;
 mod fonts;
 mod theme;
+mod quit_guard;
 
 // --- Imports ---
 use gpui_kit::*;
@@ -102,10 +103,11 @@ fn launch(cx: &mut App) {
 
     cx.activate(true);
     app::init(cx);
+    quit_guard::install(cx);
 
     AppSettings::set_global(cx, AppSettings::default());
 
-    cx.on_window_closed(|cx, _window_id| cx.quit()).detach();  // close app when closing the window.
+    cx.on_window_closed(|cx, _window_id| app::quit_now(cx)).detach();  // close app when closing the window.
 
     cx.spawn(async move |cx| {
         #[allow(unused_mut)]
