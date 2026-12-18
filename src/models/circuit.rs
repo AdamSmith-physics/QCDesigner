@@ -419,7 +419,7 @@ impl Circuit {
         let result = match self.editor.pending() {
             Some(origin) => clipboard.paste(&self.document, origin),
             None => {
-                let (row, column) = self.default_paste_position();
+                let (row, column) = self.default_paste_position(Some(&clipboard));
                 clipboard.paste_in_free_space(&self.document, row, column)
             }
         };
@@ -437,20 +437,23 @@ impl Circuit {
 
     fn duplicate_gates(&mut self) -> ClipboardOutcome {
         let Some(clipboard) = Clipboard::capture(&self.document, self.editor.selection()) else { return Ok(None) };
-        let (row, column) = self.default_paste_position();
+        let (row, column) = self.default_paste_position(None);
         let result = clipboard.paste_in_free_space(&self.document, row, column);
         self.apply_paste(result)
     }
 
     /// Top row and first column right of the selection, or of every gate if nothing is selected.
-    fn default_paste_position(&self) -> (usize, usize) {
+    /// With nothing selected, a pasted block keeps the row it was copied from.
+    fn default_paste_position(&self, clipboard: Option<&Clipboard>) -> (usize, usize) {
         let selected = || self.editor.selection().iter().filter_map(|&id| self.document.gate(id));
         if selected().next().is_some() {
-            let row = selected().map(|gate| *self.document.gate_span(gate).start()).min().unwrap_or(0);
+            let row = selected().map(|gate| *gate.span().start()).min().unwrap_or(0);
             let column = selected().map(|gate| gate.column() + 1).max().unwrap_or(0);
             (row, column)
         } else {
-            (0, self.document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0))
+            let row = clipboard
+                .map_or(0, |clip| clip.origin_row().min(self.document.rows().saturating_sub(clip.rows())));
+            (row, self.document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0))
         }
     }
 
@@ -506,8 +509,11 @@ impl Circuit {
     /// `additive`, joining it. An empty marquee clears a replaced selection.
     pub fn select_in_marquee(&mut self, geometry: &GridGeometry, rect: PixelRect, additive: bool) {
         let ids = marquee_selection(&self.document, geometry, rect);
-        if ids.is_empty() && !additive {
-            self.clear_selection();
+        if ids.is_empty() {
+            // An empty marquee replaces the selection with nothing; an additive one does nothing.
+            if !additive {
+                self.clear_selection();
+            }
         } else {
             self.editor.select_many(&self.document, &ids, additive);
             self.selection_changed();
@@ -2204,5 +2210,39 @@ mod tests {
         assert_eq!(circuit.selection_count(), 0);
         circuit.select_all();
         assert_eq!(circuit.selection_count(), 3);
+    }
+
+    #[test]
+    fn duplicating_a_conditioned_gate_whose_source_is_not_selected_pastes_beside_it() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(4, 8).unwrap();
+        circuit.document.set_wire_classical(0, true);
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        circuit.document.set_meter_output(meter, MeterOutput::Quantum);
+        circuit.document.set_result_wire(meter, Some(0)).unwrap();
+        let x = circuit.document.place(GateType::SingleQubit, 2, vec![3], "X").unwrap();
+        circuit.document.set_condition_source(x, Some(meter)).unwrap();
+        circuit.select_gate(x);
+        let outcome = circuit.duplicate_gates().unwrap();
+        assert!(outcome.unwrap().contains("1 measurement connection"));
+        let copy = circuit.selected_gate().unwrap();
+        assert_eq!((copy.column(), copy.operands().to_vec(), copy.condition_source()), (3, vec![3], None));
+    }
+
+    #[test]
+    fn cut_then_paste_returns_to_the_original_row_and_empty_shift_marquee_is_a_no_op() {
+        let _guard = lock_ids();
+        let (mut circuit, _, _, c) = circuit_with_gates();
+        circuit.select_gate(c);
+        circuit.cut_selection().unwrap();
+        circuit.clear_selection();
+        circuit.paste_gates().unwrap();
+        assert_eq!(circuit.selected_gate().unwrap().operands(), [2]);
+        circuit.click_empty_cell(Coordinate { row: 0, column: 5 });
+        let epoch = circuit.selection_epoch();
+        let geometry = GridGeometry { columns: vec![(0.0, 40.0)], top: 0.0, pitch: 50.0, cell: 40.0 };
+        circuit.select_in_marquee(&geometry, PixelRect::from_corners((900.0, 900.0), (910.0, 910.0)), true);
+        assert_eq!((circuit.pending_cell(), circuit.selection_epoch()), (Some(Coordinate { row: 0, column: 5 }), epoch));
     }
 }

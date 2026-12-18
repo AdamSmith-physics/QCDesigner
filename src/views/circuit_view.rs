@@ -615,8 +615,10 @@ impl Render for CircuitView {
                         .children(col_elems),
                 ).on_bounds(move |bounds| {
                     let mut geometry = geometry.borrow_mut();
-                    geometry.columns[col] = (f32::from(bounds.origin.x), f32::from(bounds.origin.x + bounds.size.width));
-                    geometry.top = f32::from(bounds.origin.y);
+                    if let Some(slot) = geometry.columns.get_mut(col) {
+                        *slot = (f32::from(bounds.origin.x), f32::from(bounds.origin.x + bounds.size.width));
+                        geometry.top = f32::from(bounds.origin.y);
+                    }
                 }).into_any_element(),
             );
         }
@@ -839,7 +841,7 @@ impl Render for CircuitView {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)));
 
         let padding = Self::padding(self.zoom);
-        let canvas = div().id("circuit-canvas").flex_1().min_h(px(0.0)).relative().flex().flex_col()
+        let canvas = div().id("circuit-canvas").debug_selector(|| "canvas-wrapper".into()).flex_1().min_h(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
             .when(panning, |canvas| canvas.cursor_grabbing())
             .when(!panning && can_pan, |canvas| canvas.cursor_grab())
@@ -1333,6 +1335,21 @@ mod tests {
         let h_again = cell_centre(&view, cx, 0, 0);
         cx.simulate_click(h_again, Modifiers::default());
         assert_eq!(selected(&circuit, cx), 1);
+    }
+
+    /// The marquee rectangle is placed against the scroll viewport's origin but drawn inside the
+    /// canvas wrapper, so the two must share an origin.
+    #[gpui::test]
+    fn marquee_coordinates_share_the_canvas_wrappers_origin(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx, _) = marquee_fixture(cx);
+        let wrapper = cx.debug_bounds("canvas-wrapper").expect("canvas wrapper drawn");
+        let viewport = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        assert_eq!(wrapper.origin, viewport.origin);
+        view.update(cx, |view, cx| view.set_zoom(2.0, None, cx));
+        settle(&view, cx);
+        let wrapper = cx.debug_bounds("canvas-wrapper").unwrap();
+        assert_eq!(wrapper.origin, view.read_with(cx, |view, _| view.scroll_handle.bounds().origin));
     }
 
     #[gpui::test]

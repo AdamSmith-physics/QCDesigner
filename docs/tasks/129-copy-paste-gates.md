@@ -25,3 +25,14 @@ Cargo with `--locked` and `< /dev/null`. Say plainly what you could not verify i
 ## Risks and implementation notes
 
 Other tasks in flight: 127 (panel width), 128 (palette groups), 130 (fit-to-window: adds an action in `circuit_view.rs` and `app.rs` View menu). Expect small merge conflicts in `circuit_view.rs` and `app.rs`; keep edits localized and put new logic in new modules where possible (e.g. `src/models/selection.rs`, `src/models/clipboard.rs`). This is the largest of the four: be careful and test thoroughly.
+
+## Implementation notes
+
+- Paste with no pending cell and no selection keeps the block's original top row (so cut then paste acts as a move) and goes to the first free column right of all gates. With a selection, Paste and Duplicate go right of the selection at its top row (`Gate::span`, which excludes a condition wire).
+- An empty Shift-marquee changes nothing.
+
+## Known limitations
+
+- A conditioned gate is selected by a marquee only if its condition wire is inside the rectangle too.
+- A drag of more than a few pixels that starts and ends inside a wire-end chip or wire label is treated as a marquee-end click and ignored; it does not toggle or edit.
+- The system clipboard is not written; the clipboard is internal to the app.

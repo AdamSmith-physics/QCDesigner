@@ -12,6 +12,8 @@ pub struct Clipboard {
     gates: Vec<ClipGate>,
     rows: usize,
     columns: usize,
+    /// Row the block's top edge was on when copied, so cut then paste acts as a move.
+    origin_row: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +131,7 @@ impl Clipboard {
                 ClipGate { gate: copy, condition_source, orphaned_condition }
             })
             .collect();
-        Some(Self { gates, rows: last_row - first_row + 1, columns: last_column - first_column + 1 })
+        Some(Self { gates, rows: last_row - first_row + 1, columns: last_column - first_column + 1, origin_row: first_row })
     }
 
     pub fn len(&self) -> usize {
@@ -139,6 +141,11 @@ impl Clipboard {
     /// Wires the block spans.
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    /// Row of the block's top edge where it was copied from.
+    pub fn origin_row(&self) -> usize {
+        self.origin_row
     }
 
     /// Columns the block spans.
@@ -222,7 +229,17 @@ impl Clipboard {
     ) -> Result<Pasted, PasteError> {
         let last_column = document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0).max(start_column);
         let mut failure = None;
+        // Occupancy is checked against the original first, so only a column that can
+        // work costs a document copy.
+        let cells = document.cell_map();
         for column in start_column..=last_column {
+            let blocked = self.gates.iter().any(|clip| {
+                clip.gate.span().any(|rel| cells.contains_key(&(rel + row, clip.gate.column + column)))
+            });
+            if blocked && self.rows <= document.rows().saturating_sub(row) {
+                failure = Some(PasteError::Collision);
+                continue;
+            }
             match self.paste(document, Coordinate { row, column }) {
                 Ok(pasted) => return Ok(pasted),
                 Err(error) if error.depends_on_column() => failure = Some(error),
