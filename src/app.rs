@@ -34,6 +34,7 @@ actions!(
         MinimizeWindow,
         ZoomWindow,
         ToggleFullScreen,
+        FitToWindow,
         ExportSvg,
         ExportPng,
         ExportJpeg,
@@ -236,6 +237,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
     cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
     cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
+    cx.on_action(|_: &FitToWindow, cx| with_root(cx, RootView::fit_to_window));
 
     // Bind keys first: macOS reads each menu item's key equivalent from the keymap
     // when the menu is built.
@@ -291,6 +293,7 @@ pub fn bind_keys(cx: &mut App) {
         // also checks `text_input_focused`.
         KeyBinding::new("delete", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
         KeyBinding::new("backspace", DeleteSelectedGate, Some(EDITOR_CONTEXT)),
+        KeyBinding::new(platform_keys!("9"), FitToWindow, Some(EDITOR_CONTEXT)),
         // Gate clipboard keys. Editor context only, and a focused text input's own
         // bindings (the same actions) are deeper in the key context, so they win there.
         KeyBinding::new(platform_keys!("c"), Copy, Some(EDITOR_CONTEXT)),
@@ -378,7 +381,7 @@ fn menu_bar(can_undo: bool, can_redo: bool, recents: &[std::path::PathBuf]) -> V
 
     // macOS adds Enter Full Screen to a menu named "View" itself, so adding it here
     // would duplicate it. The Shift-Cmd-F binding below still reaches the window.
-    let view_items = Vec::new();
+    let view_items = vec![MenuItem::action("Fit to Window", FitToWindow)];
 
     vec![
         Menu { name: "QCDesigner".into(), items: app_items, disabled: false },

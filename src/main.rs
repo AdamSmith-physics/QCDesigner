@@ -16,6 +16,7 @@ mod tikz_export;
 #[cfg(test)]
 mod test_circuits;
 mod figure_export;
+mod code_export_dialog;
 mod export_options_dialog;
 mod file_names;
 #[cfg(not(target_family = "wasm"))]
@@ -123,7 +124,7 @@ fn launch(cx: &mut App) {
         #[cfg(not(target_family = "wasm"))]
         {
             window_options.window_min_size = Some(gpui::size(
-                gpui::px(720.),
+                gpui::px(760.),
                 gpui::px(520.),
             ));
         }
