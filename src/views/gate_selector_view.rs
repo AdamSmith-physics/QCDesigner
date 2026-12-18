@@ -53,7 +53,7 @@ impl GateSelectorView {
             .text_size(px(14.0)).text_color(fg).cursor_pointer()
             .hover(move |style| style.bg(hover_bg));
         let canvas = self.circuit_view.clone();
-        let (c1, c2, c3, c4) = (canvas.clone(), canvas.clone(), canvas.clone(), canvas);
+        let (c1, c2, c3, c4, c5) = (canvas.clone(), canvas.clone(), canvas.clone(), canvas.clone(), canvas);
         h_flex().items_center().gap(px(2.0)).px(px(8.0))
             .child(button("zoom-hand")
                 .when(hand_on, |b| b.bg(active_bg))
@@ -68,6 +68,10 @@ impl GateSelectorView {
                 .tooltip(|window, cx| Tooltip::new("Reset zoom to 100%").build(window, cx))
                 .child(format!("{percent}%"))
                 .on_click(move |_, _, cx| { c3.update(cx, |view, cx| view.reset_zoom(cx)); cx.stop_propagation(); }))
+            .child(button("zoom-fit")
+                .tooltip(|window, cx| Tooltip::new("Fit circuit to window").build(window, cx))
+                .child("\u{2922}")
+                .on_click(move |_, _, cx| { c5.update(cx, |view, cx| view.fit_to_window(cx)); cx.stop_propagation(); }))
             .child(button("zoom-in")
                 .tooltip(|window, cx| Tooltip::new("Zoom in").build(window, cx))
                 .child("+")

@@ -835,6 +835,11 @@ impl RootView {
         }).detach();
     }
 
+    /// View > Fit to Window.
+    pub(crate) fn fit_to_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.circuit_view.update(cx, |view, cx| view.fit_to_window(cx));
+    }
+
     /// Edit > Delete: the text selection in a focused field, otherwise the selected gate.
     pub(crate) fn delete_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if crate::app::text_input_focused(window) {
