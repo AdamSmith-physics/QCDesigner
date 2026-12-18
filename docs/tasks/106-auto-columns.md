@@ -6,7 +6,7 @@ The grid has a fixed number of columns set by the user, so the user runs out of 
 
 ## Scope
 
-- Define `MIN_FREE_COLUMNS` (default 3) in the model. After any operation that places or moves a gate (placement, reassignment, block/controlled-gate edits, measurement routing, open/import), if fewer than `MIN_FREE_COLUMNS` empty columns follow the last occupied column, grow the grid so exactly that many remain. Growth is part of the same undo step as the triggering edit (one undo reverts both).
+- Define `MIN_FREE_COLUMNS` (default 2) in the model. After any operation that places or moves a gate (placement, reassignment, block/controlled-gate edits, measurement routing, open/import), if fewer than `MIN_FREE_COLUMNS` empty columns follow the last occupied column, grow the grid so exactly that many remain. Growth is part of the same undo step as the triggering edit (one undo reverts both).
 - Never auto-shrink the grid; the existing manual columns control still lets the user shrink down to the used columns. Opening a project that already has fewer free columns grows it (not an edit; do not mark as modified if the current "modified" logic allows it).
 - The cell cap (`MAX_CELLS`) still applies: when growth would exceed it, grow as far as allowed and never error on a legal placement; if no legal growth is possible, report as today.
 - The columns control in Circuit Settings must reflect the grown value; exports still crop unused outer columns (check SVG output of a circuit whose grid grew is unchanged).
@@ -15,8 +15,8 @@ The grid has a fixed number of columns set by the user, so the user runs out of 
 
 ## Acceptance criteria
 
-- [ ] Placing a gate in the third-from-last column grows the grid so 3 free columns remain; one undo removes both gate and growth.
-- [ ] A new empty circuit keeps its starting size (at least `MIN_FREE_COLUMNS` free).
+- [ ] Placing a gate in the last-but-one column (leaving fewer than 2 free) grows the grid so 2 free columns remain; one undo removes both gate and growth.
+- [ ] A new empty circuit starts with 3 columns (`DEFAULT_COLUMNS`) and keeps at least `MIN_FREE_COLUMNS` (2) free when it grows.
 - [ ] Goldens and exports are unchanged for existing circuits (SVG crops).
 - [ ] `cargo +1.100.1 test --release --locked` passes with new tests; wasm check `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown` passes.
 

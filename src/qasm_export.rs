@@ -109,11 +109,11 @@ impl fmt::Display for QasmError {
 
 impl std::error::Error for QasmError {}
 
-fn refuse(gate: &Gate, feature: String, wire: usize, reason: &str) -> QasmError {
+pub(crate) fn refuse(gate: &Gate, feature: String, wire: usize, reason: &str) -> QasmError {
     QasmError { feature, column: gate.column() + 1, wire: wire + 1, reason: reason.to_string() }
 }
 
-fn top_wire(gate: &Gate) -> usize {
+pub(crate) fn top_wire(gate: &Gate) -> usize {
     *gate.operands().iter().min().unwrap()
 }
 
@@ -135,7 +135,7 @@ fn single_qubit_name(label: &str) -> Option<&'static str> {
 /// means |0>. All whitespace is ignored, `\left|`, `\right|`, `\vert`, `\lvert`
 /// and `\rvert` count as `|`, `\right\rangle` as `\rangle`, and `〉` and U+2212
 /// are accepted as a ket closer and a minus sign. Matching is case-sensitive.
-fn reset_state(label: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn reset_state(label: &str) -> Option<&'static [&'static str]> {
     let mut text: String = label.chars().filter(|c| !c.is_whitespace()).collect();
     for (from, to) in [
         (r"\left|", "|"),
@@ -170,13 +170,13 @@ fn reset_state(label: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Register slots: `q[k]` for quantum wires and `c[j]` for wires holding a bit.
-struct Registers {
-    qubits: Vec<Option<usize>>,
-    bits: Vec<Option<usize>>,
+pub(crate) struct Registers {
+    pub(crate) qubits: Vec<Option<usize>>,
+    pub(crate) bits: Vec<Option<usize>>,
 }
 
 impl Registers {
-    fn new(document: &CircuitDocument) -> Self {
+    pub(crate) fn new(document: &CircuitDocument) -> Self {
         let rows = document.rows();
         let mut needs_bit = vec![false; rows];
         for wire in 0..rows {

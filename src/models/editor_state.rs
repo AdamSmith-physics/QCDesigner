@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn placing_from_pending_selects_new_gate() {
         let _guard = lock_ids();
-        let mut doc = CircuitDocument::default();
+        let mut doc = CircuitDocument::new(3, 10).unwrap();
         let mut state = EditorState::default();
         assert!(state.place_at_pending(&mut doc, GateType::SingleQubit, "H").is_none());
         state.click_empty_cell(cell(1, 3));

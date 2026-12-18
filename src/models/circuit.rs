@@ -821,11 +821,11 @@ mod tests {
         let _guard = lock_ids();
         let mut circuit = Circuit::default();
         circuit.document = CircuitDocument::new(2, 10).unwrap();
-        // Column 6 leaves columns 7..10, exactly three free: no growth.
-        circuit.document.place(GateType::SingleQubit, 6, vec![0], "H").unwrap();
-        circuit.editor.click_empty_cell(Coordinate { row: 1, column: 7 });
+        // Column 7 leaves columns 8..10, exactly MIN_FREE_COLUMNS free: no growth.
+        circuit.document.place(GateType::SingleQubit, 7, vec![0], "H").unwrap();
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: 8 });
         let id = circuit.place_pending_gate(GateType::SingleQubit, "X").unwrap();
-        assert_eq!(circuit.document.gate(id).unwrap().column(), 7);
+        assert_eq!(circuit.document.gate(id).unwrap().column(), 8);
         assert_eq!(circuit.document.columns(), 11);
         assert!(circuit.restore(true));
         assert_eq!(circuit.document.columns(), 10);
@@ -855,15 +855,16 @@ mod tests {
         circuit.document = CircuitDocument::new(3, 30).unwrap();
         let id = circuit.document.place(GateType::SingleQubit, 20, vec![0], "H").unwrap();
         circuit.document.fit_columns();
-        assert_eq!(circuit.document.columns(), 24);
-        circuit.editor.click_empty_cell(Coordinate { row: 1, column: 23 });
+        let grown = 20 + 1 + CircuitDocument::MIN_FREE_COLUMNS;
+        assert_eq!(circuit.document.columns(), grown);
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: grown - 1 });
         circuit.remove_gate(id);
-        assert_eq!(circuit.document.columns(), 10);
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
         assert!(circuit.pending_cell().is_none());
         assert!(circuit.restore(true));
-        assert_eq!(circuit.document.columns(), 24);
+        assert_eq!(circuit.document.columns(), grown);
         assert!(circuit.restore(false));
-        assert_eq!(circuit.document.columns(), 10);
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
     }
 
     #[test]
@@ -1294,6 +1295,40 @@ mod tests {
     }
 
     #[test]
+    fn set_name_is_one_undo_step_and_a_no_op_when_unchanged() {
+        let mut circuit = Circuit::default();
+        assert!(!circuit.set_name("  "));
+        assert!(!circuit.can_undo());
+
+        assert_round_trip(&mut circuit, |c| assert!(c.set_name("Bell pair")));
+        assert!(circuit.can_redo());
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.name(), "Bell pair");
+
+        // The same name, even padded, records nothing: one step back reaches the start.
+        assert!(!circuit.set_name(" Bell pair "));
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.name(), "");
+        assert!(!circuit.can_undo());
+        assert!(circuit.can_redo());
+
+        // A new edit discards redo.
+        assert!(circuit.set_name("Other"));
+        assert!(!circuit.can_redo());
+        assert!(circuit.restore(true));
+
+        // Renaming twice takes two undo steps, and clearing the name is one.
+        assert!(circuit.set_name("A"));
+        assert!(circuit.set_name("B"));
+        assert!(circuit.set_name(""));
+        for expected in ["B", "A", ""] {
+            assert!(circuit.restore(true));
+            assert_eq!(circuit.document.name(), expected);
+        }
+        assert!(!circuit.can_undo());
+    }
+
+    #[test]
     fn labeled_wire_cannot_be_removed_until_cleared_and_resize_is_undoable() {
         let mut circuit = Circuit::default();
         assert!(circuit.set_wire_label(2, "ancilla".into(), false));
@@ -1703,7 +1738,7 @@ mod tests {
         assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Cross);
         assert_eq!(circuit.selected_gate().unwrap().id(), id);
         // The style does not apply to other gates.
-        let h = placed(&mut circuit, 2, 3, "H");
+        let h = placed(&mut circuit, 2, 2, "H");
         circuit.select_gate(h);
         circuit.set_selected_swap_style(SwapStyle::Crossing);
         assert_eq!(circuit.document.gate(h).unwrap().swap_style(), SwapStyle::Cross);

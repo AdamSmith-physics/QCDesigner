@@ -21,8 +21,8 @@ use gpui_kit::component::{
 use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, CircuitView };
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
-use crate::figure_export::FigureFormat;
-use crate::file_names::{FileKind, default_file_name};
+use crate::figure_export::{FigureFormat, RasterOptions};
+use crate::file_names::{FileKind, default_file_name, name_field_correction};
 #[cfg(not(target_family = "wasm"))]
 use crate::figure_export::{save_figure, save_text};
 use crate::project_file::Project;
@@ -30,15 +30,36 @@ use anyhow::{Context as _, Result};
 
 // --- end of imports ---
 
+/// An export target; the title bar's Export menu and the menu bar both use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportKind {
+    Svg,
+    Png,
+    Jpeg,
+    Pdf,
+    Latex,
+    Tikz,
+    Openqasm,
+    Qiskit,
+}
+
+impl ExportKind {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn label(self) -> &'static str {
+        EXPORT_FORMATS.iter().find(|(kind, ..)| *kind == self).map_or("", |(_, label, _)| label)
+    }
+}
+
 /// Export formats offered by the title bar's Export menu.
-const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
-    (FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
-    (FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
-    (FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
-    (FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
-    (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
-    (constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
-    (constants::titlebar::EXPORT_OPENQASM_LABEL, RootView::export_openqasm),
+const EXPORT_FORMATS: &[(ExportKind, &str, fn(&mut RootView, &mut Window, &mut Context<RootView>))] = &[
+    (ExportKind::Svg, FigureFormat::Svg.label(), |view, window, cx| view.export_figure(FigureFormat::Svg, window, cx)),
+    (ExportKind::Png, FigureFormat::Png.label(), |view, window, cx| view.export_figure(FigureFormat::Png, window, cx)),
+    (ExportKind::Jpeg, FigureFormat::Jpeg.label(), |view, window, cx| view.export_figure(FigureFormat::Jpeg, window, cx)),
+    (ExportKind::Pdf, FigureFormat::Pdf.label(), |view, window, cx| view.export_figure(FigureFormat::Pdf, window, cx)),
+    (ExportKind::Latex, constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
+    (ExportKind::Tikz, constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
+    (ExportKind::Openqasm, constants::titlebar::EXPORT_OPENQASM_LABEL, RootView::export_openqasm),
+    (ExportKind::Qiskit, constants::titlebar::EXPORT_QISKIT_LABEL, RootView::export_qiskit),
 ];
 
 /// Top-level view: titlebar, main circuit canvas, gate selector, and settings panels.
@@ -55,6 +76,9 @@ pub struct RootView {
     project_path: Option<PathBuf>,
     saved_project: Project,
     file_action_pending: bool,
+    /// Last-used PNG and JPEG export options, remembered for the session.
+    png_options: RasterOptions,
+    jpeg_options: RasterOptions,
 
     // Private fields
     active_tab_ix: usize,
@@ -134,6 +158,11 @@ impl RootView {
             project_path: None,
             saved_project,
             file_action_pending: false,
+            png_options: RasterOptions::default(),
+            jpeg_options: RasterOptions {
+                background: crate::figure_export::RasterBackground::WHITE,
+                ..RasterOptions::default()
+            },
             circuit_view: circuit_view,
             gate_selector_view: gate_selector_view,
             circuit_settings_view: circuit_settings_view,
@@ -217,8 +246,10 @@ impl RootView {
 
     /// Show the document's name in the field, unless it already does.
     fn sync_name_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.circuit.read(cx).document().name().to_string();
-        if self.name_input.read(cx).value().as_ref() != name.as_str() {
+        let stored = self.circuit.read(cx).document().name().to_string();
+        let shown = self.name_input.read(cx).value().to_string();
+        if let Some(name) = name_field_correction(&shown, &stored) {
+            let name = name.to_string();
             self.name_input.update(cx, |input, cx| input.set_value(name, window, cx));
         }
     }
@@ -392,41 +423,7 @@ impl RootView {
                     return;
                 }
             };
-            let prompt = cx.update(|window, cx| {
-                root.update(cx, |this, cx| {
-                    let current = Project::capture(this.circuit.read(cx).document());
-                    if current == this.saved_project {
-                        return None;
-                    }
-                    let answer = window.prompt(
-                        PromptLevel::Warning,
-                        "Discard unsaved circuit changes?",
-                        Some("Cancel to keep editing or save this circuit before opening another."),
-                        &[PromptButton::cancel("Cancel"), PromptButton::new("Discard Changes")],
-                        cx,
-                    );
-                    Some((current, answer))
-                })
-            });
-            let Ok(prompt) = prompt else { return };
-            let confirmed_project = match prompt {
-                Some((project, answer)) => {
-                    let choice = answer.await.ok();
-                    // GPUI's native macOS prompt forwards NSAlert's raw
-                    // response code (1000 for the first button), while GPUI's
-                    // custom prompt returns the zero-based button index.
-                    let discard = choice == Some(1)
-                        || (cfg!(target_os = "macos") && choice == Some(1001));
-                    if !discard {
-                        let _ = cx.update(|_, cx| {
-                            root.update(cx, |this, _| this.file_action_pending = false);
-                        });
-                        return;
-                    }
-                    Some(project)
-                }
-                None => None,
-            };
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "opening another").await else { return };
             let _ = cx.update(|window, cx| {
                 root.update(cx, |this, cx| {
                     this.file_action_pending = false;
@@ -446,6 +443,127 @@ impl RootView {
         }).detach();
     }
 
+    /// Ask before unsaved changes are thrown away. `None` means keep editing (the
+    /// pending flag is cleared); `Some(None)` means nothing needed discarding and
+    /// `Some(Some(project))` is the circuit state the user agreed to discard.
+    async fn confirm_discard(
+        root: &Entity<Self>,
+        cx: &mut AsyncWindowContext,
+        before: &str,
+    ) -> Option<Option<Project>> {
+        let prompt = cx.update(|window, cx| {
+            root.update(cx, |this, cx| {
+                let current = Project::capture(this.circuit.read(cx).document());
+                if current == this.saved_project {
+                    return None;
+                }
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Discard unsaved circuit changes?",
+                    Some(&format!("Cancel to keep editing or save this circuit before {before}.")),
+                    &[PromptButton::cancel("Cancel"), PromptButton::new("Discard Changes")],
+                    cx,
+                );
+                Some((current, answer))
+            })
+        });
+        let Ok(prompt) = prompt else { return None };
+        let Some((project, answer)) = prompt else { return Some(None) };
+        let choice = answer.await.ok();
+        // GPUI's native macOS prompt forwards NSAlert's raw
+        // response code (1000 for the first button), while GPUI's
+        // custom prompt returns the zero-based button index.
+        let discard = choice == Some(1) || (cfg!(target_os = "macos") && choice == Some(1001));
+        if !discard {
+            let _ = cx.update(|_, cx| {
+                root.update(cx, |this, _| this.file_action_pending = false);
+            });
+            return None;
+        }
+        Some(Some(project))
+    }
+
+    /// File > New: an empty, unnamed circuit with no file and a clean history, after
+    /// the same discard confirmation as Open.
+    pub(crate) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        self.file_action_pending = true;
+        let root = cx.entity();
+        window.spawn(cx, async move |cx| {
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "starting a new one").await else { return };
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
+                    if &current == expected {
+                        this.use_document(None, CircuitDocument::default(), window, cx);
+                    } else {
+                        Self::show_file_error(
+                            "start a new circuit",
+                            &anyhow::anyhow!("The circuit changed during confirmation. Try again."),
+                            window, cx,
+                        );
+                    }
+                });
+            });
+        }).detach();
+    }
+
+    /// Quit after the same discard confirmation as New and Open.
+    pub(crate) fn quit_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        self.file_action_pending = true;
+        let root = cx.entity();
+        window.spawn(cx, async move |cx| {
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "quitting").await else { return };
+            let _ = cx.update(|_, cx| {
+                let quit = root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    // Edits made while the prompt was open need a new confirmation.
+                    &current == confirmed_project.as_ref().unwrap_or(&this.saved_project)
+                });
+                if quit {
+                    cx.quit();
+                }
+            });
+        }).detach();
+    }
+
+    /// Edit > Delete: the text selection in a focused field, otherwise the selected gate.
+    pub(crate) fn delete_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::app::text_input_focused(window) {
+            window.dispatch_action(Box::new(gpui_kit::component::input::Backspace), cx);
+        } else {
+            self.delete_selected_gate(window, cx);
+        }
+    }
+
+    /// The About dialog: version, description, licence and bundled-asset credits.
+    pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert
+                .title(format!("QCDesigner {}", env!("CARGO_PKG_VERSION")))
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .children(constants::about::LINES.iter().map(|line| div().child(*line))),
+                )
+                .ok_text("Close")
+                .show_cancel(false)
+        });
+    }
+
     fn use_project(
         &mut self,
         path: PathBuf,
@@ -453,10 +571,20 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.use_document(Some(path), document, window, cx);
+    }
+
+    fn use_document(
+        &mut self,
+        path: Option<PathBuf>,
+        mut document: CircuitDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Fit the width before capturing, so opening a file is not an unsaved edit.
         document.fit_columns();
         self.saved_project = Project::capture(&document);
-        self.project_path = Some(path);
+        self.project_path = path;
         self.circuit.update(cx, |circuit, cx| {
             circuit.replace_document(document, cx);
             cx.notify();
@@ -475,8 +603,15 @@ impl RootView {
 
      // --- Titlebar ---
 
+    /// Run an export, for the menu bar's Export submenu.
+    pub(crate) fn export_as(&mut self, kind: ExportKind, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(_, _, export)) = EXPORT_FORMATS.iter().find(|(k, ..)| *k == kind) {
+            export(self, window, cx);
+        }
+    }
+
     fn export_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -491,26 +626,64 @@ impl RootView {
                 return;
             }
         };
+        if matches!(format, FigureFormat::Png | FigureFormat::Jpeg) {
+            self.open_export_options(svg, format, window, cx);
+        } else {
+            self.finish_figure_export(svg, format, RasterOptions::default(), window, cx);
+        }
+    }
+
+    /// Ask for the raster options of a PNG or JPEG export, then export.
+    fn open_export_options(&mut self, svg: String, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let size = match crate::figure_export::figure_size(&svg) {
+            Ok(size) => size,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export {}: {error:#}", format.label())),
+                    cx,
+                );
+                return;
+            }
+        };
+        let initial = if matches!(format, FigureFormat::Jpeg) { self.jpeg_options } else { self.png_options };
+        let root = cx.entity().downgrade();
+        let on_confirm: crate::export_options_dialog::Confirm = std::rc::Rc::new(move |options, window, cx| {
+            let Some(root) = root.upgrade() else { return };
+            let svg = svg.clone();
+            root.update(cx, |this, cx| {
+                if matches!(format, FigureFormat::Jpeg) {
+                    this.jpeg_options = options;
+                } else {
+                    this.png_options = options;
+                }
+                this.finish_figure_export(svg, format, options, window, cx);
+            });
+        });
+        crate::export_options_dialog::open(format, size, initial, on_confirm, window, cx);
+    }
+
+    /// Render and save (native) or download (web) the figure with `options`.
+    fn finish_figure_export(&mut self, svg: String, format: FigureFormat, options: RasterOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let label = format.label();
         #[cfg(target_family = "wasm")]
         {
-            match crate::figure_export::render_figure(&svg, format) {
+            match crate::figure_export::render_figure(&svg, format, &options) {
                 Ok(bytes) => crate::web_files::download(&self.default_name(format.into(), cx), format.mime(), &bytes),
                 Err(error) => window.push_notification(
                     Notification::new().message(format!("Could not save {label}: {error:#}")),
                     cx,
                 ),
             }
-            return;
         }
         #[cfg(not(target_family = "wasm"))]
         {
             let default_name = self.default_name(format.into(), cx);
-            self.save_figure_to_path(svg, format, label, default_name, window, cx);
+            self.save_figure_to_path(svg, format, options, label, default_name, window, cx);
         }
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, label: &'static str, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, options: RasterOptions, label: &'static str, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
@@ -518,7 +691,7 @@ impl RootView {
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
-                Ok(Ok(Some(path))) => executor.spawn(async move { save_figure(&path, &svg, format) })
+                Ok(Ok(Some(path))) => executor.spawn(async move { save_figure(&path, &svg, format, &options) })
                     .await.err().map(|error| format!("{error:#}")),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(error.to_string()),
@@ -592,6 +765,24 @@ impl RootView {
         self.save_source(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
     }
 
+    fn export_qiskit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        let source = match crate::qiskit_export::export_qiskit(self.circuit.read(cx).document()) {
+            Ok(source) => source,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export Qiskit: {error}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.save_source(source, FileKind::Python, "Qiskit", window, cx);
+    }
+
     /// Ask where to save exported text and write it there, reporting failures.
     fn save_source(&mut self, source: String, kind: FileKind, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let default_name = self.default_name(kind, cx);
@@ -652,7 +843,6 @@ impl RootView {
             .on_click(|_, _, cx| cx.stop_propagation())
             // Escape reaches the field as the input's own action, ahead of any key-down handler.
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_name_edit(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::app::ExitFullscreen, window, cx| this.cancel_name_edit(window, cx)))
             .child(Input::new(&self.name_input).appearance(false).bordered(false).small())
     }
 
@@ -747,6 +937,21 @@ impl RootView {
                                 Theme::change(app_settings.theme, None, cx);
                             })
                     )
+                    // macOS shows About in the app menu; elsewhere there is no native menu bar.
+                    .when(!cfg!(target_os = "macos"), |actions| {
+                        actions.child(
+                            Button::new("about")
+                                .small()
+                                .icon(Icon::default().path("icons/info.svg"))
+                                .accessibility_label("About QCDesigner")
+                                .tooltip("About QCDesigner")
+                                .with_variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.show_about(window, cx);
+                                })),
+                        )
+                    })
                     .child({
                         let root = cx.entity().downgrade();
                         Button::new("export")
@@ -755,7 +960,7 @@ impl RootView {
                             .label(constants::titlebar::EXPORT_LABEL)
                             .with_variant(ButtonVariant::Ghost)
                             .dropdown_menu(move |menu, _, _| {
-                                EXPORT_FORMATS.iter().fold(menu, |menu, &(label, export)| {
+                                EXPORT_FORMATS.iter().fold(menu, |menu, &(_, label, export)| {
                                     let root = root.clone();
                                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                         // Let the popover dismiss and restore focus before opening the save sheet.
@@ -782,6 +987,14 @@ impl Render for RootView {
         });
         let on_key_up = cx.listener(|this, event: &KeyUpEvent, _, cx| {
             this.circuit_view.update(cx, |view, cx| view.handle_key_up(event, cx));
+        });
+        // Escape leaves full screen; otherwise it passes on, to a text field, dialog or menu.
+        let exit_fullscreen = cx.listener(|_, _: &crate::app::ExitFullscreen, window, cx| {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            } else {
+                cx.propagate();
+            }
         });
         let titlebar = self.render_titlebar(window, cx);
 
@@ -818,6 +1031,7 @@ impl Render for RootView {
             // Zoom shortcuts and Space-to-pan live with the canvas.
             .on_key_down(on_key_down)
             .on_key_up(on_key_up)
+            .on_action(exit_fullscreen)
             .child(
                 v_flex()
                     .size_full()
