@@ -88,7 +88,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Undo, cx| with_root(cx, RootView::undo));
     cx.on_action(|_: &Redo, cx| with_root(cx, RootView::redo));
     cx.on_action(|_: &DeleteSelectedGate, cx| with_root(cx, RootView::delete_selected_gate));
-    cx.on_action(exit_fullscreen);
 
     // Bind keys first: macOS reads each menu item's key equivalent from the keymap
     // when the menu is built.
@@ -115,7 +114,10 @@ macro_rules! platform_keys {
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("Escape", ExitFullscreen, None),
+        // Bound in the editor only, and handled by the editor only in full screen. A
+        // binding without a context outranks every other Escape binding, so a handler
+        // that always took it left Escape dead in text fields, dialogs and menus.
+        KeyBinding::new("escape", ExitFullscreen, Some(EDITOR_CONTEXT)),
         KeyBinding::new(platform_keys!("z"), Undo, None),
         KeyBinding::new(platform_keys!("shift-z"), Redo, None),
         // A focused text input's own bindings win, but they pass the key on when
@@ -250,22 +252,6 @@ fn with_active_window(cx: &mut App, action: impl FnOnce(&mut Window) + 'static) 
     if let Some(window) = cx.active_window() {
         cx.defer(move |cx| {
             let _ = window.update(cx, |_root: AnyView, window: &mut Window, _cx: &mut App| action(window));
-        });
-    }
-}
-
-fn exit_fullscreen(_: &ExitFullscreen, cx: &mut App) {
-    if let Some(window) = cx.active_window() {
-        cx.defer(move |cx| {
-            let result = window.update(cx, |_root: AnyView, window: &mut Window, _cx: &mut App| {
-                if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                }
-            });
-
-            if let Err(e) = result {
-                eprintln!("Failed to update window: {:?}", e);
-            }
         });
     }
 }

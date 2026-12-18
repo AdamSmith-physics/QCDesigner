@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use crate::views::{ CircuitSettingsView, GateSelectorView, GateSettingsView, CircuitView };
 use crate::utils::{ constants, dimensions };
 use crate::models::{ AppSettings, Circuit, CircuitDocument };
-use crate::figure_export::FigureFormat;
+use crate::figure_export::{FigureFormat, RasterOptions};
 use crate::file_names::{FileKind, default_file_name, name_field_correction};
 #[cfg(not(target_family = "wasm"))]
 use crate::figure_export::{save_figure, save_text};
@@ -76,6 +76,9 @@ pub struct RootView {
     project_path: Option<PathBuf>,
     saved_project: Project,
     file_action_pending: bool,
+    /// Last-used PNG and JPEG export options, remembered for the session.
+    png_options: RasterOptions,
+    jpeg_options: RasterOptions,
 
     // Private fields
     active_tab_ix: usize,
@@ -155,6 +158,11 @@ impl RootView {
             project_path: None,
             saved_project,
             file_action_pending: false,
+            png_options: RasterOptions::default(),
+            jpeg_options: RasterOptions {
+                background: crate::figure_export::RasterBackground::WHITE,
+                ..RasterOptions::default()
+            },
             circuit_view: circuit_view,
             gate_selector_view: gate_selector_view,
             circuit_settings_view: circuit_settings_view,
@@ -603,7 +611,7 @@ impl RootView {
     }
 
     fn export_figure(&mut self, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_action_pending {
+        if self.file_action_pending || window.has_active_dialog(cx) {
             return;
         }
         self.commit_pending_edits(window, cx);
@@ -618,26 +626,64 @@ impl RootView {
                 return;
             }
         };
+        if matches!(format, FigureFormat::Png | FigureFormat::Jpeg) {
+            self.open_export_options(svg, format, window, cx);
+        } else {
+            self.finish_figure_export(svg, format, RasterOptions::default(), window, cx);
+        }
+    }
+
+    /// Ask for the raster options of a PNG or JPEG export, then export.
+    fn open_export_options(&mut self, svg: String, format: FigureFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let size = match crate::figure_export::figure_size(&svg) {
+            Ok(size) => size,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export {}: {error:#}", format.label())),
+                    cx,
+                );
+                return;
+            }
+        };
+        let initial = if matches!(format, FigureFormat::Jpeg) { self.jpeg_options } else { self.png_options };
+        let root = cx.entity().downgrade();
+        let on_confirm: crate::export_options_dialog::Confirm = std::rc::Rc::new(move |options, window, cx| {
+            let Some(root) = root.upgrade() else { return };
+            let svg = svg.clone();
+            root.update(cx, |this, cx| {
+                if matches!(format, FigureFormat::Jpeg) {
+                    this.jpeg_options = options;
+                } else {
+                    this.png_options = options;
+                }
+                this.finish_figure_export(svg, format, options, window, cx);
+            });
+        });
+        crate::export_options_dialog::open(format, size, initial, on_confirm, window, cx);
+    }
+
+    /// Render and save (native) or download (web) the figure with `options`.
+    fn finish_figure_export(&mut self, svg: String, format: FigureFormat, options: RasterOptions, window: &mut Window, cx: &mut Context<Self>) {
+        let label = format.label();
         #[cfg(target_family = "wasm")]
         {
-            match crate::figure_export::render_figure(&svg, format) {
+            match crate::figure_export::render_figure(&svg, format, &options) {
                 Ok(bytes) => crate::web_files::download(&self.default_name(format.into(), cx), format.mime(), &bytes),
                 Err(error) => window.push_notification(
                     Notification::new().message(format!("Could not save {label}: {error:#}")),
                     cx,
                 ),
             }
-            return;
         }
         #[cfg(not(target_family = "wasm"))]
         {
             let default_name = self.default_name(format.into(), cx);
-            self.save_figure_to_path(svg, format, label, default_name, window, cx);
+            self.save_figure_to_path(svg, format, options, label, default_name, window, cx);
         }
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, label: &'static str, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_figure_to_path(&mut self, svg: String, format: FigureFormat, options: RasterOptions, label: &'static str, default_name: String, window: &mut Window, cx: &mut Context<Self>) {
         let directory = std::env::current_dir().unwrap_or_default();
         self.file_action_pending = true;
         let root = cx.entity().downgrade();
@@ -645,7 +691,7 @@ impl RootView {
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let error = match selection.await {
-                Ok(Ok(Some(path))) => executor.spawn(async move { save_figure(&path, &svg, format) })
+                Ok(Ok(Some(path))) => executor.spawn(async move { save_figure(&path, &svg, format, &options) })
                     .await.err().map(|error| format!("{error:#}")),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => Some(error.to_string()),
@@ -797,7 +843,6 @@ impl RootView {
             .on_click(|_, _, cx| cx.stop_propagation())
             // Escape reaches the field as the input's own action, ahead of any key-down handler.
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_name_edit(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::app::ExitFullscreen, window, cx| this.cancel_name_edit(window, cx)))
             .child(Input::new(&self.name_input).appearance(false).bordered(false).small())
     }
 
@@ -935,6 +980,14 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Escape leaves full screen; otherwise it passes on, to a text field, dialog or menu.
+        let exit_fullscreen = cx.listener(|_, _: &crate::app::ExitFullscreen, window, cx| {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            } else {
+                cx.propagate();
+            }
+        });
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -967,6 +1020,7 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(exit_fullscreen)
             .child(
                 v_flex()
                     .size_full()
