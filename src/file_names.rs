@@ -33,6 +33,7 @@ pub enum FileKind {
     Latex,
     Tikz,
     OpenQasm,
+    Python,
 }
 
 impl FileKind {
@@ -47,6 +48,7 @@ impl FileKind {
             Self::Latex => ".tex",
             Self::Tikz => "-tikz.tex",
             Self::OpenQasm => ".qasm",
+            Self::Python => ".py",
         }
     }
 }
@@ -204,6 +206,7 @@ mod tests {
             (FileKind::Latex, "Bell.tex"),
             (FileKind::Tikz, "Bell-tikz.tex"),
             (FileKind::OpenQasm, "Bell.qasm"),
+            (FileKind::Python, "Bell.py"),
         ];
         for (kind, name) in expected {
             assert_eq!(default_file_name("Bell", kind), name);

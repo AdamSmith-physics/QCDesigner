@@ -39,6 +39,7 @@ const EXPORT_FORMATS: &[(&str, fn(&mut RootView, &mut Window, &mut Context<RootV
     (constants::titlebar::EXPORT_LATEX_LABEL, RootView::export_latex),
     (constants::titlebar::EXPORT_TIKZ_LABEL, RootView::export_tikz),
     (constants::titlebar::EXPORT_OPENQASM_LABEL, RootView::export_openqasm),
+    (constants::titlebar::EXPORT_QISKIT_LABEL, RootView::export_qiskit),
 ];
 
 /// Top-level view: titlebar, main circuit canvas, gate selector, and settings panels.
@@ -590,6 +591,24 @@ impl RootView {
             }
         };
         self.save_source(source, FileKind::OpenQasm, "OpenQASM 3", window, cx);
+    }
+
+    fn export_qiskit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        let source = match crate::qiskit_export::export_qiskit(self.circuit.read(cx).document()) {
+            Ok(source) => source,
+            Err(error) => {
+                window.push_notification(
+                    Notification::new().message(format!("Could not export Qiskit: {error}")),
+                    cx,
+                );
+                return;
+            }
+        };
+        self.save_source(source, FileKind::Python, "Qiskit", window, cx);
     }
 
     /// Ask where to save exported text and write it there, reporting failures.
