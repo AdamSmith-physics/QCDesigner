@@ -124,7 +124,7 @@ fn launch(cx: &mut App) {
         #[cfg(not(target_family = "wasm"))]
         {
             window_options.window_min_size = Some(gpui::size(
-                gpui::px(720.),
+                gpui::px(760.),
                 gpui::px(520.),
             ));
         }

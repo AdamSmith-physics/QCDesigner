@@ -40,8 +40,30 @@ pub mod root_view {
     pub const RIGHT_PANEL_MAX: Pixels = px(400.);  
 
     pub const BOTTOM_PANEL_SIZE: Pixels = px(280.);
-    pub const BOTTOM_PANEL_MIN: Pixels = px(200.);  
-    pub const BOTTOM_PANEL_MAX: Pixels = px(400.);  
+    pub const BOTTOM_PANEL_MIN: Pixels = px(SETTINGS_PANEL_MIN_WIDTH);
+    pub const BOTTOM_PANEL_MAX: Pixels = px(420.);
+
+    /// The settings tab headers are default-variant `TabBar` tabs at `text_sm`
+    /// (14 px): each tab has 12 px of padding either side, with no gap between.
+    pub const TAB_PADDING_X: f32 = 12.0;
+    /// Estimated width per character of the header text at 14 px (a slight
+    /// over-estimate for the proportional UI font, not measured at runtime).
+    pub const TAB_CHAR_WIDTH: f32 = 7.0;
+    /// Spare room so the headers never sit tight against the panel edge.
+    pub const TAB_BAR_MARGIN: f32 = 12.0;
+    /// Number of tab headers and their total character count
+    /// ("Gate Settings" + "Circuit Settings").
+    pub const TAB_COUNT: usize = 2;
+    pub const TAB_LABEL_CHARS: usize = 13 + 16;
+
+    /// Narrowest the settings panel can be while showing every tab header.
+    pub const fn tab_bar_min_width(tabs: usize, label_chars: usize) -> f32 {
+        (label_chars as f32) * TAB_CHAR_WIDTH + (tabs as f32) * 2.0 * TAB_PADDING_X + TAB_BAR_MARGIN
+    }
+
+    /// 203 + 48 + 12 = 263, rounded up to a multiple of 10.
+    pub const SETTINGS_PANEL_MIN_WIDTH: f32 =
+        (tab_bar_min_width(TAB_COUNT, TAB_LABEL_CHARS) / 10.0).ceil() * 10.0;
 }
 
 
@@ -77,6 +99,18 @@ pub mod render_settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_panel_fits_tab_headers() {
+        use root_view::*;
+        assert!(SETTINGS_PANEL_MIN_WIDTH >= tab_bar_min_width(TAB_COUNT, TAB_LABEL_CHARS));
+        assert_eq!(SETTINGS_PANEL_MIN_WIDTH, 270.0);
+        assert!(BOTTOM_PANEL_MIN <= BOTTOM_PANEL_SIZE && BOTTOM_PANEL_SIZE < BOTTOM_PANEL_MAX);
+        assert_eq!(
+            TAB_LABEL_CHARS,
+            crate::utils::constants::root_view::GATE_SETTINGS.len() + crate::utils::constants::root_view::CIRCUIT_SETTINGS.len()
+        );
+    }
 
     #[test]
     fn name_width_follows_text_within_limits() {
