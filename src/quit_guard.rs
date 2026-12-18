@@ -17,6 +17,31 @@ pub fn close_decision(unsaved: bool) -> Close {
     if unsaved { Close::Prompt } else { Close::Allow }
 }
 
+static UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Kept up to date by `RootView` whenever the circuit or the saved state changes, so the
+/// macOS terminate callback can answer synchronously without asking the app.
+pub fn set_unsaved(unsaved: bool) {
+    UNSAVED.store(unsaved, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What `applicationShouldTerminate:` should do.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Terminate {
+    /// Let the app terminate now.
+    Now,
+    /// Cancel the terminate and ask the user first.
+    AskFirst,
+}
+
+/// Only unsaved, unapproved work holds a terminate back, so a clean app never blocks
+/// logout, restart or shutdown.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn terminate_decision(unsaved: bool, approved: bool) -> Terminate {
+    if unsaved && !approved { Terminate::AskFirst } else { Terminate::Now }
+}
+
 /// Registers the platform hooks that need the app (not a window) to exist.
 pub fn install(cx: &mut App) {
     #[cfg(target_os = "macos")]
@@ -85,7 +110,8 @@ mod macos {
     /// Quit and logout terminate at once. Returns NSTerminateCancel (0) and asks through
     /// the app's own quit flow, which calls `quit_now` (NSTerminateNow, 1) once agreed.
     extern "C" fn should_terminate(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) -> usize {
-        if crate::app::quit_approved() {
+        let unsaved = super::UNSAVED.load(std::sync::atomic::Ordering::SeqCst);
+        if super::terminate_decision(unsaved, crate::app::quit_approved()) == super::Terminate::Now {
             return 1;
         }
         let Some(app) = APP.with(|app| app.borrow().clone()) else { return 1 };
@@ -127,7 +153,15 @@ mod macos {
 
 #[cfg(test)]
 mod tests {
-    use super::{Close, close_decision};
+    use super::{Close, Terminate, close_decision, terminate_decision};
+
+    #[test]
+    fn only_unsaved_unapproved_work_holds_back_terminate() {
+        assert_eq!(terminate_decision(false, false), Terminate::Now);
+        assert_eq!(terminate_decision(true, false), Terminate::AskFirst);
+        assert_eq!(terminate_decision(true, true), Terminate::Now);
+        assert_eq!(terminate_decision(false, true), Terminate::Now);
+    }
 
     #[test]
     fn only_unsaved_work_prompts_before_closing() {

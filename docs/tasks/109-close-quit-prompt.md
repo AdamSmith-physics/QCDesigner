@@ -12,7 +12,7 @@ Issue #109. File > New, Open and Cmd-Q (menu) already ask before discarding unsa
 
 ## Acceptance criteria
 
-- [ ] With unsaved changes, the red close button, Dock Quit and Cmd-Q each show the prompt; Cancel keeps the window and document; Discard closes; Save saves then closes.
+- [ ] With unsaved changes, the red close button, Dock Quit and Cmd-Q each show the prompt; Cancel keeps the window and document; Discard closes. (The prompt is Cancel / Discard Changes, the same as New/Open; "Save then close" is deferred as a follow-up.)
 - [ ] With no unsaved changes nothing is prompted.
 - [ ] Web: closing/reloading with unsaved changes triggers the browser's leave-page confirmation; with none it does not.
 - [ ] Existing New/Open behaviour is unchanged. `cargo +1.100.1 test --release --locked` and the wasm check pass.
@@ -24,3 +24,14 @@ Run cargo with `--locked` and `< /dev/null`. Add unit/GPUI tests for the decisio
 ## Risks and implementation notes
 
 Other tasks in flight edit `src/views/root_view.rs` (title bar render, task 117) and the canvas (task 118): keep edits to the close/quit code paths small. Task 110 (drag-drop, recent files, recovery) will build on this afterwards.
+
+## Implementation notes
+
+- macOS Dock Quit and logout: `quit_guard` adds `applicationShouldTerminate:` to GPUI's app delegate. A static `UNSAVED` flag, kept current by `RootView` (circuit observer and every place `saved_project` changes), lets the callback return Terminate Now at once when the document is clean, so logout is never blocked by a clean app. Only unsaved, unapproved work returns Cancel and starts the prompt.
+
+## Known limitations
+
+- Web: an uncommitted edit in a text field (not yet applied to the document) is not counted as unsaved.
+- `QUIT_APPROVED` is never reset after being set.
+- A quit request is dropped while a file action (save/open dialog) is pending.
+- On logout, confirming after macOS has cancelled may not resume the logout.

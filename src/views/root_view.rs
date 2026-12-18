@@ -126,6 +126,9 @@ impl RootView {
             }
         }).detach();
 
+        // Mirror the dirty state for the macOS terminate guard (see `quit_guard`).
+        cx.observe(&circuit, |this, _, cx| this.refresh_unsaved(cx)).detach();
+
         // Keep the Edit menu's Undo and Redo in step with history.
         let mut menu_state = (false, false);
         cx.observe(&circuit, move |_, circuit, cx| {
@@ -310,6 +313,7 @@ impl RootView {
                 Ok(bytes) => {
                     crate::web_files::download(&name, crate::web_files::PROJECT_MIME, &bytes);
                     self.saved_project = project;
+                    self.refresh_unsaved(cx);
                     cx.notify();
                 }
                 Err(error) => Self::show_file_error("save project", &error, window, cx),
@@ -359,6 +363,7 @@ impl RootView {
                             Ok(Some((path, project))) => {
                                 this.project_path = Some(path);
                                 this.saved_project = project;
+                                this.refresh_unsaved(cx);
                                 cx.notify();
                             }
                             Ok(None) => {}
@@ -523,6 +528,11 @@ impl RootView {
         Project::capture(self.circuit.read(cx).document()) != self.saved_project
     }
 
+    /// Publishes the dirty state where the platform's terminate callback can read it.
+    fn refresh_unsaved(&self, cx: &App) {
+        crate::quit_guard::set_unsaved(self.has_unsaved_changes(cx));
+    }
+
     /// Window close button: let the window close when nothing is unsaved, otherwise
     /// ask first and quit (closing the only window quits) once the user agrees.
     pub(crate) fn allow_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -612,6 +622,7 @@ impl RootView {
         });
         self.circuit_settings_view.update(cx, |settings, cx| settings.refresh_values(window, cx));
         self.sync_name_input(window, cx);
+        self.refresh_unsaved(cx);
         cx.notify();
     }
 

@@ -84,11 +84,15 @@ pub fn quit_now(cx: &mut App) {
 
 /// A quit the platform started on its own (Dock > Quit, logout): route it through the
 /// same confirmation as Cmd-Q, or quit at once when no window is left to ask from.
+/// The window is fronted first so the prompt is visible. The request is dropped while a
+/// file action is pending (`quit_app` returns early), which leaves the app running.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn request_quit(cx: &mut App) {
     let window = cx.windows().into_iter().find_map(|window| window.downcast::<Root>());
     let Some(window) = window else { return quit_now(cx) };
+    cx.activate(true);
     let _ = window.update(cx, |root, window, cx| {
+        window.activate_window();
         if let Ok(view) = root.view().clone().downcast::<RootView>() {
             view.update(cx, |view, cx| view.quit_app(window, cx));
         }
