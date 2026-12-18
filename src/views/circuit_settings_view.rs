@@ -610,11 +610,9 @@ impl Render for CircuitSettingsView {
             }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().child("Wire labels"))
-            .child(div().id("wire-label-scroll").w_full().min_w_0().flex()
-                .child(ButtonGroup::new("wire-labels").small().compact().outline().flex_none().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
-                    Button::new(("wire-label", wire)).label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.commit_wire_label(window, cx); this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
-                })))
-                .overflow_x_scrollbar())
+            .child(div().id("wire-label-grid").w_full().min_w_0().flex().flex_wrap().gap_0p5().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
+                Button::new(("wire-label", wire)).small().compact().outline().w(px(26.)).h(px(22.)).flex_none().label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.commit_wire_label(window, cx); this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
+            })))
             .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
             .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
             .child(h_flex().w_full().justify_between().items_center().child("Classical wire").child(Switch::new("wire-classical").small().checked(classical).disabled(classical_blocker.is_some()).when_some(classical_blocker.clone(), |switch, reason| switch.tooltip(reason)).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
