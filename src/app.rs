@@ -114,6 +114,7 @@ macro_rules! platform_keys {
 }
 
 pub fn bind_keys(cx: &mut App) {
+    crate::export_options_dialog::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("Escape", ExitFullscreen, None),
         KeyBinding::new(platform_keys!("z"), Undo, None),

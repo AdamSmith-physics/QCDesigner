@@ -18,8 +18,26 @@ use crate::figure_export::{
 
 const SCALE_PRESETS: &[f32] = &[1.0, 2.0, 3.0, 4.0, 8.0];
 const DPI_PRESETS: &[f32] = &[72.0, 150.0, 300.0, 600.0];
-const MARGIN_PRESETS: &[f32] = &[0.0, 10.0, 20.0, 40.0];
+const MARGIN_PRESETS: &[f32] = &[0.0, 5.0, 10.0, 20.0];
 const MAX_MARGIN: f32 = 10_000.0;
+
+actions!(export_options, [CancelExport]);
+
+/// Key context of the dialog content; it is deeper than the dialog's own context.
+const CONTEXT: &str = "ExportOptions";
+
+/// Bind Escape inside the dialog content. A focused text field handles Escape itself
+/// and then passes it on; this binding sits between the field and the dialog, so
+/// Escape closes the dialog whichever field has focus.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", CancelExport, Some(CONTEXT))]);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The most recently opened dialog content, so tests can reach its fields.
+    static LAST_VIEW: std::cell::RefCell<Option<Entity<ExportOptionsView>>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Called with the confirmed options.
 pub type Confirm = Rc<dyn Fn(RasterOptions, &mut Window, &mut App)>;
@@ -117,7 +135,7 @@ impl ExportOptionsView {
         };
         let hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb").default_value(hex));
         let margin_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("0").default_value(trim_number(initial.margin))
+            InputState::new(window, cx).placeholder("10").default_value(trim_number(initial.margin))
         });
         let quality_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("1-100").default_value(initial.jpeg_quality.to_string())
@@ -271,6 +289,15 @@ impl Render for ExportOptionsView {
         };
 
         v_flex()
+            .key_context(CONTEXT)
+            .on_action(|_: &CancelExport, window, cx| window.close_dialog(cx))
+            // Fallback if Escape arrives as a plain key press rather than a bound action.
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "escape" {
+                    window.close_dialog(cx);
+                    cx.stop_propagation();
+                }
+            })
             .gap_3()
             .child(
                 h_flex().gap_2().items_center().child(label("Scale")).children(scale_buttons),
@@ -338,6 +365,8 @@ pub fn open(
         return;
     }
     let view = cx.new(|cx| ExportOptionsView::new(format, figure_size, initial, on_confirm, window, cx));
+    #[cfg(test)]
+    LAST_VIEW.with(|last| *last.borrow_mut() = Some(view.clone()));
     // Focus the first field once, so Escape and Enter reach the dialog.
     let first_focus = std::cell::Cell::new(true);
     let focus_target = view.read(cx).margin_input.clone();
@@ -418,12 +447,12 @@ mod tests {
             gpui_kit::component::init(cx);
             let on_confirm: Confirm = Rc::new(move |options, _, _| seen.borrow_mut().push(options));
             let view = cx.new(|cx| {
-                ExportOptionsView::new(FigureFormat::Png, (1000.0, 1000.0), RasterOptions::default(), on_confirm, window, cx)
+                ExportOptionsView::new(FigureFormat::Png, (996.0, 996.0), RasterOptions::default(), on_confirm, window, cx)
             });
             view.update(cx, |view, cx| {
                 assert_eq!(view.options(cx).unwrap(), RasterOptions::default());
                 assert!(view.confirm(window, cx));
-                // 1000 x 1000 at 8x is 64 megapixels.
+                // 980 x 980 ink plus margin at 8x is 64 megapixels.
                 view.scale = 8.0;
                 assert!(view.options(cx).unwrap_err().contains("too large"));
                 assert!(!view.confirm(window, cx));
@@ -446,6 +475,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::component::init(cx);
             cx.set_reduce_motion(true);
+            crate::app::bind_keys(cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
             let host = cx.new(|_| Host);
@@ -485,6 +515,75 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(count.get(), 0);
         cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    }
+
+    /// Open the dialog for `format` with its first field focused, then focus `field`
+    /// (by clicking it when `click`) and press Escape. Returns the confirm count and
+    /// whether the dialog is still open.
+    fn escape_from(
+        cx: &mut ::gpui::TestAppContext,
+        format: FigureFormat,
+        custom_background: bool,
+        field: fn(&ExportOptionsView) -> Entity<InputState>,
+        type_text: bool,
+    ) -> (usize, bool) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_reduce_motion(true);
+            crate::app::bind_keys(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            gpui_kit::component::Root::new(host, window, cx)
+        });
+        cx.simulate_resize(size(px(1000.0), px(800.0)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let count = Rc::new(std::cell::Cell::new(0));
+        let counter = count.clone();
+        cx.update(|window, cx| {
+            let on_confirm: Confirm = Rc::new(move |_, _, _| counter.set(counter.get() + 1));
+            let background = if custom_background {
+                RasterBackground::Solid([1, 2, 3])
+            } else {
+                RasterBackground::Transparent
+            };
+            let initial = RasterOptions { background, ..Default::default() };
+            open(format, (1000.0, 1000.0), initial, on_confirm, window, cx);
+        });
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let fields = LAST_VIEW.with(|view| view.borrow().clone()).expect("dialog view");
+        let input = cx.update(|_, cx| field(fields.read(cx)));
+        cx.update(|window, cx| {
+            use gpui_kit::Focusable as _;
+            input.focus_handle(cx).focus(window, cx);
+        });
+        if type_text {
+            cx.simulate_input("7");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let open = cx.update(|window, cx| window.has_active_dialog(cx));
+        (count.get(), open)
+    }
+
+    #[::gpui::test]
+    fn escape_closes_the_dialog_from_every_text_field(cx: &mut ::gpui::TestAppContext) {
+        let cases: [(&str, FigureFormat, bool, fn(&ExportOptionsView) -> Entity<InputState>); 3] = [
+            ("margin", FigureFormat::Png, false, |view| view.margin_input.clone()),
+            ("hex", FigureFormat::Png, true, |view| view.hex_input.clone()),
+            ("quality", FigureFormat::Jpeg, false, |view| view.quality_input.clone()),
+        ];
+        for (name, format, custom, field) in cases {
+            for type_text in [false, true] {
+                let (confirmed, still_open) = escape_from(cx, format, custom, field, type_text);
+                assert_eq!(confirmed, 0, "{name} typed={type_text}");
+                assert!(!still_open, "Escape in the {name} field (typed={type_text}) should close the dialog");
+            }
+        }
     }
 
     #[::gpui::test]

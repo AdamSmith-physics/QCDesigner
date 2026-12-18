@@ -12,12 +12,16 @@ use image::{
 use resvg::{tiny_skia, usvg};
 use svg2pdf::{ConversionOptions, PageOptions};
 
+use crate::svg_export::EXPORT_MARGIN as SVG_PADDING;
+
 /// Largest raster export, in total pixels.
 pub const MAX_RASTER_PIXELS: u64 = 16_000_000;
 /// Largest raster export along either side, in pixels.
 pub const MAX_RASTER_DIMENSION: u32 = u16::MAX as u32;
 /// One SVG pixel is one point, so scale 1 is 72 dpi (as in the PDF export).
 pub const BASE_DPI: f32 = 72.0;
+/// Default raster margin, in figure units.
+pub const DEFAULT_MARGIN: f32 = 10.0;
 const PLACEHOLDER_FAMILIES: &[&str] = &[".LastResort", "LastResort", "Last Resort"];
 
 #[derive(Clone, Copy)]
@@ -80,14 +84,18 @@ impl RasterBackground {
     }
 }
 
-/// How the figure is rasterized for PNG and JPEG. The default reproduces the
-/// original fixed export: 2x scale, no margin, transparent PNG, white JPEG at quality 95.
+/// How the figure is rasterized for PNG and JPEG: 2x scale, a 10 unit margin,
+/// transparent PNG, white JPEG at quality 95 by default.
+///
+/// The SVG already carries a built-in `EXPORT_MARGIN` of padding. A raster export
+/// crops that away, so `margin` is the only space around the figure: 0 is a tight
+/// crop of the figure's bounding box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasterOptions {
     /// Output pixels per SVG pixel.
     pub scale: f32,
     pub background: RasterBackground,
-    /// Padding around the figure, in figure units (SVG pixels).
+    /// Space around the figure's bounding box, in figure units (SVG pixels).
     pub margin: f32,
     /// JPEG quality, 1 to 100. Ignored for PNG.
     pub jpeg_quality: u8,
@@ -98,7 +106,7 @@ impl Default for RasterOptions {
         Self {
             scale: 2.0,
             background: RasterBackground::Transparent,
-            margin: 0.0,
+            margin: DEFAULT_MARGIN,
             jpeg_quality: 95,
         }
     }
@@ -109,9 +117,13 @@ impl RasterOptions {
         self.scale * BASE_DPI
     }
 
-    /// Pixel size of a `width` by `height` figure exported with these options.
+    /// Pixel size of a `width` by `height` figure SVG (including its built-in
+    /// padding, as `figure_size` reports it) exported with these options.
     pub fn pixel_size(&self, width: f32, height: f32) -> (u32, u32) {
-        let pixels = |length: f32| ((length + 2.0 * self.margin) * self.scale).ceil() as u32;
+        let pixels = |length: f32| {
+            let ink = (length - 2.0 * SVG_PADDING).max(0.0);
+            ((ink + 2.0 * self.margin) * self.scale).ceil() as u32
+        };
         (pixels(width), pixels(height))
     }
 }
@@ -236,7 +248,8 @@ fn rasterize(svg: &str, options: &RasterOptions, format: FigureFormat) -> Result
     if let Some(background) = options.background.fill_color(format) {
         pixels.fill(background);
     }
-    let offset = options.margin * options.scale;
+    // Shift the figure so its built-in padding falls outside the canvas.
+    let offset = (options.margin - SVG_PADDING) * options.scale;
     resvg::render(
         &tree,
         tiny_skia::Transform::from_row(options.scale, 0.0, 0.0, options.scale, offset, offset),
@@ -326,10 +339,10 @@ mod tests {
 
     #[test]
     fn rasterize_scales_fractional_dimensions_and_negative_origin() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20.25" height="16.125" viewBox="-6 -8 20.25 16.125">
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="36.25" height="32.125" viewBox="-14 -16 36.25 32.125">
           <rect x="-4" y="-5" width="2" height="3" fill="black"/>
         </svg>"#;
-        let pixels = rasterize(svg, &RasterOptions::default(), FigureFormat::Png).unwrap();
+        let pixels = rasterize(svg, &tight(), FigureFormat::Png).unwrap();
         assert_eq!((pixels.width(), pixels.height()), (41, 33));
         assert_eq!(pixels.pixel(4, 6).unwrap().alpha(), 255);
         assert_eq!(pixels.pixel(3, 6).unwrap().alpha(), 0);
@@ -510,21 +523,26 @@ mod tests {
     }
 
     fn white() -> RasterOptions {
-        RasterOptions { background: RasterBackground::WHITE, ..RasterOptions::default() }
+        RasterOptions { background: RasterBackground::WHITE, ..tight() }
     }
 
     fn decode(bytes: &[u8]) -> image::RgbaImage {
         image::load_from_memory(bytes).unwrap().into_rgba8()
     }
 
-    /// A 40 x 20 figure with one black 10 x 10 square at (10, 5).
-    const SQUARE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20">
+    fn tight() -> RasterOptions {
+        RasterOptions { margin: 0.0, ..RasterOptions::default() }
+    }
+
+    /// A 40 x 20 figure with one black 10 x 10 square at (10, 5), inside the
+    /// 8 unit padding every exported figure SVG carries.
+    const SQUARE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="36" viewBox="-8 -8 56 36">
       <rect x="10" y="5" width="10" height="10" fill="black"/>
     </svg>"#;
 
     #[test]
     fn transparent_png_has_no_alpha_outside_the_ink() {
-        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions::default()).unwrap();
+        let png = render_figure(SQUARE_SVG, FigureFormat::Png, &tight()).unwrap();
         let pixels = decode(&png);
         assert_eq!(pixels.get_pixel(0, 0)[3], 0);
         assert_eq!(pixels.get_pixel(50, 10)[3], 0);
@@ -536,14 +554,14 @@ mod tests {
         let png = render_figure(SQUARE_SVG, FigureFormat::Png, &white()).unwrap();
         assert_eq!(decode(&png).get_pixel(0, 0), &image::Rgba([255, 255, 255, 255]));
 
-        let options = RasterOptions { background: RasterBackground::Solid([18, 52, 86]), ..Default::default() };
+        let options = RasterOptions { background: RasterBackground::Solid([18, 52, 86]), ..tight() };
         let png = render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap();
         assert_eq!(decode(&png).get_pixel(0, 0), &image::Rgba([18, 52, 86, 255]));
     }
 
     #[test]
     fn jpeg_treats_transparent_as_white() {
-        let jpeg = render_figure(SQUARE_SVG, FigureFormat::Jpeg, &RasterOptions::default()).unwrap();
+        let jpeg = render_figure(SQUARE_SVG, FigureFormat::Jpeg, &tight()).unwrap();
         let corner = *decode(&jpeg).get_pixel(0, 0);
         assert!(corner.0[..3].iter().all(|&channel| channel >= 250), "{corner:?}");
     }
@@ -551,12 +569,12 @@ mod tests {
     #[test]
     fn scale_multiplies_the_pixel_dimensions_exactly() {
         for scale in [1.0, 2.0, 4.0] {
-            let options = RasterOptions { scale, ..Default::default() };
+            let options = RasterOptions { scale, ..tight() };
             let png = render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap();
             assert_eq!(decode(&png).dimensions(), ((40.0 * scale) as u32, (20.0 * scale) as u32));
         }
-        let single = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions { scale: 1.0, ..Default::default() }).unwrap());
-        let double = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions::default()).unwrap());
+        let single = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &RasterOptions { scale: 1.0, ..tight() }).unwrap());
+        let double = decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &tight()).unwrap());
         assert_eq!(double.dimensions(), (single.width() * 2, single.height() * 2));
     }
 
@@ -579,6 +597,66 @@ mod tests {
     }
 
     #[test]
+    fn margin_zero_is_a_tight_crop_and_ten_adds_exactly_twice_the_margin() {
+        let dimensions = |margin| {
+            let options = RasterOptions { margin, scale: 2.0, ..Default::default() };
+            decode(&render_figure(SQUARE_SVG, FigureFormat::Png, &options).unwrap())
+        };
+        let zero = dimensions(0.0);
+        // The ink is the whole 40 x 20 figure box (the padding is cropped), at 2x.
+        assert_eq!(zero.dimensions(), (80, 40));
+        // The square at (10, 5) is not the whole box, so check the box itself:
+        // the crop starts exactly at the ink bounds of the square layout, which
+        // places the square 10 * 2 and 5 * 2 pixels from the top-left corner.
+        assert_eq!(zero.get_pixel(20, 10)[3], 255);
+        assert_eq!(zero.get_pixel(19, 10)[3], 0);
+
+        let ten = dimensions(10.0);
+        assert_eq!(ten.dimensions(), (zero.width() + 40, zero.height() + 40));
+        assert_eq!(ten.get_pixel(20 + 20, 10 + 20)[3], 255);
+        assert_eq!(ten.get_pixel(20 + 19, 10 + 20)[3], 0);
+    }
+
+    #[test]
+    fn margin_zero_touches_the_ink_bounding_box_on_every_side() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="36" viewBox="-8 -8 56 36">
+          <rect x="0" y="0" width="40" height="20" fill="black"/>
+        </svg>"#;
+        let pixels = decode(&render_figure(svg, FigureFormat::Png, &tight()).unwrap());
+        let (w, h) = pixels.dimensions();
+        assert_eq!((w, h), (80, 40));
+        for x in 0..w {
+            assert_eq!(pixels.get_pixel(x, 0)[3], 255);
+            assert_eq!(pixels.get_pixel(x, h - 1)[3], 255);
+        }
+        for y in 0..h {
+            assert_eq!(pixels.get_pixel(0, y)[3], 255);
+            assert_eq!(pixels.get_pixel(w - 1, y)[3], 255);
+        }
+    }
+
+    #[test]
+    fn dialog_pixel_size_equals_the_exported_dimensions() {
+        let (width, height) = figure_size(SQUARE_SVG).unwrap();
+        for scale in [1.0, 2.0, 3.0, 4.5] {
+            for margin in [0.0, 5.0, 10.0, 20.0, 3.3] {
+                let options = RasterOptions { scale, margin, ..Default::default() };
+                let predicted = options.pixel_size(width, height);
+                for format in [FigureFormat::Png, FigureFormat::Jpeg] {
+                    let bytes = render_figure(SQUARE_SVG, format, &options).unwrap();
+                    let actual = image::load_from_memory(&bytes).unwrap();
+                    assert_eq!((actual.width(), actual.height()), predicted, "scale {scale} margin {margin}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_margin_is_ten() {
+        assert_eq!(RasterOptions::default().margin, 10.0);
+    }
+
+    #[test]
     fn higher_jpeg_quality_gives_a_larger_file() {
         let svg = label_svg(crate::fonts::DEFAULT_FAMILY);
         let size = |jpeg_quality| {
@@ -591,17 +669,17 @@ mod tests {
 
     #[test]
     fn pixel_size_and_limits_match_what_rasterizing_enforces() {
-        assert_eq!(figure_size(SQUARE_SVG).unwrap(), (40.0, 20.0));
+        assert_eq!(figure_size(SQUARE_SVG).unwrap(), (56.0, 36.0));
         let options = RasterOptions { scale: 8.0, margin: 10.0, ..Default::default() };
-        assert_eq!(options.pixel_size(40.0, 20.0), (480, 320));
+        assert_eq!(options.pixel_size(56.0, 36.0), (480, 320));
         assert!(raster_size_allowed(4000, 4000));
         assert!(!raster_size_allowed(4001, 4000));
         assert!(!raster_size_allowed(70_000, 10));
 
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"/>"#;
-        let ok = RasterOptions { scale: 4.0, ..Default::default() };
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1016" height="1016"/>"#;
+        let ok = RasterOptions { scale: 4.0, margin: 0.0, ..Default::default() };
         assert!(render_figure(svg, FigureFormat::Png, &ok).is_ok());
-        let too_big = RasterOptions { scale: 5.0, ..Default::default() };
+        let too_big = RasterOptions { scale: 5.0, margin: 0.0, ..Default::default() };
         assert!(render_figure(svg, FigureFormat::Png, &too_big).unwrap_err().to_string().contains("too large"));
     }
 }
