@@ -21,18 +21,6 @@ const DPI_PRESETS: &[f32] = &[72.0, 150.0, 300.0, 600.0];
 const MARGIN_PRESETS: &[f32] = &[0.0, 5.0, 10.0, 20.0];
 const MAX_MARGIN: f32 = 10_000.0;
 
-actions!(export_options, [CancelExport]);
-
-/// Key context of the dialog content; it is deeper than the dialog's own context.
-const CONTEXT: &str = "ExportOptions";
-
-/// Bind Escape inside the dialog content. A focused text field handles Escape itself
-/// and then passes it on; this binding sits between the field and the dialog, so
-/// Escape closes the dialog whichever field has focus.
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CancelExport, Some(CONTEXT))]);
-}
-
 #[cfg(test)]
 thread_local! {
     /// The most recently opened dialog content, so tests can reach its fields.
@@ -289,15 +277,6 @@ impl Render for ExportOptionsView {
         };
 
         v_flex()
-            .key_context(CONTEXT)
-            .on_action(|_: &CancelExport, window, cx| window.close_dialog(cx))
-            // Fallback if Escape arrives as a plain key press rather than a bound action.
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "escape" {
-                    window.close_dialog(cx);
-                    cx.stop_propagation();
-                }
-            })
             .gap_3()
             .child(
                 h_flex().gap_2().items_center().child(label("Scale")).children(scale_buttons),
@@ -469,14 +448,21 @@ mod tests {
         assert_eq!(confirmed.borrow().len(), 2);
     }
 
-    /// Open the dialog in a window with a dialog layer. Returns how many times the
-    /// confirm callback ran.
-    fn open_in_test(cx: &mut ::gpui::TestAppContext, scale: f32) -> (&mut ::gpui::VisualTestContext, Rc<std::cell::Cell<usize>>) {
+    /// Set up as the app does: its global action handlers matter, since a handler
+    /// for a key bound everywhere (Escape exits full screen) can swallow the key
+    /// before the text field or the dialog sees it.
+    fn init_app(cx: &mut ::gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_kit::component::init(cx);
             cx.set_reduce_motion(true);
-            crate::app::bind_keys(cx);
+            crate::app::init(cx);
         });
+    }
+
+    /// Open the dialog in a window with a dialog layer. Returns how many times the
+    /// confirm callback ran.
+    fn open_in_test(cx: &mut ::gpui::TestAppContext, scale: f32) -> (&mut ::gpui::VisualTestContext, Rc<std::cell::Cell<usize>>) {
+        init_app(cx);
         let (_, cx) = cx.add_window_view(|window, cx| {
             let host = cx.new(|_| Host);
             gpui_kit::component::Root::new(host, window, cx)
@@ -527,11 +513,7 @@ mod tests {
         field: fn(&ExportOptionsView) -> Entity<InputState>,
         type_text: bool,
     ) -> (usize, bool) {
-        cx.update(|cx| {
-            gpui_kit::component::init(cx);
-            cx.set_reduce_motion(true);
-            crate::app::bind_keys(cx);
-        });
+        init_app(cx);
         let (_, cx) = cx.add_window_view(|window, cx| {
             let host = cx.new(|_| Host);
             gpui_kit::component::Root::new(host, window, cx)

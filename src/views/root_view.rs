@@ -843,7 +843,6 @@ impl RootView {
             .on_click(|_, _, cx| cx.stop_propagation())
             // Escape reaches the field as the input's own action, ahead of any key-down handler.
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_name_edit(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::app::ExitFullscreen, window, cx| this.cancel_name_edit(window, cx)))
             .child(Input::new(&self.name_input).appearance(false).bordered(false).small())
     }
 
@@ -981,6 +980,14 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Escape leaves full screen; otherwise it passes on, to a text field, dialog or menu.
+        let exit_fullscreen = cx.listener(|_, _: &crate::app::ExitFullscreen, window, cx| {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            } else {
+                cx.propagate();
+            }
+        });
         let titlebar = self.render_titlebar(window, cx);
 
         let circuit_view = self.circuit_view.clone();
@@ -1013,6 +1020,7 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(exit_fullscreen)
             .child(
                 v_flex()
                     .size_full()
