@@ -6,6 +6,7 @@ QCDesigner also builds for the browser (`wasm32-unknown-unknown`) from the same 
 
 - Rust `nightly-2026-10-31` with the `wasm32-unknown-unknown` target (stable does not yet build `gpui-macros`).
 - `wasm-bindgen-cli 0.2.130`, matching `wasm-bindgen` in `Cargo.lock`.
+- Optional: `wasm-opt` from binaryen (CI pins `version_133`). `scripts/build-web.sh` runs `wasm-opt -Oz` when it is on PATH and prints a notice when it is not.
 - Native builds keep using Rust 1.100.1; the pins above do not change the default toolchain.
 
 ```sh
@@ -20,7 +21,21 @@ scripts/build-web.sh target/web
 cd target/web && python3 -m http.server 8000
 ```
 
-Open http://localhost:8000 in a recent Chrome or Edge (WebGPU is required). The script writes `index.html`, `pkg/` (wasm and JS glue) and `assets/icons/` (icons are fetched at runtime). The first load downloads tens of MB.
+Open http://localhost:8000 in a recent Chrome or Edge (WebGPU is required). The script writes `index.html`, `pkg/` (wasm and JS glue) and `assets/icons/` (icons are fetched at runtime). The first load downloads tens of MB (about 16 MB gzipped, which GitHub Pages serves).
+
+## Bundle size
+
+The script builds with `[profile.web-release]` in `Cargo.toml` (inherits `release`; `opt-level = "s"`, fat LTO, `codegen-units = 1`, `panic = "abort"`, `strip`). Native `release` is unchanged. The wasm lands in `target/wasm32-unknown-unknown/web-release/`. Sizes of the `wasm-bindgen` output (`QCDesigner_bg.wasm`):
+
+| Build | Raw | gzip -9 |
+| --- | --- | --- |
+| `release` (before) | 72.8 MB | 22.9 MB |
+| `web-release`, `opt-level = "s"` | 41.5 MB | 15.9 MB |
+| `s` + `wasm-opt -Oz` (chosen) | 38.6 MB | 16.0 MB |
+| `z` | 36.4 MB | 14.3 MB |
+| `z` + `wasm-opt -Oz` | 34.2 MB | 14.4 MB |
+
+`s` was chosen over `z` to avoid slowing the renderer for a 1.6 MB gzip saving; runtime speed was not benchmarked. Build time on a 16-core Mac: about 2m50s for `release`, 3m56s for `s`.
 
 ## CI
 
@@ -32,7 +47,7 @@ Open http://localhost:8000 in a recent Chrome or Edge (WebGPU is required). The 
 - Save marks the circuit as saved as soon as the download starts, so if you cancel the browser's own save prompt the editor still treats the work as saved (and Open will not warn about discarding changes).
 - Open relies on the browser's `cancel` event on the file input. In a browser without it, cancelling the dialog leaves Open, Save and Export disabled until the page is reloaded.
 - Some browsers may append `.json` or `.txt` to downloaded `.qcd`, `.tex` or `.qasm` files; only Chrome has been tried.
-- The bundle is large (about 70 MB raw before compression); no size optimisation has been done.
+- The bundle is still large (about 39 MB raw, 16 MB gzipped). Further shrinking would need code splitting or dropping dependencies such as `typst-render`.
 - Only Chrome with WebGPU has been tried. Firefox, Safari, touch, high-DPI and clipboard are untested.
 - `web/fonts/IBMPlexSans-Regular.ttf` is a placeholder for the system UI font that the web platform expects.
 - LaTeX labels use a fixed epoch date on the web because the system clock is unavailable.
