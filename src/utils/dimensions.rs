@@ -14,8 +14,17 @@ pub fn canvas_margin_y(zoom: f32) -> Pixels {
 }
 
 pub const NUMBER_INPUT_WIDTH: Pixels = px(120.0);
-/// Width of the circuit name field in the title bar.
-pub const TITLE_NAME_WIDTH: Pixels = px(220.0);
+/// Narrowest and widest the circuit name field in the title bar gets.
+pub const TITLE_NAME_MIN_WIDTH: f32 = 110.0;
+pub const TITLE_NAME_MAX_WIDTH: f32 = 340.0;
+/// Room around the text in the name field: input padding, border and caret.
+pub const TITLE_NAME_EXTRA_WIDTH: f32 = 30.0;
+
+/// Width of the name field for text that measures `text_width` pixels. Longer
+/// names are clamped to the maximum and scroll inside the field.
+pub fn title_name_width(text_width: f32) -> Pixels {
+    px((text_width + TITLE_NAME_EXTRA_WIDTH).clamp(TITLE_NAME_MIN_WIDTH, TITLE_NAME_MAX_WIDTH).ceil())
+}
 
 // --- RootView panel sizes ---
 
@@ -64,6 +73,14 @@ pub mod render_settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_width_follows_text_within_limits() {
+        assert_eq!(title_name_width(0.0), px(TITLE_NAME_MIN_WIDTH));
+        assert_eq!(title_name_width(150.0), px(180.0));
+        assert!(title_name_width(151.0) > title_name_width(150.0));
+        assert_eq!(title_name_width(10_000.0), px(TITLE_NAME_MAX_WIDTH));
+    }
 
     #[test]
     fn vertical_margin_grows_gently_with_zoom() {
