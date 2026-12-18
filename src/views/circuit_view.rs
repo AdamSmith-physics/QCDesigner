@@ -21,6 +21,28 @@ pub const ZOOM_MIN: f32 = 0.25;
 pub const ZOOM_MAX: f32 = 4.0;
 const ZOOM_STEPS: [f32; 16] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
 
+/// The zoom that makes content of size `content` (measured at `zoom`, excluding the canvas
+/// padding) fit a viewport, never above 100% and within the zoom limits. `None` when
+/// either size is not positive (no frame has been laid out yet, or a zero-size viewport).
+pub fn fit_zoom(viewport: Size<Pixels>, content: Size<Pixels>, zoom: f32) -> Option<f32> {
+    let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+    let (cw, ch) = (f32::from(content.width), f32::from(content.height));
+    if vw <= 0.0 || vh <= 0.0 || cw <= 0.0 || ch <= 0.0 || zoom <= 0.0 {
+        return None;
+    }
+    // Content scales with the zoom; the horizontal padding is fixed and the vertical
+    // padding is 28 * (0.5 + 0.5 * z) per side, which is linear in z, so both axes solve
+    // exactly: z * (content / zoom + k) <= viewport - c.
+    let horizontal = (vw - 2.0 * f32::from(dimensions::PADDING)) * zoom / cw;
+    let margin_slope = f32::from(dimensions::canvas_margin_y(1.0)) - f32::from(dimensions::canvas_margin_y(0.0));
+    let margin_base = f32::from(dimensions::canvas_margin_y(0.0));
+    let vertical = (vh - 2.0 * margin_base) / (ch / zoom + 2.0 * margin_slope);
+    let fit = horizontal.min(vertical);
+    // A little slack for device-pixel snapping of the cell sizes.
+    let fit = if fit < 1.0 { fit * 0.98 } else { 1.0 };
+    Some(fit.clamp(ZOOM_MIN, ZOOM_MAX.min(1.0)))
+}
+
 /// The zoom one step above `zoom`, or the maximum.
 pub fn zoom_step_in(zoom: f32) -> f32 {
     ZOOM_STEPS.iter().copied().find(|step| *step > zoom * 1.001).unwrap_or(ZOOM_MAX)
@@ -174,6 +196,14 @@ impl CircuitView {
         self.set_zoom(zoom_step_out(self.zoom), None, cx);
     }
 
+    /// Zoom so the whole circuit fits the viewport (not past 100%), centred.
+    pub fn fit_to_window(&mut self, cx: &mut Context<Self>) {
+        let Some(CentreLayout { viewport, content, .. }) = self.centre_layout.get() else { return };
+        if let Some(zoom) = fit_zoom(viewport, content, self.zoom) {
+            self.set_zoom(zoom, None, cx);
+        }
+    }
+
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
         self.set_zoom(1.0, None, cx);
     }
@@ -232,6 +262,7 @@ impl CircuitView {
                 "=" | "+" => self.zoom_in(cx),
                 "-" => self.zoom_out(cx),
                 "0" => self.reset_zoom(cx),
+                "9" => self.fit_to_window(cx),
                 _ => return false,
             }
             return true;
@@ -1097,6 +1128,52 @@ mod tests {
             assert!(error <= 2.0 + 0.02 * f32::from(centre.y - before.origin.y).abs(), "zoom {zoom}: y {:?} expected {expected:?}", settled.origin.y);
             before = settled;
         }
+    }
+
+    #[test]
+    fn fit_zoom_is_clamped_and_rejects_empty_sizes() {
+        use gpui::{px, size};
+        let big = size(px(10000.0), px(8000.0));
+        assert_eq!(super::fit_zoom(size(px(800.0), px(600.0)), big, 1.0), Some(ZOOM_MIN));
+        // Small content stays at 100%, even when it was measured zoomed in.
+        assert_eq!(super::fit_zoom(size(px(800.0), px(600.0)), size(px(100.0), px(100.0)), 1.0), Some(1.0));
+        assert_eq!(super::fit_zoom(size(px(800.0), px(600.0)), size(px(300.0), px(300.0)), 2.0), Some(1.0));
+        assert_eq!(super::fit_zoom(size(px(0.0), px(600.0)), big, 1.0), None);
+        assert_eq!(super::fit_zoom(size(px(800.0), px(0.0)), big, 1.0), None);
+        assert_eq!(super::fit_zoom(size(px(800.0), px(600.0)), size(px(0.0), px(0.0)), 1.0), None);
+        let fit = super::fit_zoom(size(px(800.0), px(600.0)), size(px(1600.0), px(400.0)), 1.0).unwrap();
+        assert!(fit < 0.5 && fit > 0.4, "{fit}");
+    }
+
+    /// A 30 x 60 circuit fits the viewport after Fit, centred from the first frame; a small
+    /// one stays at 100%.
+    #[gpui::test]
+    fn fit_to_window_shows_the_whole_circuit_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        settle(&view, cx);
+        view.update(cx, |view, cx| view.fit_to_window(cx));
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 1.0, "a small circuit stays at 100%");
+
+        let mut document = CircuitDocument::new(30, 60).unwrap();
+        for column in 0..57 {
+            document.place(crate::utils::GateType::SingleQubit, column, vec![column % 30], "H").unwrap();
+        }
+        circuit.update(cx, |circuit, cx| { circuit.replace_document(document, cx); cx.notify(); });
+        settle(&view, cx);
+        view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.fit_to_window(cx); });
+        let zoom = view.read_with(cx, |view, _| view.zoom());
+        assert!(zoom < 1.0 && zoom >= ZOOM_MIN, "{zoom}");
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+        let settled = settle(&view, cx);
+        assert_eq!(first, settled, "centred in the same frame");
+        let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        assert!(settled.origin.x >= canvas.origin.x && settled.origin.y >= canvas.origin.y, "{settled:?} in {canvas:?}");
+        assert!(settled.right() <= canvas.right() && settled.bottom() <= canvas.bottom(), "{settled:?} in {canvas:?}");
+        assert_eq!(view.read_with(cx, |view, _| view.scroll_handle.max_offset()), gpui::point(gpui::px(0.0), gpui::px(0.0)));
     }
 
     #[gpui::test]
