@@ -1,44 +1,54 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
+use crate::components::MeasuredElement;
 use gpui_kit::*;
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 
 /// Scrolls its child when larger than the available space. A smaller child is
-/// centred in each axis by `margin` (see `centre_margin`), which is zero once the
+/// centred in each axis by the margin from `centre_margin`, which is zero once the
 /// child no longer fits, so the child is then anchored top-left and scrolls with no
 /// jump at the transition.
+///
+/// The margin is computed during prepaint from this frame's layout (the viewport and
+/// the child's own size), so a change of content size (a zoom, a new column) and its
+/// recentring land in the same frame. It is applied as an element offset, so it does
+/// not change the scrollable extent, and it is whole logical pixels.
 ///
 /// Wrap in a `flex_1().min_h(px(0.0))` container to fill remaining space in a
 /// flex column without any explicit height calculations:
 ///
 /// ```rust
 /// div().flex_1().min_h(px(0.0))
-///     .child(ScrollCenter::new(handle, content).p(px(10.0)))
+///     .child(ScrollCenter::new(handle, content).padding_xy(px(16.0), px(28.0)))
 /// ```
 ///
 /// # Layout
 /// ```
 /// [outer div]          flex_1, relative, flex_col, on_scroll
-///   [scroll area]      flex_1, min_h(0), overflow_scroll, track_scroll, flex_col
-///     [content wrapper]  my_auto + mx_auto + padding
-///       [child]
+///   [viewport probe]   records the scroll area's bounds before its children prepaint
+///     [scroll area]    flex_1, min_h(0), overflow_scroll, track_scroll, flex row, items_start
+///       [centred]      offsets the wrapper by the centring margin
+///         [wrapper]    flex_none (its max-content size, never squeezed), padding
+///           [child]
 ///   [scrollbar]        absolute overlay
 /// ```
-///
 #[derive(IntoElement)]
 pub struct ScrollCenter {
     scroll_handle: ScrollHandle,
     child: AnyElement,
     padding: Size<Pixels>,
-    /// Offset of the content wrapper from the top-left, used to centre small content.
-    margin: Point<Pixels>,
-    /// When `Some`, the inner content wrapper is given this as its minimum
-    /// width with `flex_shrink_0()`.  This prevents the flex cross-axis
-    /// `stretch` / shrink behaviour that would otherwise squeeze the wrapper
-    /// to the viewport width when the window is narrower than the content,
-    /// making horizontal scrolling impossible.
-    min_content_width: Option<Pixels>,
+    /// Receives the layout of every frame, e.g. for zooming about a point.
+    report: Option<Rc<Cell<Option<CentreLayout>>>>,
     /// Called first for every scroll event over the area; return true to consume it.
     scroll_hook: Option<Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App) -> bool>>,
+}
+
+/// How a frame placed the child: the scroll viewport's size, the child's size
+/// (without padding) and the centring margin applied before the padding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CentreLayout {
+    pub viewport: Size<Pixels>,
+    pub content: Size<Pixels>,
+    pub margin: Point<Pixels>,
 }
 
 impl ScrollCenter {
@@ -47,8 +57,7 @@ impl ScrollCenter {
             scroll_handle,
             child: child.into_any_element(),
             padding: size(px(0.0), px(0.0)),
-            margin: point(px(0.0), px(0.0)),
-            min_content_width: None,
+            report: None,
             scroll_hook: None,
         }
     }
@@ -65,17 +74,9 @@ impl ScrollCenter {
         self
     }
 
-    /// Where the padded content starts; use `centre_margin` to centre it.
-    pub fn margin(mut self, margin: Point<Pixels>) -> Self {
-        self.margin = margin;
-        self
-    }
-
-    /// Set the minimum width of the content wrapper.
-    /// Pass `self.content_width` (an `Option<Pixels>`) directly — `None` on
-    /// the first frame is handled gracefully (no constraint applied).
-    pub fn min_content_width(mut self, width: Option<Pixels>) -> Self {
-        self.min_content_width = width;
+    /// Store each frame's `CentreLayout` in `report`.
+    pub fn report_layout(mut self, report: Rc<Cell<Option<CentreLayout>>>) -> Self {
+        self.report = Some(report);
         self
     }
 }
@@ -83,7 +84,7 @@ impl ScrollCenter {
 /// Margin that centres padded `content` in `viewport`, per axis, on whole logical
 /// pixels (so everything inside stays on the device-pixel grid). Zero in an axis where
 /// the content does not fit, which makes the transition to scrolling continuous.
-pub fn centre_margin(viewport: Size<Pixels>, content: Size<Pixels>, padding: Size<Pixels>) -> Point<Pixels> {
+pub(crate) fn centre_margin(viewport: Size<Pixels>, content: Size<Pixels>, padding: Size<Pixels>) -> Point<Pixels> {
     let axis = |viewport: Pixels, content: Pixels, padding: Pixels| {
         px(((f32::from(viewport) - f32::from(content) - 2.0 * f32::from(padding)) / 2.0).floor().max(0.0))
     };
@@ -95,35 +96,24 @@ pub fn centre_margin(viewport: Size<Pixels>, content: Size<Pixels>, padding: Siz
 
 impl RenderOnce for ScrollCenter {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-         // --- First-frame measurement pass ---
-         // On the very first frame `min_content_width` is `None` because the
-         // content has not been measured yet.  We render the child off-screen
-         // (absolute, far outside the viewport) so:
-         // • The element IS still in the GPUI render tree, so
-         //   MeasuredElement's prepaint fires and captures the correct width.
-         // • Nothing is visible to the user, so there is no flash of
-         //   incorrectly-sized or un-centred content.
-         // The deferred cx.notify() then schedules a second frame which renders
-         // the content correctly from the start.
-        // if self.min_content_width.is_none() {
-        //     println!("Re-rendering");
-        //     return div()
-        //         .flex_1()
-        //         .min_h(px(0.0))
-        //         .relative()
-        //         .child(
-        //             div()
-        //                 .absolute()
-        //                 .left(px(-99999.))
-        //                 .top(px(-99999.))
-        //                 .child(self.child),
-        //         );
-        // }
-
-         // --- Normal rendering (content has been measured) ---
         let scroll_handle = self.scroll_handle.clone();
         let line_height = window.line_height();
         let scroll_hook = self.scroll_hook.clone();
+        // Written by the probe before the scroll area prepaints its children, so the
+        // centred wrapper reads this frame's viewport.
+        let viewport = Rc::new(Cell::new(None));
+        let probe_viewport = viewport.clone();
+
+        // Top-left anchored. flex_none keeps the wrapper at its max-content size, so it
+        // overflows (rather than compresses) in a small viewport and scrolls; items_start
+        // stops the cross axis stretching it, so the scroll extent is exactly the padded
+        // content in both axes.
+        let wrapper = div()
+            .flex()
+            .flex_none()
+            .px(self.padding.width).py(self.padding.height)
+            .child(self.child);
+        let centred = Centred { child: wrapper.into_any_element(), viewport, padding: self.padding, report: self.report };
 
         div()
             .flex_1()
@@ -151,34 +141,82 @@ impl RenderOnce for ScrollCenter {
                 // content height (default min-height:auto prevents shrinking).
                 // overflow_scroll clips to the flex-computed layout bounds, so
                 // the scroll viewport is always exactly the available space.
-                div()
-                    .id("scroll-center-area")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .flex()
-                    .flex_col()
-                    .child({
-                        // Top-left anchored. min_w(content + padding) + flex_shrink_0
-                        // stop the wrapper shrinking below the content width, so it
-                        // overflows (rather than compresses) in a narrow viewport and
-                        // can scroll horizontally.
-                        let wrapper = div()
-                            .px(self.padding.width).py(self.padding.height)
-                            .ml(self.margin.x).mt(self.margin.y);
-                        let wrapper = if let Some(w) = self.min_content_width {
-                            wrapper
-                                .flex()
-                                .min_w(w + self.padding.width * 2.)
-                                .flex_shrink_0()
-                        } else {
-                            wrapper
-                        };
-                        wrapper.child(self.child)
-                    }),
+                MeasuredElement::new(
+                    div()
+                        .id("scroll-center-area")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .flex()
+                        .items_start()
+                        .child(centred),
+                ).on_bounds(move |bounds| probe_viewport.set(Some(bounds.size))),
             )
             .scrollbar(&self.scroll_handle, ScrollbarAxis::Both)
+    }
+}
+
+/// Offsets its child by the centring margin for this frame's viewport and the
+/// child's laid-out size. Layout is the child's own.
+struct Centred {
+    child: AnyElement,
+    viewport: Rc<Cell<Option<Size<Pixels>>>>,
+    padding: Size<Pixels>,
+    report: Option<Rc<Cell<Option<CentreLayout>>>>,
+}
+
+impl Element for Centred {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let content = size(
+            (bounds.size.width - self.padding.width * 2.0).max(px(0.0)),
+            (bounds.size.height - self.padding.height * 2.0).max(px(0.0)),
+        );
+        let (margin, viewport) = match self.viewport.get() {
+            Some(viewport) => (centre_margin(viewport, content, self.padding), viewport),
+            None => (point(px(0.0), px(0.0)), bounds.size),
+        };
+        if let Some(report) = &self.report {
+            report.set(Some(CentreLayout { viewport, content, margin }));
+        }
+        window.with_element_offset(margin, |window| self.child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }
 

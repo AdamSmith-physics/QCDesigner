@@ -3,11 +3,11 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
-use std::{cell::RefCell, rc::Rc, collections::HashMap};
+use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
-use crate::components::{ centre_margin, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
 
@@ -55,12 +55,9 @@ pub struct CircuitView {
 
     // Private fields
     scroll_handle: ScrollHandle,
-    /// Taffy-resolved content width from the previous frame; fed back into
-    /// ScrollCenter so content doesn't collapse when the viewport is narrower.
-    content_size: Option<Size<Pixels>>,
-    /// Size of the scroll viewport from the previous frame; with `content_size` it
-    /// decides how a circuit that fits is centred.
-    viewport_size: Option<Size<Pixels>>,
+    /// How the last frame placed the circuit (viewport, content size, centring margin),
+    /// written by `ScrollCenter` during prepaint. Used to zoom about a point.
+    centre_layout: Rc<Cell<Option<CentreLayout>>>,
     /// The circuit's `document_generation` last seen, to reset the view on a new document.
     document_generation: u64,
     label_style: TextStyle,
@@ -74,6 +71,9 @@ pub struct CircuitView {
     /// Space is held, which pans like the hand tool.
     space_held: bool,
     pan: Option<PanDrag>,
+    /// The circuit content's drawn bounds, one entry per frame, for tests.
+    #[cfg(test)]
+    content_bounds_log: Rc<RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 impl CircuitView {
@@ -102,8 +102,7 @@ impl CircuitView {
         Self {
             circuit: circuit,
             scroll_handle: ScrollHandle::new(),
-            content_size: None,
-            viewport_size: None,
+            centre_layout: Rc::default(),
             document_generation,
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
@@ -112,6 +111,8 @@ impl CircuitView {
             hand_tool: false,
             space_held: false,
             pan: None,
+            #[cfg(test)]
+            content_bounds_log: Rc::default(),
         }
     }
 
@@ -132,14 +133,6 @@ impl CircuitView {
         size(dimensions::PADDING, dimensions::canvas_margin_y(zoom))
     }
 
-    /// Where the padded content starts: non-zero only while it fits and is centred.
-    fn centre_margin(&self, zoom: f32) -> Point<Pixels> {
-        match (self.viewport_size, self.content_size) {
-            (Some(viewport), Some(content)) => centre_margin(viewport, content, Self::padding(zoom)),
-            _ => point(px(0.0), px(0.0)),
-        }
-    }
-
     /// Set the zoom, keeping the content point under `anchor` (a window position;
     /// the viewport centre if `None`) where it is.
     pub fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -152,7 +145,9 @@ impl CircuitView {
         let anchor = anchor.unwrap_or_else(|| bounds.center());
         // Content (at the old zoom) starts after the padding and any centring margin; the
         // scaled content starts after the new padding. Zoom about the former origin.
-        let (old_padding, old_margin) = (Self::padding(self.zoom), self.centre_margin(self.zoom));
+        let layout = self.centre_layout.get();
+        let old_margin = layout.map_or(point(px(0.0), px(0.0)), |layout| layout.margin);
+        let old_padding = Self::padding(self.zoom);
         let old_origin = point(old_padding.width + old_margin.x, old_padding.height + old_margin.y);
         let new_padding = Self::padding(zoom);
         let relative = anchor - bounds.origin;
@@ -162,7 +157,7 @@ impl CircuitView {
             (relative.y - (relative.y - offset.y - old_origin.y) * factor - new_padding.height).min(px(0.0)),
         );
         // Content that will fit after the change is centred, not scrolled.
-        if let (Some(viewport), Some(content)) = (self.viewport_size, self.content_size) {
+        if let Some(CentreLayout { viewport, content, .. }) = layout {
             if f32::from(content.width) * factor + 2.0 * f32::from(new_padding.width) <= f32::from(viewport.width) { new_offset.x = px(0.0); }
             if f32::from(content.height) * factor + 2.0 * f32::from(new_padding.height) <= f32::from(viewport.height) { new_offset.y = px(0.0); }
         }
@@ -286,41 +281,6 @@ impl Render for CircuitView {
         self.label_style.color = BUTTON_FG;
         // Gate and wire labels take their family from this, so measuring and drawing agree.
         let figure_family: SharedString = self.label_style.font_family.clone();
-
-// --- Content measurement callback ---
-         //
-         // MeasuredElement reports the full resolved Size<Pixels>.  We only
-         // need the width today (to feed ScrollCenter's min_content_width),
-         // so the height is ignored for now — the signature keeps it
-         // available when a consumer needs it later.
-        let weak = cx.weak_entity();
-        let on_measure_cb = move |size: Size<Pixels>, window: &mut Window, cx: &mut App| {
-            window.defer(cx, move |_window, cx| {
-                if let Some(entity) = weak.upgrade() {
-                    entity.update(cx, |this: &mut CircuitView, cx| {
-                        if this.content_size != Some(size) {
-                            this.content_size = Some(size);
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-        };
-       
-        
-        let weak = cx.weak_entity();
-        let on_viewport_cb = move |size: Size<Pixels>, window: &mut Window, cx: &mut App| {
-            window.defer(cx, move |_window, cx| {
-                if let Some(entity) = weak.upgrade() {
-                    entity.update(cx, |this: &mut CircuitView, cx| {
-                        if this.viewport_size != Some(size) {
-                            this.viewport_size = Some(size);
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-        };
 
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
         let math_font = self.circuit.read(cx).document().math_font().to_string();
@@ -740,7 +700,11 @@ impl Render for CircuitView {
             .child(circuit_grid)
             .child(end_toggle_column);
     
-        let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
+        #[cfg(test)]
+        let content = {
+            let log = self.content_bounds_log.clone();
+            MeasuredElement::new(content).on_bounds(move |bounds| log.borrow_mut().push(bounds))
+        };
     
         // --- Root element ---
         let weak = cx.weak_entity();
@@ -771,7 +735,6 @@ impl Render for CircuitView {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)));
 
         let padding = Self::padding(self.zoom);
-        let margin = self.centre_margin(self.zoom);
         let canvas = div().id("circuit-canvas").flex_1().min_h(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
             .when(panning, |canvas| canvas.cursor_grabbing())
@@ -801,13 +764,10 @@ impl Render for CircuitView {
                 this.deselect(cx);
             }))
             .child(
-                MeasuredElement::new(
-                    ScrollCenter::new(self.scroll_handle.clone(), measured_content)
-                        .padding_xy(padding.width, padding.height)
-                        .margin(margin)
-                        .min_content_width(self.content_size.map(|size| size.width))
-                        .on_scroll_hook(scroll_zoom),
-                ).on_measure(on_viewport_cb),
+                ScrollCenter::new(self.scroll_handle.clone(), content)
+                    .padding_xy(padding.width, padding.height)
+                    .report_layout(self.centre_layout.clone())
+                    .on_scroll_hook(scroll_zoom),
             )
             .when(can_pan, |canvas| canvas.child(pan_layer));
 
@@ -1014,6 +974,129 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _| view.zoom()), 1.0);
         view.update(cx, |view, cx| view.set_zoom(0.5, None, cx));
         assert_eq!(view.read_with(cx, |view, _| view.zoom()), 0.5);
+    }
+
+    /// Draws one frame and returns the circuit content's bounds in it.
+    fn draw_frame(view: &gpui::Entity<super::CircuitView>, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); cx.notify(); });
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let log = view.read_with(cx, |view, _| view.content_bounds_log.borrow().clone());
+        *log.last().expect("the content was drawn")
+    }
+
+    /// Draws frames until nothing changes, then returns the content's bounds.
+    fn settle(view: &gpui::Entity<super::CircuitView>, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.run_until_parked();
+        let mut bounds = draw_frame(view, cx);
+        for _ in 0..5 {
+            cx.run_until_parked();
+            let next = draw_frame(view, cx);
+            if next == bounds { break; }
+            bounds = next;
+        }
+        bounds
+    }
+
+    /// A zoom change must scale and recentre the circuit in the same frame: the first
+    /// frame after it already shows the content where it settles, with no visible jump.
+    #[gpui::test]
+    fn zoom_recentres_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        let start = settle(&view, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(start.size.width < viewport.width / 2.0 && start.size.height < viewport.height / 2.0, "{start:?} in {viewport:?}");
+        for zoom in [2.0_f32, 0.5, 1.1, 1.0, 0.25] {
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            // The first frame drawn after the change, however the test context schedules it.
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let settled = settle(&view, cx);
+            assert_eq!(first, settled, "zoom {zoom}: the first frame differs from the settled one");
+            // And it is centred (to a whole pixel) in the canvas.
+            let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+            let (left, right) = (settled.left() - canvas.left(), canvas.right() - settled.right());
+            let (top, bottom) = (settled.top() - canvas.top(), canvas.bottom() - settled.bottom());
+            assert!((left - right).abs() <= gpui::px(2.0), "zoom {zoom}: {left:?} vs {right:?}");
+            assert!((top - bottom).abs() <= gpui::px(2.0), "zoom {zoom}: {top:?} vs {bottom:?}");
+        }
+    }
+
+    /// The margin the first frame after a zoom used is the one for the new content
+    /// size, not one left over from the previous frame.
+    #[gpui::test]
+    fn the_margin_after_a_zoom_is_computed_for_the_new_content(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        settle(&view, cx);
+        for zoom in [3.0_f32, 0.5] {
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let layout = view.read_with(cx, |view, _| view.centre_layout.get()).expect("a frame was laid out");
+            let padding = super::CircuitView::padding(zoom);
+            assert_eq!(layout.content, first.size, "zoom {zoom}");
+            assert_eq!(layout.margin, crate::components::centre_margin_for_tests(layout.viewport, first.size, padding), "zoom {zoom}");
+        }
+    }
+
+    /// Adding a wire or resizing the window also recentres in the frame that shows it.
+    #[gpui::test]
+    fn growth_and_resize_recentre_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        settle(&view, cx);
+        view.update(cx, |view, _| view.content_bounds_log.borrow_mut().clear());
+        circuit.update(cx, |circuit, cx| { circuit.increase_rows(); cx.notify(); });
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+        assert_eq!(first, settle(&view, cx), "adding a wire");
+
+        view.update(cx, |view, _| view.content_bounds_log.borrow_mut().clear());
+        cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+        assert_eq!(first, settle(&view, cx), "resizing the window");
+    }
+
+    /// A circuit larger than the viewport is anchored and scrolls: zooming about the
+    /// viewport centre keeps the point there fixed from the first frame, and the scroll
+    /// offset is not clamped by a stale scroll extent.
+    #[gpui::test]
+    fn zooming_a_large_circuit_keeps_the_centre_point_from_the_first_frame(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        let mut document = CircuitDocument::new(30, 60).unwrap();
+        for column in 0..57 {
+            document.place(crate::utils::GateType::SingleQubit, column, vec![column % 30], "H").unwrap();
+        }
+        circuit.update(cx, |circuit, cx| { circuit.replace_document(document, cx); cx.notify(); });
+        let before = settle(&view, cx);
+        let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        assert!(before.size.width > canvas.size.width && before.size.height > canvas.size.height, "{before:?} in {canvas:?}");
+        view.update(cx, |view, _| view.scroll_handle.set_offset(gpui::point(gpui::px(-300.0), gpui::px(-200.0))));
+        let mut before = settle(&view, cx);
+        for zoom in [1.5_f32, 0.9, 1.0] {
+            let old_zoom = view.read_with(cx, |view, _| view.zoom());
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let settled = settle(&view, cx);
+            assert_eq!(first, settled, "zoom {zoom}");
+            // The content point at the canvas centre stays there (up to device-pixel snapping
+            // of the cell sizes, which keeps the scale from being exactly the zoom ratio).
+            let centre = canvas.center();
+            let factor = zoom / old_zoom;
+            let expected = centre.x - (centre.x - before.origin.x) * factor;
+            let error = f32::from(settled.origin.x - expected).abs();
+            assert!(error <= 2.0 + 0.02 * f32::from(centre.x - before.origin.x).abs(), "zoom {zoom}: x {:?} expected {expected:?}", settled.origin.x);
+            let expected = centre.y - (centre.y - before.origin.y) * factor;
+            let error = f32::from(settled.origin.y - expected).abs();
+            assert!(error <= 2.0 + 0.02 * f32::from(centre.y - before.origin.y).abs(), "zoom {zoom}: y {:?} expected {expected:?}", settled.origin.y);
+            before = settled;
+        }
     }
 
     #[gpui::test]
