@@ -13,8 +13,6 @@ pub fn canvas_margin_y(zoom: f32) -> Pixels {
     px((CANVAS_MARGIN_Y * (1.0 - CANVAS_MARGIN_Y_ZOOM_WEIGHT + CANVAS_MARGIN_Y_ZOOM_WEIGHT * zoom)).round())
 }
 
-/// Height of the zoom toolbar under the canvas.
-pub const ZOOM_BAR_HEIGHT: Pixels = px(34.0);
 pub const NUMBER_INPUT_WIDTH: Pixels = px(120.0);
 /// Width of the circuit name field in the title bar.
 pub const TITLE_NAME_WIDTH: Pixels = px(220.0);

@@ -95,7 +95,7 @@ impl RootView {
             CircuitView::new(circuit.clone(), window, cx)
         });
         let gate_selector_view = cx.new(|cx| {
-            GateSelectorView::new(circuit.clone(), window, cx)
+            GateSelectorView::new(circuit.clone(), circuit_view.clone(), window, cx)
         });
         let circuit_settings_view = cx.new(|cx| {
             CircuitSettingsView::new(circuit.clone(), window, cx)

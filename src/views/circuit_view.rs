@@ -183,6 +183,20 @@ impl CircuitView {
         self.set_zoom(1.0, None, cx);
     }
 
+    /// The current zoom as a whole percentage, for the toolbar label.
+    pub fn zoom_percent(&self) -> i32 {
+        (self.zoom * 100.0).round() as i32
+    }
+
+    pub fn hand_tool_active(&self) -> bool {
+        self.hand_tool
+    }
+
+    pub fn toggle_hand_tool(&mut self, cx: &mut Context<Self>) {
+        self.hand_tool = !self.hand_tool;
+        cx.notify();
+    }
+
     /// Drag the canvas while a pan is in progress; stops if the button is no longer down.
     fn pan_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pan) = &self.pan else { return };
@@ -743,36 +757,6 @@ impl Render for CircuitView {
         };
         let panning = self.pan.is_some();
         let can_pan = self.panning_enabled();
-        let hand_on = self.hand_tool;
-        let zoom_label = format!("{}%", (self.zoom * 100.0).round() as i32);
-        let theme = cx.theme();
-        let (bar_bg, bar_border, bar_fg, hover_bg, active_bg) = (theme.muted, theme.border, theme.foreground, theme.secondary_hover, theme.secondary_active);
-        let bar_button = |id: &'static str| div().id(id)
-            .w(px(26.0)).h(px(24.0)).flex().items_center().justify_center().rounded(px(4.0))
-            .text_size(px(14.0)).text_color(bar_fg).cursor_pointer()
-            .hover(move |style| style.bg(hover_bg));
-        // A slim bar under the canvas, so the controls never cover the circuit.
-        let zoom_bar = div().id("zoom-bar").flex_none().w_full().h(dimensions::ZOOM_BAR_HEIGHT)
-            .flex().flex_row().items_center().justify_end().gap(px(2.0)).px(px(8.0))
-            .bg(bar_bg).border_t_1().border_color(bar_border)
-            .child(bar_button("zoom-hand")
-                .when(hand_on, |button| button.bg(active_bg))
-                .tooltip(|window, cx| Tooltip::new("Hand tool: drag to pan (or hold Space, or use the middle mouse button)").build(window, cx))
-                .child(Icon::default().path("assets/hand.svg").small())
-                .on_click(cx.listener(|this, _, _, cx| { this.hand_tool = !this.hand_tool; cx.notify(); cx.stop_propagation(); })))
-            .child(bar_button("zoom-out")
-                .tooltip(|window, cx| Tooltip::new("Zoom out").build(window, cx))
-                .child("\u{2212}")
-                .on_click(cx.listener(|this, _, _, cx| { this.zoom_out(cx); cx.stop_propagation(); })))
-            .child(bar_button("zoom-reset").w(px(52.0)).text_size(px(12.0))
-                .tooltip(|window, cx| Tooltip::new("Reset zoom to 100%").build(window, cx))
-                .child(zoom_label)
-                .on_click(cx.listener(|this, _, _, cx| { this.reset_zoom(cx); cx.stop_propagation(); })))
-            .child(bar_button("zoom-in")
-                .tooltip(|window, cx| Tooltip::new("Zoom in").build(window, cx))
-                .child("+")
-                .on_click(cx.listener(|this, _, _, cx| { this.zoom_in(cx); cx.stop_propagation(); })));
-
         // While panning is on (hand tool or Space), a transparent layer over the canvas
         // blocks hover and clicks on the cells beneath, so only dragging does anything.
         // It still passes scroll events through and carries the pan's move and release.
@@ -829,7 +813,6 @@ impl Render for CircuitView {
 
         div().id("circuit-view").flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col()
             .child(canvas)
-            .child(zoom_bar)
     }
 }
 
