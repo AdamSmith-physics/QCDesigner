@@ -65,9 +65,12 @@ mod tests {
             data_dir_for(Os::Other, env(&[("HOME", "/home/a")])),
             Some(PathBuf::from("/home/a/.local/share/QCDesigner"))
         );
+        // An absolute path on every platform ("/data" has no drive letter on Windows).
+        let absolute = std::env::temp_dir();
+        let absolute_text = absolute.to_str().unwrap();
         assert_eq!(
-            data_dir_for(Os::Other, env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")])),
-            Some(PathBuf::from("/data/QCDesigner"))
+            data_dir_for(Os::Other, env(&[("HOME", "/home/a"), ("XDG_DATA_HOME", absolute_text)])),
+            Some(absolute.join("QCDesigner"))
         );
     }
 
