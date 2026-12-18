@@ -325,6 +325,35 @@ impl GateSelectorView {
     }
 }
 
+/// Width of a row of `n` palette boxes.
+fn buttons_width(n: usize) -> f32 {
+    n as f32 * gate_selector::BOX_SIZE + n.saturating_sub(1) as f32 * GROUP_BUTTON_GAP
+}
+const GROUP_BUTTON_GAP: f32 = 4.0;
+/// Buttons a group keeps in one row at the narrowest.
+const GROUP_MIN_BUTTONS: usize = 2;
+
+/// Lays the groups out side by side. A group's buttons wrap first as the panel
+/// narrows (each column's basis is its minimum width and it grows towards its one-row
+/// width in proportion to its extra buttons); only when every column is at its
+/// minimum do whole groups wrap onto a new row.
+fn group_columns(heading_color: Hsla, groups: Vec<(&'static str, Vec<AnyElement>)>) -> Div {
+    h_flex().flex_wrap().items_start().gap_x_4().gap_y_2().children(groups.into_iter().enumerate().map(|(_, (title, buttons))| {
+        let count = buttons.len();
+        let min = buttons_width(count.min(GROUP_MIN_BUTTONS));
+        let natural = buttons_width(count);
+        v_flex()
+            .gap_1()
+            .flex_basis(px(min))
+            .flex_grow(count.saturating_sub(GROUP_MIN_BUTTONS) as f32)
+            .flex_shrink_0()
+            .min_w(px(min))
+            .max_w(px(natural))
+            .child(div().text_size(px(11.0)).text_color(heading_color).whitespace_nowrap().child(title))
+            .child(h_flex().flex_wrap().gap(px(GROUP_BUTTON_GAP)).children(buttons))
+    }))
+}
+
 impl Render for GateSelectorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let circuit = self.circuit.read(cx);
@@ -340,6 +369,7 @@ impl Render for GateSelectorView {
         let phase_reason = circuit.pair_unavailable_reason(&GateType::ControlledPhase);
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
         let block_reason = circuit.block_unavailable_reason();
+        let heading_color = cx.theme().muted_foreground;
         let zoom_controls = self.zoom_controls(cx);
         v_flex()
             .size_full()
@@ -359,13 +389,8 @@ impl Render for GateSelectorView {
                     .overflow_y_scroll()
                     .p_2()
                     .gap_1()
-                    .child(h_flex().flex_wrap().items_start().gap_x_4().gap_y_2().children(palette_groups().into_iter().map(|group| {
-                        let heading_color = cx.theme().muted_foreground;
-                        v_flex()
-                            .gap_1()
-                            .max_w_full()
-                            .child(div().text_size(px(11.0)).text_color(heading_color).child(group.title))
-                            .child(h_flex().flex_wrap().gap_1().children(group.presets.into_iter().map(|preset| {
+                    .child(group_columns(heading_color, palette_groups().into_iter().map(|group| {
+                        let buttons = group.presets.into_iter().map(|preset| {
                                 match preset.id {
                                     id if id == MEASUREMENT_PRESET.id => self.palette_entry(preset, Self::measurement_glyph, None, has_pending, cx),
                                     id if id == RESET_PRESET.id => self.palette_entry(preset, |_| "|0⟩".into_any_element(), reset_tooltip, reset_enabled, cx),
@@ -380,8 +405,72 @@ impl Render for GateSelectorView {
                                     ),
                                     _ => self.palette_entry(preset, Self::text_glyph(preset), None, has_pending, cx),
                                 }
-                            })))
-                    })))
+                            }).collect();
+                        (group.title, buttons)
+                    }).collect()))
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+    struct Host;
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    type Seen = Rc<RefCell<HashMap<String, ::gpui::Bounds<Pixels>>>>;
+
+    fn probe(width: f32, seen: Seen) -> Div {
+        let counts = [10usize, 3, 8, 2];
+        let groups = counts.iter().enumerate().map(|(g, &n)| {
+            let buttons = (0..n).map(|b| {
+                let seen = seen.clone();
+                let name = format!("{g}-{}", if b == 0 { "first" } else if b == n - 1 { "last" } else { "mid" });
+                div().relative().w(px(gate_selector::BOX_SIZE)).h(px(gate_selector::BOX_SIZE))
+                    .child(canvas(move |bounds, _, _| { seen.borrow_mut().insert(name.clone(), bounds); }, |_, _, _, _| {})
+                        .absolute().size_full())
+                    .into_any_element()
+            }).collect();
+            ("Group", buttons)
+        }).collect();
+        div().w(px(width)).child(group_columns(Hsla::default(), groups))
+    }
+
+    /// Y of each named button after laying the probe out `width` wide.
+    fn ys(width: f32, cx: &mut ::gpui::TestAppContext, names: &[&str]) -> Vec<f32> {
+        let window = cx.add_window(|_, _| Host);
+        let mut cx = ::gpui::VisualTestContext::from_window(window.into(), cx);
+        let seen: Seen = Default::default();
+        let sink = seen.clone();
+        cx.draw(::gpui::point(px(0.0), px(0.0)), ::gpui::size(px(2000.0), px(2000.0)), move |_, _| probe(width, sink));
+        let seen = seen.borrow();
+        names.iter().map(|n| f32::from(seen.get(*n).unwrap_or_else(|| panic!("missing {n}")).origin.y)).collect()
+    }
+
+    #[::gpui::test]
+    fn wide_panel_shows_every_group_in_one_row(cx: &mut ::gpui::TestAppContext) {
+        let y = ys(1400.0, cx, &["0-first", "0-last", "1-first", "2-first", "3-first"]);
+        assert!(y.iter().all(|v| *v == y[0]), "{y:?}");
+    }
+
+    #[::gpui::test]
+    fn medium_panel_wraps_buttons_before_groups(cx: &mut ::gpui::TestAppContext) {
+        let y = ys(600.0, cx, &["0-first", "0-last", "1-first", "2-first", "3-first"]);
+        assert!(y[1] > y[0], "first group's buttons span more than one row: {y:?}");
+        assert!(y[2] == y[0] && y[3] == y[0] && y[4] == y[0], "groups still share one row: {y:?}");
+    }
+
+    #[::gpui::test]
+    fn very_narrow_panel_stacks_groups(cx: &mut ::gpui::TestAppContext) {
+        let y = ys(150.0, cx, &["0-first", "3-first"]);
+        assert!(y[1] > y[0], "{y:?}");
     }
 }

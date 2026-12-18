@@ -112,7 +112,7 @@ pub fn palette_groups() -> Vec<PaletteGroup> {
                 .chain([&BLOCK_PRESET])
                 .collect(),
         },
-        PaletteGroup { title: "Measure and reset", presets: vec![&MEASUREMENT_PRESET, &RESET_PRESET] },
+        PaletteGroup { title: "Measure & reset", presets: vec![&MEASUREMENT_PRESET, &RESET_PRESET] },
     ]
 }
 
