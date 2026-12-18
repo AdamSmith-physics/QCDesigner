@@ -91,13 +91,13 @@ pub enum PlacementError {
 pub const MAX_NAME_CHARS: usize = 200;
 
 impl CircuitDocument {
-    pub(crate) const MAX_CELLS: usize = 10_000;
+    pub(crate) const MAX_CELLS: usize = 50_000;
     /// Empty columns kept after the last gate.
     pub const MIN_FREE_COLUMNS: usize = 2;
     /// Width of a new circuit and the least the grid is ever fitted to.
     pub const DEFAULT_COLUMNS: usize = 3;
     /// Most rows the editor will resize to, whether by the + button or typed input.
-    pub const MAX_ROWS: usize = 10;
+    pub const MAX_ROWS: usize = 100;
 
     pub fn new(rows: usize, columns: usize) -> Option<Self> {
         if !Self::supports_grid(rows, columns) {
@@ -736,6 +736,18 @@ impl CircuitDocument {
         self.gates
             .iter()
             .find(|gate| gate.column == cell.column && self.gate_span(gate).contains(&cell.row))
+    }
+
+    /// Every occupied cell (row, column) mapped to the gate covering it, built in one pass.
+    /// Equivalent to calling `gate_at` for each cell.
+    pub fn cell_map(&self) -> std::collections::HashMap<(usize, usize), &Gate> {
+        let mut map = std::collections::HashMap::new();
+        for gate in &self.gates {
+            for row in self.gate_span(gate) {
+                map.entry((row, gate.column)).or_insert(gate);
+            }
+        }
+        map
     }
 
     pub fn gates(&self) -> impl Iterator<Item = &Gate> {

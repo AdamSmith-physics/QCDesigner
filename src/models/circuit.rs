@@ -25,6 +25,9 @@ pub struct Circuit {
     /// Gate whose label edit is still open; further label edits on it join
     /// the same undo step until `commit_edit` or another action closes it.
     open_label_edit: Option<GateId>,
+    /// Counts documents swapped in by `replace_document` (not edits, undo or redo), so
+    /// views can reset per-document view state such as zoom.
+    document_generation: u64,
 }
 
 /// Mutable access to figure geometry. Dropping it records one undo step for
@@ -134,6 +137,11 @@ impl Circuit {
         &self.document
     }
 
+    /// Changes whenever a different document is opened; unchanged by edits, undo and redo.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
     /// Replace the document (opening a project or starting a new circuit) and
     /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
@@ -145,6 +153,7 @@ impl Circuit {
         let mut document = document;
         document.fit_columns();
         self.document = document;
+        self.document_generation += 1;
         self.editor.clear();
         self.resize_notice = None;
         self.operand_notice = None;
@@ -714,6 +723,11 @@ impl Circuit {
         &self.labels[&id]
     }
 
+    /// Handles to every gate's label (cloned, so the caller can update them).
+    pub fn latex_labels(&self) -> Vec<Entity<LatexLabel>> {
+        self.labels.values().cloned().collect()
+    }
+
     pub fn set_selected_label(&mut self, text: SharedString, cx: &mut App) {
         if let Some(id) = self.apply_label(&text) {
             let gate = self.document.gate(id).unwrap();
@@ -832,10 +846,10 @@ mod tests {
     #[test]
     fn width_is_a_function_of_content_capped_by_max_cells() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::new(10, 998).unwrap();
-        document.place(GateType::SingleQubit, 997, vec![0], "H").unwrap();
+        let mut document = CircuitDocument::new(10, 4998).unwrap();
+        document.place(GateType::SingleQubit, 4997, vec![0], "H").unwrap();
         assert!(document.fit_columns());
-        assert_eq!(document.columns(), 1000);
+        assert_eq!(document.columns(), CircuitDocument::MAX_CELLS / 10);
         assert!(!document.fit_columns());
         let mut narrow = CircuitDocument::new(1, 4).unwrap();
         narrow.fit_columns();

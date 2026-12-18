@@ -95,7 +95,7 @@ impl RootView {
             CircuitView::new(circuit.clone(), window, cx)
         });
         let gate_selector_view = cx.new(|cx| {
-            GateSelectorView::new(circuit.clone(), window, cx)
+            GateSelectorView::new(circuit.clone(), circuit_view.clone(), window, cx)
         });
         let circuit_settings_view = cx.new(|cx| {
             CircuitSettingsView::new(circuit.clone(), window, cx)
@@ -980,6 +980,14 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_key_down = cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if this.circuit_view.update(cx, |view, cx| view.handle_key_down(event, window, cx)) {
+                cx.stop_propagation();
+            }
+        });
+        let on_key_up = cx.listener(|this, event: &KeyUpEvent, _, cx| {
+            this.circuit_view.update(cx, |view, cx| view.handle_key_up(event, cx));
+        });
         // Escape leaves full screen; otherwise it passes on, to a text field, dialog or menu.
         let exit_fullscreen = cx.listener(|_, _: &crate::app::ExitFullscreen, window, cx| {
             if window.is_fullscreen() {
@@ -1020,6 +1028,9 @@ impl Render for RootView {
             .size_full()
             .key_context(crate::app::EDITOR_CONTEXT)
             .track_focus(&self.focus_handle)
+            // Zoom shortcuts and Space-to-pan live with the canvas.
+            .on_key_down(on_key_down)
+            .on_key_up(on_key_up)
             .on_action(exit_fullscreen)
             .child(
                 v_flex()
