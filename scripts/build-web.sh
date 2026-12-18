@@ -14,7 +14,7 @@ if command -v wasm-opt >/dev/null 2>&1; then
 else
   echo "wasm-opt not found; skipping the extra size pass (install binaryen to enable it)" >&2
 fi
-cp web/index.html "$OUT/"
+cp web/index.html web/favicon.ico web/icon-192.png web/icon-512.png web/apple-touch-icon.png web/manifest.webmanifest "$OUT/"
 # Icons are fetched at runtime from ./assets/icons/*.svg. The crate version comes from Cargo.lock.
 ICONS_VERSION="$(awk '/^name = "gpui-kit-assets"$/{getline; gsub(/[^0-9.]/,"",$0); print; exit}' Cargo.lock)"
 ICONS_DIR="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/gpui-kit-assets-"$ICONS_VERSION" 2>/dev/null | head -1 || true)"

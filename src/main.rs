@@ -119,6 +119,18 @@ fn launch(cx: &mut App) {
                 gpui::px(520.),
             ));
         }
+        // GPUI sets the window icon only on X11 (Wayland and the desktop
+        // environments use the app id and the installed .desktop file, Windows
+        // uses the icon embedded by build.rs, macOS uses the bundle's .icns).
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            window_options.app_id = Some("QCDesigner".to_string());
+            window_options.icon = image::load_from_memory(include_bytes!(
+                "../assets/icon/linux/hicolor/256x256/apps/QCDesigner.png"
+            ))
+            .ok()
+            .map(|icon| std::sync::Arc::new(icon.into_rgba8()));
+        }
 
         let window = cx
             .open_window(window_options, |_window, _cx| {

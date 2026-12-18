@@ -11,6 +11,7 @@ dependencies = [
  "block2 0.6.2",
  "comemo",
  "console_error_panic_hook",
+ "embed-resource",
  "futures-channel",
  "gpui",
  "gpui-kit",

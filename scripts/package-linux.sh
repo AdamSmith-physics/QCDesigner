@@ -47,6 +47,9 @@ rm -rf "$DIST/linux-staging"
 mkdir -p "$STAGE"
 cp "$BINARY" "$STAGE/$BIN_NAME"
 cp "$REPO_ROOT/LICENSE" "$REPO_ROOT/THIRD_PARTY_FONTS.md" "$STAGE/"
+# Desktop entry and hicolor icons; copy them into ~/.local/share to integrate.
+cp "$REPO_ROOT/assets/icon/linux/QCDesigner.desktop" "$STAGE/"
+cp -R "$REPO_ROOT/assets/icon/linux/hicolor" "$STAGE/hicolor"
 
 cat > "$STAGE/README-FIRST-RUN.txt" <<EOF
 QCDesigner $VERSION (Linux x86_64) - first run
@@ -64,7 +67,10 @@ QCDesigner $VERSION (Linux x86_64) - first run
    Running from a terminal shows the missing library.
    This build was made on Ubuntu 24.04 and needs a similarly recent glibc, so
    older distributions such as Ubuntu 22.04 may not start it.
-5. This build has not been tested on a real desktop yet. Report results to the
+5. Optional desktop integration: copy QCDesigner.desktop to
+   ~/.local/share/applications/ and the hicolor folder to ~/.local/share/icons/,
+   and set Exec in the .desktop file to the full path of the executable.
+6. This build has not been tested on a real desktop yet. Report results to the
    project before relying on it.
 
 Licence: LICENSE (MIT). Bundled font licences: THIRD_PARTY_FONTS.md.
