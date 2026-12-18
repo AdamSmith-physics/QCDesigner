@@ -6,6 +6,19 @@ pub mod titlebar {
     pub const EXPORT_LATEX_LABEL: &str = "LaTeX (Quantikz)";
     pub const EXPORT_TIKZ_LABEL: &str = "LaTeX (TikZ)";
     pub const EXPORT_OPENQASM_LABEL: &str = "OpenQASM 3";
+    pub const EXPORT_QISKIT_LABEL: &str = "Qiskit (Python)";
+}
+
+
+pub mod about {
+    /// Body of the About dialog, one paragraph per line. No links: the licences are
+    /// named so they can be found in the repository and the source download.
+    pub const LINES: &[&str] = &[
+        "A quantum circuit diagram designer. Build a circuit, then export it as SVG, PNG, JPEG, PDF, LaTeX (Quantikz or TikZ) or OpenQASM.",
+        "Copyright (c) 2026 Adam Gammon-Smith. Released under the MIT licence (see the LICENSE file).",
+        "Bundled fonts: New Computer Modern and TeX Gyre (GUST Font License); STIX Two Math, Inter and, in the web build, IBM Plex Sans (SIL Open Font License 1.1). The licences are listed in THIRD_PARTY_FONTS.md.",
+        "Icons are from Lucide (ISC licence; LICENSE-LUCIDE in the gpui-kit-assets package).",
+    ];
 }
 
 
@@ -104,4 +117,14 @@ pub mod gate_button {
         spread_radius: px(1.0),
         inset: false,
     };
+}
+
+#[cfg(test)]
+mod about_tests {
+    #[test]
+    fn about_text_credits_licences_without_links() {
+        let text = super::about::LINES.join(" ");
+        assert!(text.contains("MIT") && text.contains("Open Font License") && text.contains("Lucide"));
+        assert!(!text.contains("http"));
+    }
 }

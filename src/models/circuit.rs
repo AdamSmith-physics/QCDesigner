@@ -1289,6 +1289,40 @@ mod tests {
     }
 
     #[test]
+    fn set_name_is_one_undo_step_and_a_no_op_when_unchanged() {
+        let mut circuit = Circuit::default();
+        assert!(!circuit.set_name("  "));
+        assert!(!circuit.can_undo());
+
+        assert_round_trip(&mut circuit, |c| assert!(c.set_name("Bell pair")));
+        assert!(circuit.can_redo());
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.name(), "Bell pair");
+
+        // The same name, even padded, records nothing: one step back reaches the start.
+        assert!(!circuit.set_name(" Bell pair "));
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.name(), "");
+        assert!(!circuit.can_undo());
+        assert!(circuit.can_redo());
+
+        // A new edit discards redo.
+        assert!(circuit.set_name("Other"));
+        assert!(!circuit.can_redo());
+        assert!(circuit.restore(true));
+
+        // Renaming twice takes two undo steps, and clearing the name is one.
+        assert!(circuit.set_name("A"));
+        assert!(circuit.set_name("B"));
+        assert!(circuit.set_name(""));
+        for expected in ["B", "A", ""] {
+            assert!(circuit.restore(true));
+            assert_eq!(circuit.document.name(), expected);
+        }
+        assert!(!circuit.can_undo());
+    }
+
+    #[test]
     fn labeled_wire_cannot_be_removed_until_cleared_and_resize_is_undoable() {
         let mut circuit = Circuit::default();
         assert!(circuit.set_wire_label(2, "ancilla".into(), false));
