@@ -1,16 +1,20 @@
 mod app_settings;
 mod circuit;
 mod circuit_document;
+mod clipboard;
 mod editor_state;
 mod history;
+mod selection;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod render_settings;
 mod gate;
 
 pub use app_settings::AppSettings;
-pub use circuit::Circuit;
+pub use circuit::{Circuit, ClipboardOutcome};
 pub use circuit_document::{CircuitDocument, MAX_NAME_CHARS, LifetimeEvent, WireLabel};
 
 pub use render_settings::RenderSettings;
 pub use gate::{CnotRole, Gate};
+pub use clipboard::{Clipboard, PasteError, Pasted};
+pub use selection::{GridGeometry, PixelRect, marquee_selection};

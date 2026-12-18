@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
-use crate::models::Circuit;
+use crate::models::{Circuit, GridGeometry, PixelRect};
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
@@ -70,6 +70,19 @@ struct PanDrag {
     offset_start: Point<Pixels>,
 }
 
+/// Drag distance, in pixels, before a press on the canvas becomes a marquee.
+const MARQUEE_THRESHOLD: f32 = 4.0;
+
+/// An in-progress marquee selection. `started` is set once the pointer has moved
+/// past the threshold; until then it is an ordinary click.
+struct MarqueeDrag {
+    start: Point<Pixels>,
+    current: Point<Pixels>,
+    started: bool,
+    /// Shift was held at the press: the marquee adds to the selection.
+    additive: bool,
+}
+
 /// Renders the circuit grid with gate buttons and background wires.
 pub struct CircuitView {
     // Models
@@ -93,9 +106,17 @@ pub struct CircuitView {
     /// Space is held, which pans like the hand tool.
     space_held: bool,
     pan: Option<PanDrag>,
+    marquee: Option<MarqueeDrag>,
+    /// A marquee just ended: the click that follows its release must not also edit.
+    suppress_click: bool,
+    /// Where the last frame drew the grid's cells in window pixels, for the marquee.
+    grid_geometry: Rc<RefCell<GridGeometry>>,
     /// The circuit content's drawn bounds, one entry per frame, for tests.
     #[cfg(test)]
     content_bounds_log: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The canvas wrapper's drawn bounds, for tests.
+    #[cfg(test)]
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl CircuitView {
@@ -113,9 +134,10 @@ impl CircuitView {
         
         // A key-up delivered to another window would leave Space stuck on.
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && (this.space_held || this.pan.is_some()) {
+            if !window.is_window_active() && (this.space_held || this.pan.is_some() || this.marquee.is_some()) {
                 this.space_held = false;
                 this.pan = None;
+                this.marquee = None;
                 cx.notify();
             }
         }).detach();
@@ -133,8 +155,13 @@ impl CircuitView {
             hand_tool: false,
             space_held: false,
             pan: None,
+            marquee: None,
+            suppress_click: false,
+            grid_geometry: Rc::default(),
             #[cfg(test)]
             content_bounds_log: Rc::default(),
+            #[cfg(test)]
+            canvas_bounds: Rc::default(),
         }
     }
 
@@ -244,6 +271,46 @@ impl CircuitView {
         if self.pan.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Track the pointer of a marquee drag; a press whose button is no longer down ends it.
+    fn marquee_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(marquee) = &mut self.marquee else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.marquee = None;
+            cx.notify();
+            return;
+        }
+        marquee.current = event.position;
+        if !marquee.started && (marquee.current - marquee.start).magnitude() > f64::from(MARQUEE_THRESHOLD) {
+            marquee.started = true;
+        }
+        if marquee.started {
+            cx.notify();
+        }
+    }
+
+    /// End a marquee drag, selecting what it covers. Returns whether one was in progress.
+    fn finish_marquee(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(marquee) = self.marquee.take() else { return false };
+        if !marquee.started {
+            return false;
+        }
+        let corner = |point: Point<Pixels>| (f32::from(point.x), f32::from(point.y));
+        let rect = PixelRect::from_corners(corner(marquee.start), corner(marquee.current));
+        let geometry = self.grid_geometry.borrow().clone();
+        self.circuit.update(cx, |circuit, cx| {
+            circuit.select_in_marquee(&geometry, rect, marquee.additive);
+            cx.notify();
+        });
+        self.suppress_click = true;
+        cx.notify();
+        true
+    }
+
+    /// Whether this click is the tail of a marquee drag and so must do nothing.
+    fn take_click_suppression(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_click)
     }
 
     fn panning_enabled(&self) -> bool {
@@ -386,6 +453,14 @@ impl Render for CircuitView {
         let cells = document.cell_map();
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
+        // Each column reports where it was drawn, so a marquee can be mapped back to cells.
+        let grid_geometry = self.grid_geometry.clone();
+        *grid_geometry.borrow_mut() = GridGeometry {
+            columns: vec![(0.0, 0.0); num_cols],
+            top: 0.0,
+            pitch: layout::row_pitch(&render_settings),
+            cell: render_settings.gate_size,
+        };
         for col in 0..num_cols {
             let mut col_elems: Vec<AnyElement> = Vec::new();
             for row in 0..num_rows {
@@ -398,15 +473,20 @@ impl Render for CircuitView {
                     Some(gate) if *document.gate_span(gate).start() != row => {}
                     Some(gate) => {
                         let gate_id = gate.id();
-                        let on_click = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                        let on_click = cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            if this.take_click_suppression() {
+                                return;
+                            }
+                            // Shift-click adds the gate to the selection or removes it.
+                            let toggle = event.modifiers().shift;
                             this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                circ.select_gate(gate_id);
+                                if toggle { circ.toggle_gate(gate_id) } else { circ.select_gate(gate_id) }
                                 cx.notify();
                             });
-                            // Prevent this from bubbling up to RootView's
-                            // click-away handler, which would immediately
+                            // Stopping propagation (above) keeps this from bubbling up to
+                            // RootView's click-away handler, which would immediately
                             // deselect the gate we just selected.
-                            cx.stop_propagation();
                         });
                         let is_selected = circuit.is_selected(gate_id);
                         let connected = gate.operation().has_connection_style();
@@ -420,12 +500,16 @@ impl Render for CircuitView {
                         let result_wire = if is_measurement { gate.result_wire() } else { None };
                         let result_style = gate.result_style();
                         let condition_wire = document.condition_wire(gate);
-                        let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                        let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            if this.take_click_suppression() {
+                                return;
+                            }
+                            let toggle = event.modifiers().shift;
                             this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                circ.select_gate(gate_id);
+                                if toggle { circ.toggle_gate(gate_id) } else { circ.select_gate(gate_id) }
                                 cx.notify();
                             });
-                            cx.stop_propagation();
                         }));
                         let element = match gate.operation() {
                             GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
@@ -539,27 +623,39 @@ impl Render for CircuitView {
                             render_settings,
                             pending == Some(coord),
                             cx.listener(move |this: &mut CircuitView, _, _, cx| {
-                                this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
-                                    circ.click_empty_cell(coord);
-                                    cx.notify();
-                                });
                                 // See note above: keep this click from
                                 // bubbling up to the click-away deselect
                                 // handler.
                                 cx.stop_propagation();
+                                if this.take_click_suppression() {
+                                    return;
+                                }
+                                this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
+                                    circ.click_empty_cell(coord);
+                                    cx.notify();
+                                });
                             }),
                         ));
                     }
                 }
             }
         
+            let geometry = grid_geometry.clone();
             col_divs.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(render_settings.row_gap))
-                    .children(col_elems).into_any_element(),
+                MeasuredElement::new(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(render_settings.row_gap))
+                        .children(col_elems),
+                ).on_bounds(move |bounds| {
+                    let mut geometry = geometry.borrow_mut();
+                    if let Some(slot) = geometry.columns.get_mut(col) {
+                        *slot = (f32::from(bounds.origin.x), f32::from(bounds.origin.x + bounds.size.width));
+                        geometry.top = f32::from(bounds.origin.y);
+                    }
+                }).into_any_element(),
             );
         }
 
@@ -640,6 +736,10 @@ impl Render for CircuitView {
         let gutter_gap = if label_width > 0.0 { 8.0 * zoom } else { 0.0 };
         let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
             let on_edit = cx.listener(move |this, _, _, cx| {
+                if this.take_click_suppression() {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.wire_edit_request = Some(wire);
                 cx.notify();
                 cx.stop_propagation();
@@ -685,6 +785,10 @@ impl Render for CircuitView {
             };
             let tooltip: SharedString = reason.clone().unwrap_or_else(|| if label_classical { "Switch to quantum".into() } else { "Switch to classical".into() });
             let on_toggle = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                if this.take_click_suppression() {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.circuit.update(cx, move |circ, cx: &mut Context<Circuit>| {
                     circ.set_wire_classical(wire, !label_classical);
                     cx.notify();
@@ -752,6 +856,13 @@ impl Render for CircuitView {
         };
         let panning = self.pan.is_some();
         let can_pan = self.panning_enabled();
+        // The marquee's rectangle in canvas coordinates, once the drag is under way.
+        let marquee_rect = self.marquee.as_ref().filter(|marquee| marquee.started).map(|marquee| {
+            let origin = self.scroll_handle.bounds().origin;
+            let (a, b) = (marquee.start - origin, marquee.current - origin);
+            let (left, top) = (f32::from(a.x.min(b.x)), f32::from(a.y.min(b.y)));
+            (left, top, f32::from((a.x - b.x).abs()), f32::from((a.y - b.y).abs()))
+        });
         // While panning is on (hand tool or Space), a transparent layer over the canvas
         // blocks hover and clicks on the cells beneath, so only dragging does anything.
         // It still passes scroll events through and carries the pan's move and release.
@@ -773,17 +884,41 @@ impl Render for CircuitView {
             // Left-drag with the hand tool or Space, and any middle-drag, pans. Captured so
             // the gates underneath never see the press.
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.suppress_click = false;
                 let pans = event.button == MouseButton::Middle || (event.button == MouseButton::Left && this.panning_enabled());
                 if pans {
+                    this.marquee = None;
                     this.pan = Some(PanDrag { mouse_start: event.position, offset_start: this.scroll_handle.offset() });
                     cx.notify();
                     cx.stop_propagation();
+                } else if event.button == MouseButton::Left {
+                    // A press that then drags becomes a marquee; the press itself still
+                    // reaches whatever is underneath, so plain clicks are unchanged.
+                    this.marquee = Some(MarqueeDrag {
+                        start: event.position,
+                        current: event.position,
+                        started: false,
+                        additive: event.modifiers.shift,
+                    });
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.pan_move(event, window, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.pan_move(event, window, cx);
+                this.marquee_move(event, cx);
+            }))
+            // Captured, so the marquee's selection and click suppression are in place
+            // before any click handler runs on the same release.
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                if event.button == MouseButton::Left && !this.finish_marquee(cx) {
+                    this.marquee = None;
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.end_pan(cx);
+                this.finish_marquee(cx);
+            }))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 this.set_zoom(this.zoom * (1.0 + event.delta).clamp(0.5, 2.0), Some(event.position), cx);
@@ -792,6 +927,9 @@ impl Render for CircuitView {
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.take_click_suppression() {
+                    return;
+                }
                 this.deselect(cx);
             }))
             .child(
@@ -800,7 +938,18 @@ impl Render for CircuitView {
                     .report_layout(self.centre_layout.clone())
                     .on_scroll_hook(scroll_zoom),
             )
-            .when(can_pan, |canvas| canvas.child(pan_layer));
+            .when(can_pan, |canvas| canvas.child(pan_layer))
+            .children(marquee_rect.map(|(left, top, width, height)| {
+                // Not interactive, so presses and drags pass through to the canvas.
+                div().absolute().left(px(left)).top(px(top)).w(px(width)).h(px(height))
+                    .border_1().border_color(rgb(0x3b82f6)).bg(rgba(0x3b82f633))
+            }));
+
+        #[cfg(test)]
+        let canvas = {
+            let bounds = self.canvas_bounds.clone();
+            MeasuredElement::new(canvas).on_bounds(move |measured| bounds.set(Some(measured)))
+        };
 
         div().id("circuit-view").flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col()
             .child(canvas)
@@ -1187,6 +1336,125 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.panning_enabled()));
         view.update(cx, |view, _| view.space_held = false);
         assert!(!view.read_with(cx, |view, _| view.panning_enabled()));
+    }
+
+    /// The centre of cell (`row`, `column`) as the last frame drew it.
+    fn cell_centre(view: &gpui::Entity<super::CircuitView>, cx: &mut gpui::VisualTestContext, row: usize, column: usize) -> gpui::Point<gpui::Pixels> {
+        let geometry = view.read_with(cx, |view, _| view.grid_geometry.borrow().clone());
+        let (left, right) = geometry.columns[column];
+        let top = geometry.top + row as f32 * geometry.pitch;
+        gpui::point(gpui::px((left + right) / 2.0), gpui::px(top + geometry.cell / 2.0))
+    }
+
+    /// Gates in a 4-wire circuit: H (0,0), a CNOT on wires 1-2 in column 1, U (3,2), and a free column 3.
+    fn marquee_fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<crate::models::Circuit>, gpui::Entity<super::CircuitView>, &mut gpui::VisualTestContext, [crate::utils::GateId; 3]) {
+        use crate::models::CircuitDocument;
+        use crate::utils::GateType;
+        let (circuit, view, cx) = view_with_circuit(cx);
+        let mut document = CircuitDocument::new(4, 4).unwrap();
+        let h = document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let cnot = document.place(GateType::CNOT, 1, vec![1, 2], "").unwrap();
+        let u = document.place(GateType::SingleQubit, 2, vec![3], "U").unwrap();
+        circuit.update(cx, |circuit, cx| { circuit.replace_document(document, cx); cx.notify(); });
+        settle(&view, cx);
+        (circuit, view, cx, [h, cnot, u])
+    }
+
+    #[gpui::test]
+    fn dragging_a_marquee_selects_the_gates_inside_and_the_release_is_not_a_click(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, Modifiers};
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx, [h, cnot, u]) = marquee_fixture(cx);
+        let selection = |circuit: &gpui::Entity<crate::models::Circuit>, cx: &mut gpui::VisualTestContext| {
+            circuit.read_with(cx, |circuit, _| circuit.document().gates().filter(|gate| circuit.is_selected(gate.id())).map(|gate| gate.id()).collect::<Vec<_>>())
+        };
+        // From the empty cell (3,3) up and left over H, the CNOT and part of nothing else.
+        let start = cell_centre(&view, cx, 3, 3);
+        let end = cell_centre(&view, cx, 0, 0) - gpui::point(gpui::px(10.0), gpui::px(10.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        let middle = cell_centre(&view, cx, 2, 2);
+        cx.simulate_mouse_move(middle, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        settle(&view, cx);
+        assert!(view.read_with(cx, |view, _| view.marquee.as_ref().is_some_and(|m| m.started)));
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        settle(&view, cx);
+        let mut chosen = selection(&circuit, cx);
+        chosen.sort_by_key(|id| format!("{id:?}"));
+        let mut expected = vec![h, cnot, u];
+        expected.sort_by_key(|id| format!("{id:?}"));
+        assert_eq!(chosen, expected);
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.pending_cell()), None, "the empty cell the drag began on was not clicked");
+        assert!(view.read_with(cx, |view, _| view.marquee.is_none()));
+
+        // A smaller marquee around the CNOT alone replaces the selection.
+        let from = cell_centre(&view, cx, 1, 1) - gpui::point(gpui::px(15.0), gpui::px(15.0));
+        let to = cell_centre(&view, cx, 2, 1) + gpui::point(gpui::px(15.0), gpui::px(15.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        assert_eq!(selection(&circuit, cx), vec![cnot]);
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selected_gate().map(|gate| gate.id())), Some(cnot));
+    }
+
+    #[gpui::test]
+    fn clicks_still_select_one_gate_shift_click_toggles_and_a_tiny_drag_is_a_click(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, Modifiers};
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx, [h, _, u]) = marquee_fixture(cx);
+        let selected = |circuit: &gpui::Entity<crate::models::Circuit>, cx: &mut gpui::VisualTestContext| circuit.read_with(cx, |circuit, _| circuit.selection_count());
+        let h_cell = cell_centre(&view, cx, 0, 0);
+        let u_cell = cell_centre(&view, cx, 3, 2);
+        cx.simulate_click(h_cell, Modifiers::default());
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selected_gate().map(|gate| gate.id())), Some(h));
+        cx.simulate_click(u_cell, Modifiers { shift: true, ..Modifiers::default() });
+        assert_eq!(selected(&circuit, cx), 2);
+        assert!(circuit.read_with(cx, |circuit, _| circuit.is_selected(h) && circuit.is_selected(u)));
+        cx.simulate_click(h_cell, Modifiers { shift: true, ..Modifiers::default() });
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selected_gate().map(|gate| gate.id())), Some(u));
+        // A plain click on an empty cell marks it pending; so does a drag under the threshold.
+        let empty = cell_centre(&view, cx, 0, 3);
+        cx.simulate_mouse_down(empty, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(empty + gpui::point(gpui::px(2.0), gpui::px(0.0)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(empty + gpui::point(gpui::px(2.0), gpui::px(0.0)), MouseButton::Left, Modifiers::default());
+        assert_eq!(selected(&circuit, cx), 0);
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.pending_cell()), Some(crate::utils::Coordinate { row: 0, column: 3 }));
+        // Clicking the background clears everything, as before.
+        let h_again = cell_centre(&view, cx, 0, 0);
+        cx.simulate_click(h_again, Modifiers::default());
+        assert_eq!(selected(&circuit, cx), 1);
+    }
+
+    /// The marquee rectangle is placed against the scroll viewport's origin but drawn inside the
+    /// canvas wrapper, so the two must share an origin.
+    #[gpui::test]
+    fn marquee_coordinates_share_the_canvas_wrappers_origin(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx, _) = marquee_fixture(cx);
+        let wrapper = view.read_with(cx, |view, _| view.canvas_bounds.get()).expect("canvas wrapper drawn");
+        let viewport = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        assert_eq!(wrapper.origin, viewport.origin);
+        view.update(cx, |view, cx| view.set_zoom(2.0, None, cx));
+        settle(&view, cx);
+        let wrapper = view.read_with(cx, |view, _| view.canvas_bounds.get()).unwrap();
+        assert_eq!(wrapper.origin, view.read_with(cx, |view, _| view.scroll_handle.bounds().origin));
+    }
+
+    #[gpui::test]
+    fn no_marquee_while_panning(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, Modifiers};
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx, _) = marquee_fixture(cx);
+        view.update(cx, |view, cx| view.toggle_hand_tool(cx));
+        settle(&view, cx);
+        let start = cell_centre(&view, cx, 3, 3);
+        let end = cell_centre(&view, cx, 0, 0);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.marquee.is_none()), "a press under the pan layer never starts a marquee");
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selection_count()), 0);
+        assert!(view.read_with(cx, |view, _| view.marquee.is_none()));
     }
 
     /// The test platform has no real fonts or GPU, so it measures element-tree

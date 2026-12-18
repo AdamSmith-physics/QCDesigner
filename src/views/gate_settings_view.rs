@@ -608,13 +608,20 @@ impl Render for GateSettingsView {
 
         let circuit = self.circuit.read(cx);
         let Some(selected_gate) = circuit.selected_gate() else {
-            // Shown if no gate is selected
+            let count = circuit.selection_count();
+            // Shown if no gate is selected, or several are (they are edited together
+            // by copying, cutting, duplicating or deleting, not here).
             return v_flex()
                  .p_2()
                  .gap_2()
                  .size_full()
                  .items_center()
-                 .child("Please select a gate!");
+                 .child(if count > 1 {
+                     format!("{count} gates selected")
+                 } else {
+                     "Please select a gate!".to_string()
+                 })
+                 .children((count > 1).then(|| div().text_sm().child("Copy, cut, duplicate or delete them together.")));
         };
         let render_latex = selected_gate.render_latex;
         let has_result_wire = selected_gate.result_wire().is_some();
