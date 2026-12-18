@@ -25,6 +25,9 @@ pub struct Circuit {
     /// Gate whose label edit is still open; further label edits on it join
     /// the same undo step until `commit_edit` or another action closes it.
     open_label_edit: Option<GateId>,
+    /// Counts documents swapped in by `replace_document` (not edits, undo or redo), so
+    /// views can reset per-document view state such as zoom.
+    document_generation: u64,
 }
 
 /// Mutable access to figure geometry. Dropping it records one undo step for
@@ -134,6 +137,11 @@ impl Circuit {
         &self.document
     }
 
+    /// Changes whenever a different document is opened; unchanged by edits, undo and redo.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
     /// Replace the document (opening a project or starting a new circuit) and
     /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
@@ -142,7 +150,10 @@ impl Circuit {
             .gates()
             .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), &math_font, cx)))
             .collect();
+        let mut document = document;
+        document.fit_columns();
         self.document = document;
+        self.document_generation += 1;
         self.editor.clear();
         self.resize_notice = None;
         self.operand_notice = None;
@@ -151,6 +162,9 @@ impl Circuit {
     }
 
     fn record(&mut self, before: CircuitDocument) {
+        // Width follows content and belongs to the same undo step as the edit.
+        self.document.fit_columns();
+        self.editor.reconcile(&self.document);
         self.history.record(before);
         self.open_label_edit = None;
     }
@@ -709,6 +723,11 @@ impl Circuit {
         &self.labels[&id]
     }
 
+    /// Handles to every gate's label (cloned, so the caller can update them).
+    pub fn latex_labels(&self) -> Vec<Entity<LatexLabel>> {
+        self.labels.values().cloned().collect()
+    }
+
     pub fn set_selected_label(&mut self, text: SharedString, cx: &mut App) {
         if let Some(id) = self.apply_label(&text) {
             let gate = self.document.gate(id).unwrap();
@@ -805,6 +824,57 @@ impl Circuit {
 mod tests {
     use super::*;
     use crate::models::test_support::lock_ids;
+
+    #[test]
+    fn placing_near_the_right_edge_grows_the_grid_in_one_undo_step() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(2, 10).unwrap();
+        // Column 7 leaves columns 8..10, exactly MIN_FREE_COLUMNS free: no growth.
+        circuit.document.place(GateType::SingleQubit, 7, vec![0], "H").unwrap();
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: 8 });
+        let id = circuit.place_pending_gate(GateType::SingleQubit, "X").unwrap();
+        assert_eq!(circuit.document.gate(id).unwrap().column(), 8);
+        assert_eq!(circuit.document.columns(), 11);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.columns(), 10);
+        assert!(circuit.document.gate(id).is_none());
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.columns(), 11);
+    }
+
+    #[test]
+    fn width_is_a_function_of_content_capped_by_max_cells() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(10, 4998).unwrap();
+        document.place(GateType::SingleQubit, 4997, vec![0], "H").unwrap();
+        assert!(document.fit_columns());
+        assert_eq!(document.columns(), CircuitDocument::MAX_CELLS / 10);
+        assert!(!document.fit_columns());
+        let mut narrow = CircuitDocument::new(1, 4).unwrap();
+        narrow.fit_columns();
+        assert_eq!(narrow.columns(), CircuitDocument::DEFAULT_COLUMNS);
+        assert_eq!(CircuitDocument::default().columns(), CircuitDocument::DEFAULT_COLUMNS);
+    }
+
+    #[test]
+    fn deleting_trailing_gates_shrinks_the_grid_and_undo_restores_it() {
+        let _guard = lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(3, 30).unwrap();
+        let id = circuit.document.place(GateType::SingleQubit, 20, vec![0], "H").unwrap();
+        circuit.document.fit_columns();
+        let grown = 20 + 1 + CircuitDocument::MIN_FREE_COLUMNS;
+        assert_eq!(circuit.document.columns(), grown);
+        circuit.editor.click_empty_cell(Coordinate { row: 1, column: grown - 1 });
+        circuit.remove_gate(id);
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
+        assert!(circuit.pending_cell().is_none());
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.columns(), grown);
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.columns(), CircuitDocument::DEFAULT_COLUMNS);
+    }
 
     #[test]
     fn cnot_role_picks_are_atomic_and_undoable_in_both_modes() {
@@ -1234,6 +1304,40 @@ mod tests {
     }
 
     #[test]
+    fn set_name_is_one_undo_step_and_a_no_op_when_unchanged() {
+        let mut circuit = Circuit::default();
+        assert!(!circuit.set_name("  "));
+        assert!(!circuit.can_undo());
+
+        assert_round_trip(&mut circuit, |c| assert!(c.set_name("Bell pair")));
+        assert!(circuit.can_redo());
+        assert!(circuit.restore(false));
+        assert_eq!(circuit.document.name(), "Bell pair");
+
+        // The same name, even padded, records nothing: one step back reaches the start.
+        assert!(!circuit.set_name(" Bell pair "));
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document.name(), "");
+        assert!(!circuit.can_undo());
+        assert!(circuit.can_redo());
+
+        // A new edit discards redo.
+        assert!(circuit.set_name("Other"));
+        assert!(!circuit.can_redo());
+        assert!(circuit.restore(true));
+
+        // Renaming twice takes two undo steps, and clearing the name is one.
+        assert!(circuit.set_name("A"));
+        assert!(circuit.set_name("B"));
+        assert!(circuit.set_name(""));
+        for expected in ["B", "A", ""] {
+            assert!(circuit.restore(true));
+            assert_eq!(circuit.document.name(), expected);
+        }
+        assert!(!circuit.can_undo());
+    }
+
+    #[test]
     fn labeled_wire_cannot_be_removed_until_cleared_and_resize_is_undoable() {
         let mut circuit = Circuit::default();
         assert!(circuit.set_wire_label(2, "ancilla".into(), false));
@@ -1643,7 +1747,7 @@ mod tests {
         assert_eq!(circuit.selected_gate().unwrap().swap_style(), SwapStyle::Cross);
         assert_eq!(circuit.selected_gate().unwrap().id(), id);
         // The style does not apply to other gates.
-        let h = placed(&mut circuit, 2, 3, "H");
+        let h = placed(&mut circuit, 2, 2, "H");
         circuit.select_gate(h);
         circuit.set_selected_swap_style(SwapStyle::Crossing);
         assert_eq!(circuit.document.gate(h).unwrap().swap_style(), SwapStyle::Cross);

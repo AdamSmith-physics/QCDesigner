@@ -87,10 +87,17 @@ pub enum PlacementError {
     UsedMeasurementResult,
 }
 
+/// Longest circuit name, in characters. Longer names are cut when set and rejected on load.
+pub const MAX_NAME_CHARS: usize = 200;
+
 impl CircuitDocument {
-    pub(crate) const MAX_CELLS: usize = 10_000;
+    pub(crate) const MAX_CELLS: usize = 50_000;
+    /// Empty columns kept after the last gate.
+    pub const MIN_FREE_COLUMNS: usize = 2;
+    /// Width of a new circuit and the least the grid is ever fitted to.
+    pub const DEFAULT_COLUMNS: usize = 3;
     /// Most rows the editor will resize to, whether by the + button or typed input.
-    pub const MAX_ROWS: usize = 10;
+    pub const MAX_ROWS: usize = 100;
 
     pub fn new(rows: usize, columns: usize) -> Option<Self> {
         if !Self::supports_grid(rows, columns) {
@@ -115,12 +122,14 @@ impl CircuitDocument {
         &self.name
     }
 
-    /// Sets the name, trimmed of surrounding whitespace and with line breaks
-    /// replaced by spaces. An empty name unnames the circuit. Returns false and
+    /// Sets the name, with control characters (line breaks, tabs) replaced by
+    /// spaces, cut to [`MAX_NAME_CHARS`] characters and trimmed of surrounding
+    /// whitespace. An empty name unnames the circuit. Returns false and
     /// changes nothing when the result equals the current name.
     pub fn set_name(&mut self, name: &str) -> bool {
-        let name = name.replace(['\r', '\n'], " ");
-        let name = name.trim();
+        let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+        let name = name.trim_end();
         if name == self.name {
             return false;
         }
@@ -302,6 +311,21 @@ impl CircuitDocument {
 
     pub fn columns(&self) -> usize {
         self.columns
+    }
+
+    /// Size the grid from its content: `DEFAULT_COLUMNS`, or the last used
+    /// column plus `MIN_FREE_COLUMNS` when that is more, limited by
+    /// `MAX_CELLS`. Grows and shrinks. Returns whether the width changed.
+    pub fn fit_columns(&mut self) -> bool {
+        let used = self.gates.iter().map(|gate| gate.column() + 1).max().unwrap_or(0);
+        let wanted = (used + Self::MIN_FREE_COLUMNS)
+            .max(Self::DEFAULT_COLUMNS)
+            .min(Self::MAX_CELLS / self.rows.max(1))
+            .max(used)
+            .max(1);
+        let changed = wanted != self.columns;
+        self.columns = wanted;
+        changed
     }
 
     pub fn set_rows(&mut self, rows: usize) -> bool {
@@ -714,6 +738,18 @@ impl CircuitDocument {
             .find(|gate| gate.column == cell.column && self.gate_span(gate).contains(&cell.row))
     }
 
+    /// Every occupied cell (row, column) mapped to the gate covering it, built in one pass.
+    /// Equivalent to calling `gate_at` for each cell.
+    pub fn cell_map(&self) -> std::collections::HashMap<(usize, usize), &Gate> {
+        let mut map = std::collections::HashMap::new();
+        for gate in &self.gates {
+            for row in self.gate_span(gate) {
+                map.entry((row, gate.column)).or_insert(gate);
+            }
+        }
+        map
+    }
+
     pub fn gates(&self) -> impl Iterator<Item = &Gate> {
         self.gates.iter()
     }
@@ -735,7 +771,7 @@ impl CircuitDocument {
 
 impl Default for CircuitDocument {
     fn default() -> Self {
-        Self::new(3, 10).expect("default circuit dimensions are positive")
+        Self::new(3, Self::DEFAULT_COLUMNS).expect("default circuit dimensions are positive")
     }
 }
 
@@ -828,6 +864,12 @@ mod tests {
         assert_eq!(doc.name(), "a  b");
         assert!(doc.set_name(""));
         assert_eq!(doc.name(), "");
+        // Tabs and other control characters read as spaces; long names are cut.
+        assert!(doc.set_name("a\tb\u{7}c"));
+        assert_eq!(doc.name(), "a b c");
+        assert!(doc.set_name(&"x".repeat(MAX_NAME_CHARS + 50)));
+        assert_eq!(doc.name().chars().count(), MAX_NAME_CHARS);
+        assert!(!doc.set_name(&"x".repeat(MAX_NAME_CHARS)));
     }
 
     #[test]

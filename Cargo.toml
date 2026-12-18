@@ -52,3 +52,12 @@ gpui-kit = { version = "1.0.0", default-features = false, features = ["web-threa
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2.130"
 console_error_panic_hook = "0.1"
+
+# Size-tuned profile for the browser bundle (scripts/build-web.sh). Native `release` is unchanged.
+[profile.web-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

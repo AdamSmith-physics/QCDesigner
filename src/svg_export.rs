@@ -823,7 +823,7 @@ mod tests {
             (FigureFormat::Jpeg, ImageFormat::Jpeg, 255),
         ] {
             let path = directory.path().join(format.filename());
-            save_figure(&path, &svg, format).unwrap();
+            save_figure(&path, &svg, format, &crate::figure_export::RasterOptions { margin: EXPORT_MARGIN, ..Default::default() }).unwrap();
             let reader = ImageReader::open(path).unwrap().with_guessed_format().unwrap();
             assert_eq!(reader.format(), Some(encoded_format));
             let pixels = reader.decode().unwrap().into_rgba8();
@@ -1158,7 +1158,7 @@ mod tests {
     #[test]
     fn preset_and_rotation_labels_export_in_their_cells() {
         let _guard = lock_ids();
-        let mut document = CircuitDocument::default();
+        let mut document = CircuitDocument::new(3, 10).unwrap();
         let mut labels = HashMap::new();
         let rotations = [r"R_x(\theta)", r"R_y(\pi/2)", r"R_z(\pi/4)"];
         for (column, label) in ["I", "S†", "T†"].into_iter().chain(rotations).enumerate() {
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn empty_document_exports_every_wire() {
-        let svg = write_svg(&CircuitDocument::default(), &HashMap::new()).unwrap();
+        let svg = write_svg(&CircuitDocument::new(3, 10).unwrap(), &HashMap::new()).unwrap();
         let xml = Document::parse(&svg).unwrap();
         let root = xml.root_element();
         assert_eq!(root.attribute("viewBox"), Some("-8 -8 504 152"));
@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn crop_keeps_interior_gaps_and_respects_wide_labels_and_reversed_operands() {
         let _guard = lock_ids();
-        let mut doc = CircuitDocument::default();
+        let mut doc = CircuitDocument::new(3, 10).unwrap();
         let h = doc
             .place(GateType::SingleQubit, 2, vec![0], "<&> 'x'")
             .unwrap();
@@ -1872,5 +1872,19 @@ mod tests {
             let golden = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {}", path.display()));
             assert!(golden == svg, "SVG for the {name} reference circuit changed");
         }
+    }
+
+    #[test]
+    fn forty_wire_circuit_exports_to_svg_and_scales_with_wires() {
+        let _guard = lock_ids();
+        let mut document = CircuitDocument::new(40, 6).unwrap();
+        for row in 0..40 {
+            document.place(GateType::SingleQubit, row % 5, vec![row], "H").unwrap();
+        }
+        let svg = write_svg(&document, &HashMap::new()).unwrap();
+        let parsed = roxmltree::Document::parse(&svg).unwrap();
+        assert!(parsed.root_element().has_tag_name("svg"));
+        let height: f32 = parsed.root_element().attribute("height").unwrap().trim_end_matches("pt").parse().unwrap();
+        assert!(height > 40.0 * document.render_settings.gate_size, "{height}");
     }
 }

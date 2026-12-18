@@ -1,6 +1,6 @@
 use gpui_kit::*;
 use gpui_kit::component::{
-    ActiveTheme,
+    ActiveTheme, Icon, Sizable,
     tab::TabBar,
     tooltip::Tooltip,
     h_flex, v_flex,
@@ -9,6 +9,8 @@ use crate::components::{paint_cnot, paint_swap, measurement_meter};
 use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
 use crate::utils::{GateType, SwapStyle, WireState};
 use crate::models::Circuit;
+use crate::views::CircuitView;
+use gpui_kit::prelude::FluentBuilder;
 use crate::utils::GatePreset;
 use crate::utils::gate_preset::{BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, FIXED_PRESETS, INTERACTION_PRESETS, ROTATION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET, RESET_PRESET};
 use crate::utils::constants::{self, gate_selector};
@@ -17,20 +19,59 @@ use crate::utils::constants::{self, gate_selector};
 pub struct GateSelectorView {
     // Models
     circuit: Entity<Circuit>,
+    /// The canvas whose zoom and hand tool the tab-strip controls drive.
+    circuit_view: Entity<CircuitView>,
 }
 
 impl GateSelectorView {
     fn measurement_glyph(color: Hsla) -> AnyElement {
         measurement_meter(gate_selector::BOX_SIZE * 0.62, gate_selector::BOX_BORDER_WIDTH, color)
     }
-    pub fn new(circuit: Entity<Circuit>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(circuit: Entity<Circuit>, circuit_view: Entity<CircuitView>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&circuit, |_,_entity, cx| {
             cx.notify()
         }).detach();
+        // Keeps the zoom percentage and hand-tool highlight current.
+        cx.observe(&circuit_view, |_, _, cx| cx.notify()).detach();
 
         Self {
             circuit: circuit,
+            circuit_view,
         }
+    }
+
+    /// Hand tool, zoom out, percentage (reset) and zoom in, shown at the right of the tab strip.
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (percent, hand_on) = {
+            let view = self.circuit_view.read(cx);
+            (view.zoom_percent(), view.hand_tool_active())
+        };
+        let theme = cx.theme();
+        let (fg, hover_bg, active_bg) = (theme.foreground, theme.secondary_hover, theme.secondary_active);
+        let button = |id: &'static str| div().id(id)
+            .w(px(26.0)).h(px(24.0)).flex().items_center().justify_center().rounded(px(4.0))
+            .text_size(px(14.0)).text_color(fg).cursor_pointer()
+            .hover(move |style| style.bg(hover_bg));
+        let canvas = self.circuit_view.clone();
+        let (c1, c2, c3, c4) = (canvas.clone(), canvas.clone(), canvas.clone(), canvas);
+        h_flex().items_center().gap(px(2.0)).px(px(8.0))
+            .child(button("zoom-hand")
+                .when(hand_on, |b| b.bg(active_bg))
+                .tooltip(|window, cx| Tooltip::new("Hand tool: drag to pan (or hold Space, or use the middle mouse button)").build(window, cx))
+                .child(Icon::default().path("assets/hand.svg").small())
+                .on_click(move |_, _, cx| { c1.update(cx, |view, cx| view.toggle_hand_tool(cx)); cx.stop_propagation(); }))
+            .child(button("zoom-out")
+                .tooltip(|window, cx| Tooltip::new("Zoom out").build(window, cx))
+                .child("\u{2212}")
+                .on_click(move |_, _, cx| { c2.update(cx, |view, cx| view.zoom_out(cx)); cx.stop_propagation(); }))
+            .child(button("zoom-reset").w(px(52.0)).text_size(px(12.0))
+                .tooltip(|window, cx| Tooltip::new("Reset zoom to 100%").build(window, cx))
+                .child(format!("{percent}%"))
+                .on_click(move |_, _, cx| { c3.update(cx, |view, cx| view.reset_zoom(cx)); cx.stop_propagation(); }))
+            .child(button("zoom-in")
+                .tooltip(|window, cx| Tooltip::new("Zoom in").build(window, cx))
+                .child("+")
+                .on_click(move |_, _, cx| { c4.update(cx, |view, cx| view.zoom_in(cx)); cx.stop_propagation(); }))
     }
 
     /// A themed palette box that places `preset` at the
@@ -322,12 +363,14 @@ impl Render for GateSelectorView {
             constants::gate_selector::NO_PENDING_HINT
         };
 
+        let zoom_controls = self.zoom_controls(cx);
         v_flex()
             .size_full()
             .child(
                 TabBar::new("underline")
                     .w_full()
                     .selected_index(0)
+                    .suffix(zoom_controls)
                     .child(constants::gate_selector::PANEL_TITLE)
             )
             .child(

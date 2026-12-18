@@ -5,7 +5,6 @@ use crate::components::LatexLabel;
 use crate::layout::{controlled_phase_symbol, controlled_phase_symbol_of_width, cz_symbol, span_height, LabelSize};
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
-use crate::utils::dimensions;
 
 // --- phase_button ---
 //
@@ -56,7 +55,7 @@ pub fn controlled_phase_button(
     let spacer = div().flex_none().h(px(span_height(&render_settings, rows) - gs));
     let gate_box = div()
         .flex_none()
-        .p(dimensions::gate_button::LABEL_PADDING)
+        .p(px(crate::layout::LABEL_PADDING * render_settings.zoom()))
         .text_size(px(render_settings.gate_label_font_size()))
         .font_family(font_family)
         .flex()

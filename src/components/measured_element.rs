@@ -32,6 +32,7 @@ impl MeasuredElement {
         self
     }
 
+    #[allow(dead_code)]
     pub fn on_measure(
         mut self,
         cb: impl FnOnce(Size<Pixels>, &mut Window, &mut App) + 'static,

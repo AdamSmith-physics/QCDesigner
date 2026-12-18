@@ -14,6 +14,14 @@ pub struct RenderSettings {
     pub corner_radius: f32,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// Editor view scale. Always 1.0 in documents and exports; only the canvas
+    /// uses `scaled` to obtain a zoomed copy, so it is never saved.
+    #[serde(skip, default = "unit_zoom")]
+    zoom: f32,
+}
+
+fn unit_zoom() -> f32 {
+    1.0
 }
 
 fn default_gate_label_font_size() -> f32 {
@@ -29,6 +37,25 @@ impl RenderSettings {
             corner_radius: corner_radius,
             row_gap: row_gap,
             column_gap: column_gap,
+            zoom: 1.0,
+        }
+    }
+
+    /// The view scale these settings were produced for (1.0 unless `scaled`).
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// A copy with every dimension multiplied by `zoom`, for drawing the editor canvas.
+    pub fn scaled(&self, zoom: f32) -> Self {
+        Self {
+            gate_size: self.gate_size * zoom,
+            gate_label_font_size: self.gate_label_font_size * zoom,
+            line_thickness: self.line_thickness * zoom,
+            corner_radius: self.corner_radius * zoom,
+            row_gap: self.row_gap * zoom,
+            column_gap: self.column_gap * zoom,
+            zoom: self.zoom * zoom,
         }
     }
 
@@ -176,5 +203,23 @@ mod column_gap_tests {
             settings.increase_column_gap();
             assert_eq!(settings.column_gap, 6.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn unit_zoom_is_the_identity_and_zoom_is_not_serialized() {
+        let settings = RenderSettings::default();
+        assert_eq!(settings.scaled(1.0), settings);
+        let scaled = settings.scaled(2.0);
+        assert_eq!(scaled.gate_size, settings.gate_size * 2.0);
+        assert_eq!(scaled.gate_label_font_size(), settings.gate_label_font_size() * 2.0);
+        assert_eq!(scaled.zoom(), 2.0);
+        assert!(!serde_json::to_string(&scaled).unwrap().contains("zoom"));
+        let back: RenderSettings = serde_json::from_str(&serde_json::to_string(&scaled).unwrap()).unwrap();
+        assert_eq!(back.zoom(), 1.0);
     }
 }

@@ -1,12 +1,13 @@
 use gpui_kit::*;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
-use std::{cell::RefCell, rc::Rc, collections::HashMap};
+use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::Circuit;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
-use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
 
 // --- end of imports ---
 
@@ -15,6 +16,38 @@ use crate::components::{ LatexLabel, ScrollCenter, MeasuredElement, add_gate_but
 const WIRE_END_CHIP_SIZE: f32 = 14.0;
 const WIRE_END_CHIP_TEXT_SIZE: f32 = 9.0;
 
+/// Editor zoom limits and the steps used by the buttons and keys.
+pub const ZOOM_MIN: f32 = 0.25;
+pub const ZOOM_MAX: f32 = 4.0;
+const ZOOM_STEPS: [f32; 16] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+
+/// The zoom one step above `zoom`, or the maximum.
+pub fn zoom_step_in(zoom: f32) -> f32 {
+    ZOOM_STEPS.iter().copied().find(|step| *step > zoom * 1.001).unwrap_or(ZOOM_MAX)
+}
+
+/// The zoom one step below `zoom`, or the minimum.
+pub fn zoom_step_out(zoom: f32) -> f32 {
+    ZOOM_STEPS.iter().rev().copied().find(|step| *step < zoom / 1.001).unwrap_or(ZOOM_MIN)
+}
+
+/// Round the dimensions that size stacked cells to whole device pixels. GPUI rounds element
+/// sizes and gaps to device pixels, so fractional values would drift away from the exactly
+/// placed wires over many rows.
+pub(crate) fn snap_to_device_pixels(mut settings: crate::models::RenderSettings, scale: f32) -> crate::models::RenderSettings {
+    let snap = |value: f32| ((value * scale).round().max(1.0)) / scale;
+    settings.gate_size = snap(settings.gate_size);
+    settings.row_gap = snap(settings.row_gap);
+    settings.column_gap = snap(settings.column_gap);
+    settings
+}
+
+/// An in-progress drag that pans the canvas.
+struct PanDrag {
+    mouse_start: Point<Pixels>,
+    offset_start: Point<Pixels>,
+}
+
 /// Renders the circuit grid with gate buttons and background wires.
 pub struct CircuitView {
     // Models
@@ -22,29 +55,201 @@ pub struct CircuitView {
 
     // Private fields
     scroll_handle: ScrollHandle,
-    /// Taffy-resolved content width from the previous frame; fed back into
-    /// ScrollCenter so content doesn't collapse when the viewport is narrower.
-    content_width: Option<Pixels>,
+    /// How the last frame placed the circuit (viewport, content size, centring margin),
+    /// written by `ScrollCenter` during prepaint. Used to zoom about a point.
+    centre_layout: Rc<Cell<Option<CentreLayout>>>,
+    /// The circuit's `document_generation` last seen, to reset the view on a new document.
+    document_generation: u64,
     label_style: TextStyle,
     /// Per wire: the LaTeX source, its math font family and the compiled label.
     wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
     wire_edit_request: Option<usize>,
+    /// View scale of the editor canvas. Not saved, not undoable, never used by exports.
+    zoom: f32,
+    /// The hand tool: dragging the canvas pans it instead of editing.
+    hand_tool: bool,
+    /// Space is held, which pans like the hand tool.
+    space_held: bool,
+    pan: Option<PanDrag>,
+    /// The circuit content's drawn bounds, one entry per frame, for tests.
+    #[cfg(test)]
+    content_bounds_log: Rc<RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 impl CircuitView {
-    pub fn new(circuit: Entity<Circuit>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(circuit: Entity<Circuit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 
-        cx.observe(&circuit, |_,_entity, cx| {
+        cx.observe(&circuit, |this, circuit, cx| {
+            // A different document starts at 100% and the origin; edits, undo and redo keep the view.
+            let generation = circuit.read(cx).document_generation();
+            if generation != this.document_generation {
+                this.document_generation = generation;
+                this.reset_view();
+            }
             cx.notify()
         }).detach();
         
+        // A key-up delivered to another window would leave Space stuck on.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && (this.space_held || this.pan.is_some()) {
+                this.space_held = false;
+                this.pan = None;
+                cx.notify();
+            }
+        }).detach();
+
+        let document_generation = circuit.read(cx).document_generation();
         Self {
             circuit: circuit,
             scroll_handle: ScrollHandle::new(),
-            content_width: None,
+            centre_layout: Rc::default(),
+            document_generation,
             label_style: TextStyle::default(),
             wire_math_labels: HashMap::new(),
             wire_edit_request: None,
+            zoom: 1.0,
+            hand_tool: false,
+            space_held: false,
+            pan: None,
+            #[cfg(test)]
+            content_bounds_log: Rc::default(),
+        }
+    }
+
+    /// Zoom 100%, scrolled to the origin. Used when a different circuit is opened.
+    fn reset_view(&mut self) {
+        self.zoom = 1.0;
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.pan = None;
+    }
+
+    /// The zoom (not the hand tool), for tests.
+    #[cfg(test)]
+    pub(crate) fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    fn padding(zoom: f32) -> Size<Pixels> {
+        size(dimensions::PADDING, dimensions::canvas_margin_y(zoom))
+    }
+
+    /// Set the zoom, keeping the content point under `anchor` (a window position;
+    /// the viewport centre if `None`) where it is.
+    pub fn set_zoom(&mut self, zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        if (zoom - self.zoom).abs() < 1e-4 {
+            return;
+        }
+        let factor = zoom / self.zoom;
+        let bounds = self.scroll_handle.bounds();
+        let anchor = anchor.unwrap_or_else(|| bounds.center());
+        // Content (at the old zoom) starts after the padding and any centring margin; the
+        // scaled content starts after the new padding. Zoom about the former origin.
+        let layout = self.centre_layout.get();
+        let old_margin = layout.map_or(point(px(0.0), px(0.0)), |layout| layout.margin);
+        let old_padding = Self::padding(self.zoom);
+        let old_origin = point(old_padding.width + old_margin.x, old_padding.height + old_margin.y);
+        let new_padding = Self::padding(zoom);
+        let relative = anchor - bounds.origin;
+        let offset = self.scroll_handle.offset();
+        let mut new_offset = point(
+            (relative.x - (relative.x - offset.x - old_origin.x) * factor - new_padding.width).min(px(0.0)),
+            (relative.y - (relative.y - offset.y - old_origin.y) * factor - new_padding.height).min(px(0.0)),
+        );
+        // Content that will fit after the change is centred, not scrolled.
+        if let Some(CentreLayout { viewport, content, .. }) = layout {
+            if f32::from(content.width) * factor + 2.0 * f32::from(new_padding.width) <= f32::from(viewport.width) { new_offset.x = px(0.0); }
+            if f32::from(content.height) * factor + 2.0 * f32::from(new_padding.height) <= f32::from(viewport.height) { new_offset.y = px(0.0); }
+        }
+        self.zoom = zoom;
+        self.scroll_handle.set_offset(new_offset);
+        cx.notify();
+    }
+
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(zoom_step_in(self.zoom), None, cx);
+    }
+
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(zoom_step_out(self.zoom), None, cx);
+    }
+
+    pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(1.0, None, cx);
+    }
+
+    /// The current zoom as a whole percentage, for the toolbar label.
+    pub fn zoom_percent(&self) -> i32 {
+        (self.zoom * 100.0).round() as i32
+    }
+
+    pub fn hand_tool_active(&self) -> bool {
+        self.hand_tool
+    }
+
+    pub fn toggle_hand_tool(&mut self, cx: &mut Context<Self>) {
+        self.hand_tool = !self.hand_tool;
+        cx.notify();
+    }
+
+    /// Drag the canvas while a pan is in progress; stops if the button is no longer down.
+    fn pan_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pan) = &self.pan else { return };
+        if event.pressed_button.is_none() {
+            self.pan = None;
+            cx.notify();
+            return;
+        }
+        let moved = event.position - pan.mouse_start;
+        let max = self.scroll_handle.max_offset();
+        self.scroll_handle.set_offset(point(
+            (pan.offset_start.x + moved.x).clamp(-max.x, px(0.0)),
+            (pan.offset_start.y + moved.y).clamp(-max.y, px(0.0)),
+        ));
+        // Only the scroll offset changed: repaint without rebuilding the element tree.
+        window.refresh();
+    }
+
+    fn end_pan(&mut self, cx: &mut Context<Self>) {
+        if self.pan.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn panning_enabled(&self) -> bool {
+        self.hand_tool || self.space_held
+    }
+
+    /// Handle zoom shortcuts and Space-to-pan. Returns whether the key was used.
+    /// Keys typed into a text input are left alone.
+    pub fn handle_key_down(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        if crate::app::text_input_focused(window) {
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.secondary(cx) && !keystroke.modifiers.alt {
+            match keystroke.key.as_str() {
+                "=" | "+" => self.zoom_in(cx),
+                "-" => self.zoom_out(cx),
+                "0" => self.reset_zoom(cx),
+                _ => return false,
+            }
+            return true;
+        }
+        if keystroke.key == "space" && !keystroke.modifiers.modified() {
+            if !self.space_held {
+                self.space_held = true;
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.space_held {
+            self.space_held = false;
+            cx.notify();
         }
     }
 
@@ -77,28 +282,6 @@ impl Render for CircuitView {
         // Gate and wire labels take their family from this, so measuring and drawing agree.
         let figure_family: SharedString = self.label_style.font_family.clone();
 
-// --- Content measurement callback ---
-         //
-         // MeasuredElement reports the full resolved Size<Pixels>.  We only
-         // need the width today (to feed ScrollCenter's min_content_width),
-         // so the height is ignored for now — the signature keeps it
-         // available when a consumer needs it later.
-        let weak = cx.weak_entity();
-        let on_measure_cb = move |size: Size<Pixels>, window: &mut Window, cx: &mut App| {
-            window.defer(cx, move |_window, cx| {
-                let width = size.width;
-                if let Some(entity) = weak.upgrade() {
-                    entity.update(cx, |this: &mut CircuitView, cx| {
-                        if this.content_width != Some(width) {
-                            this.content_width = Some(width);
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-        };
-       
-        
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
         let math_font = self.circuit.read(cx).document().math_font().to_string();
         for (wire, label) in wire_labels.iter().enumerate() {
@@ -114,10 +297,20 @@ impl Render for CircuitView {
             }
         }
         self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
+        // The compiled labels are vector SVGs: scale their display size, don't recompile.
+        let zoom = self.zoom;
+        for label in self.circuit.read(cx).latex_labels() {
+            label.update(cx, |label, cx| label.set_zoom(zoom, cx));
+        }
+        for (_, _, label) in self.wire_math_labels.values() {
+            label.update(cx, |label, cx| label.set_zoom(zoom, cx));
+        }
         let circuit = self.circuit.read(cx);
         let document = circuit.document();
         let font_size = px(document.render_settings.gate_label_font_size());
         let line_height = crate::components::label_line_height(&self.label_style, font_size, window);
+        // Labels are fitted at 100% (measured at the document's own sizes), then every
+        // dimension is scaled: the zoom is a view setting and the shared layout is untouched.
         let render_settings = layout::fit_gate_labels(document, |gate| {
             if gate.render_latex {
                 return circuit.latex_label(gate.id()).read(cx).compiled_svg().map_or(0.0, |(_, _, height)| height);
@@ -125,7 +318,8 @@ impl Render for CircuitView {
             // Like GPUI's unwrapped text layout, count blank and trailing lines.
             f32::from(line_height) * gate.label.split('\n').count() as f32
         });
-        let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE);
+        let render_settings = snap_to_device_pixels(render_settings.scaled(zoom), window.scale_factor());
+        let connector_font_size = px(layout::CONNECTOR_LABEL_FONT_SIZE * zoom);
         let connector_height = crate::components::label_line_height(&self.label_style, connector_font_size, window);
         let connector_labels: HashMap<_, _> = document.gates()
             .filter(|gate| !gate.connector_label().is_empty())
@@ -158,6 +352,7 @@ impl Render for CircuitView {
         let gap_rows = Rc::new(gap_rows);
         let wire_gaps = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let occupied = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
+        let cells = document.cell_map();
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
         for col in 0..num_cols {
@@ -166,7 +361,7 @@ impl Render for CircuitView {
 
                 let coord = Coordinate {row: row, column: col};
 
-                match document.gate_at(coord) {
+                match cells.get(&(row, col)).copied() {
                     // A multi-row gate is one element at the top row of its
                     // span; the rows it covers get no element of their own.
                     Some(gate) if *document.gate_span(gate).start() != row => {}
@@ -398,19 +593,20 @@ impl Render for CircuitView {
         .absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0));
         
 
+        let wire_label_font_size = WIRE_LABEL_FONT_SIZE * zoom;
         let wire_labels = document.wire_labels();
         let mut label_width: f32 = 0.0;
         for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width)
+                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
             } else {
-                let shaped = window.text_system().shape_text(label.text.clone().into(), px(WIRE_LABEL_FONT_SIZE), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
             }.unwrap_or(0.0);
             label_width = label_width.max(width);
         }
-        let gutter_content_width = label_width.max(18.0);
-        let gutter_gap = if label_width > 0.0 { 8.0 } else { 0.0 };
+        let gutter_content_width = label_width.max(18.0 * zoom);
+        let gutter_gap = if label_width > 0.0 { 8.0 * zoom } else { 0.0 };
         let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
             let on_edit = cx.listener(move |this, _, _, cx| {
                 this.wire_edit_request = Some(wire);
@@ -427,7 +623,7 @@ impl Render for CircuitView {
                 }
             } else {
                 div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end()
-                    .text_size(px(WIRE_LABEL_FONT_SIZE)).font_family(figure_family.clone()).text_right().child(label.text.clone())
+                    .text_size(px(wire_label_font_size)).font_family(figure_family.clone()).text_right().child(label.text.clone())
             };
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
@@ -438,7 +634,7 @@ impl Render for CircuitView {
                 .cursor_pointer().on_click(on_edit).child(label_content);
             if empty {
                 row = row.child(div().absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0))
-                    .flex().items_center().justify_center().text_size(px(12.0)).text_color(rgb(0x777777)).opacity(0.0)
+                    .flex().items_center().justify_center().text_size(px(12.0 * zoom)).text_color(rgb(0x777777)).opacity(0.0)
                     .group_hover("wire-label-row", |style| style.opacity(0.65)).child("+"));
             }
             row
@@ -471,11 +667,11 @@ impl Render for CircuitView {
             let disabled = reason.is_some();
             let chip_colour = if disabled { rgb(0xaaaaaa) } else { rgb(0x555555) };
             let chip = div().id(("wire-end-toggle", wire))
-                .w(px(WIRE_END_CHIP_SIZE.max(18.0))).h(px(WIRE_END_CHIP_SIZE))
+                .w(px(WIRE_END_CHIP_SIZE.max(18.0) * zoom)).h(px(WIRE_END_CHIP_SIZE * zoom))
                 .flex().items_center().justify_center()
-                .rounded(px(3.0)).border_1().border_color(chip_colour)
-                .text_size(px(WIRE_END_CHIP_TEXT_SIZE)).text_color(chip_colour)
-                .line_height(px(WIRE_END_CHIP_SIZE - 2.0)).whitespace_nowrap()
+                .rounded(px(3.0 * zoom)).border(px(zoom)).border_color(chip_colour)
+                .text_size(px(WIRE_END_CHIP_TEXT_SIZE * zoom)).text_color(chip_colour)
+                .line_height(px((WIRE_END_CHIP_SIZE - 2.0) * zoom)).whitespace_nowrap()
                 .child(text)
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .when(!disabled, |chip| chip.cursor_pointer()
@@ -504,22 +700,79 @@ impl Render for CircuitView {
             .child(circuit_grid)
             .child(end_toggle_column);
     
-        let measured_content = MeasuredElement::new(content).on_measure(on_measure_cb);
+        #[cfg(test)]
+        let content = {
+            let log = self.content_bounds_log.clone();
+            MeasuredElement::new(content).on_bounds(move |bounds| log.borrow_mut().push(bounds))
+        };
     
         // --- Root element ---
-        div().id("circuit-canvas").flex_1().min_w(px(0.0)).flex().flex_col()
+        let weak = cx.weak_entity();
+        let line_height = window.line_height();
+        let scroll_zoom = move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| -> bool {
+            // Platform modifier + scroll zooms about the pointer; plain scroll pans as before.
+            if !(event.modifiers.secondary(cx) || event.modifiers.control) { return false; }
+            let delta = f32::from(event.delta.pixel_delta(line_height).y);
+            let position = event.position;
+            weak.update(cx, |this: &mut CircuitView, cx| {
+                this.set_zoom(this.zoom * (1.0 + delta * 0.005).clamp(0.5, 2.0), Some(position), cx);
+            }).ok();
+            true
+        };
+        let panning = self.pan.is_some();
+        let can_pan = self.panning_enabled();
+        // While panning is on (hand tool or Space), a transparent layer over the canvas
+        // blocks hover and clicks on the cells beneath, so only dragging does anything.
+        // It still passes scroll events through and carries the pan's move and release.
+        let pan_layer = div().id("pan-layer").absolute().top_0().left_0().size_full()
+            .block_mouse_except_scroll()
+            .when(panning, |layer| layer.cursor_grabbing())
+            .when(!panning, |layer| layer.cursor_grab())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.pan_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)));
+
+        let padding = Self::padding(self.zoom);
+        let canvas = div().id("circuit-canvas").flex_1().min_h(px(0.0)).relative().flex().flex_col()
             .bg(BUTTON_BG)
+            .when(panning, |canvas| canvas.cursor_grabbing())
+            .when(!panning && can_pan, |canvas| canvas.cursor_grab())
+            // Left-drag with the hand tool or Space, and any middle-drag, pans. Captured so
+            // the gates underneath never see the press.
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                let pans = event.button == MouseButton::Middle || (event.button == MouseButton::Left && this.panning_enabled());
+                if pans {
+                    this.pan = Some(PanDrag { mouse_start: event.position, offset_start: this.scroll_handle.offset() });
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.pan_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.end_pan(cx)))
+            .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
+                this.set_zoom(this.zoom * (1.0 + event.delta).clamp(0.5, 2.0), Some(event.position), cx);
+            }))
             // Clicking anywhere in the circuit view that isn't already
             // handled (gate cells call cx.stop_propagation() on their own
             // click handlers above) deselects the current gate.
             .on_click(cx.listener(|this, _, _, cx| {
                 this.deselect(cx);
             }))
-            .child( 
-                ScrollCenter::new(self.scroll_handle.clone(), measured_content)
-                    .p(dimensions::PADDING)
-                    .min_content_width(self.content_width),
+            .child(
+                ScrollCenter::new(self.scroll_handle.clone(), content)
+                    .padding_xy(padding.width, padding.height)
+                    .report_layout(self.centre_layout.clone())
+                    .on_scroll_hook(scroll_zoom),
             )
+            .when(can_pan, |canvas| canvas.child(pan_layer));
+
+        div().id("circuit-view").flex_1().min_w(px(0.0)).min_h(px(0.0)).flex().flex_col()
+            .child(canvas)
     }
 }
 
@@ -645,4 +898,252 @@ fn result_connector_element(
                 .on_click(on_click),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZOOM_MAX, ZOOM_MIN, zoom_step_in, zoom_step_out};
+
+    #[test]
+    fn zoom_steps_walk_the_table_and_stop_at_the_limits() {
+        assert_eq!(zoom_step_in(1.0), 1.1);
+        assert_eq!(zoom_step_out(1.0), 0.9);
+        assert_eq!(zoom_step_in(0.95), 1.0);
+        assert_eq!(zoom_step_out(ZOOM_MIN), ZOOM_MIN);
+        assert_eq!(zoom_step_in(ZOOM_MAX), ZOOM_MAX);
+        let mut zoom = ZOOM_MIN;
+        for _ in 0..40 { zoom = zoom_step_in(zoom); }
+        assert_eq!(zoom, ZOOM_MAX);
+    }
+
+    #[test]
+    fn stacked_rows_stay_on_whole_device_pixels_at_fractional_zoom() {
+        use crate::layout::row_pitch;
+        use crate::models::RenderSettings;
+        let base = RenderSettings::default();
+        for scale in [1.0_f32, 2.0] {
+            for zoom in [0.25_f32, 0.33, 0.67, 1.1, 1.75] {
+                let settings = super::snap_to_device_pixels(base.scaled(zoom), scale);
+                let device = |value: f32| value * scale;
+                for value in [settings.gate_size, settings.row_gap, settings.column_gap, row_pitch(&settings)] {
+                    assert!((device(value) - device(value).round()).abs() < 1e-3, "{zoom} {scale} {value}");
+                }
+                // Row 40's offset is exactly 40 pitches, as the wires are placed.
+                let drift = device(40.0 * row_pitch(&settings)) - device(40.0 * row_pitch(&settings)).round();
+                assert!(drift.abs() < 1e-2, "{zoom} {scale}");
+                // Snapping moves a dimension by less than a device pixel.
+                assert!((settings.gate_size - base.gate_size * zoom).abs() <= 1.0 / scale);
+            }
+        }
+    }
+
+    /// Rough cost of one editor frame for a large circuit. Run with
+    /// `cargo test --release --locked perf_ -- --ignored --nocapture`.
+    fn view_with_circuit(cx: &mut gpui::TestAppContext) -> (gpui::Entity<crate::models::Circuit>, gpui::Entity<super::CircuitView>, &mut gpui::VisualTestContext) {
+        use gpui::AppContext as _;
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let circuit = cx.new(|_| crate::models::Circuit::default());
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
+        (circuit, view, cx)
+    }
+
+    #[gpui::test]
+    fn opening_a_document_resets_zoom_but_undo_and_redo_do_not(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        view.update(cx, |view, cx| view.set_zoom(2.0, None, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 2.0);
+
+        // An edit followed by undo and redo keeps the zoom.
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_text_font("Arial", cx);
+            circuit.undo(cx);
+            circuit.redo(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 2.0);
+
+        // Opening a document resets it, and later zooming works again.
+        circuit.update(cx, |circuit, cx| {
+            circuit.replace_document(CircuitDocument::default(), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 1.0);
+        view.update(cx, |view, cx| view.set_zoom(0.5, None, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.zoom()), 0.5);
+    }
+
+    /// Draws one frame and returns the circuit content's bounds in it.
+    fn draw_frame(view: &gpui::Entity<super::CircuitView>, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); cx.notify(); });
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let log = view.read_with(cx, |view, _| view.content_bounds_log.borrow().clone());
+        *log.last().expect("the content was drawn")
+    }
+
+    /// Draws frames until nothing changes, then returns the content's bounds.
+    fn settle(view: &gpui::Entity<super::CircuitView>, cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+        cx.run_until_parked();
+        let mut bounds = draw_frame(view, cx);
+        for _ in 0..5 {
+            cx.run_until_parked();
+            let next = draw_frame(view, cx);
+            if next == bounds { break; }
+            bounds = next;
+        }
+        bounds
+    }
+
+    /// A zoom change must scale and recentre the circuit in the same frame: the first
+    /// frame after it already shows the content where it settles, with no visible jump.
+    #[gpui::test]
+    fn zoom_recentres_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        let start = settle(&view, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert!(start.size.width < viewport.width / 2.0 && start.size.height < viewport.height / 2.0, "{start:?} in {viewport:?}");
+        for zoom in [2.0_f32, 0.5, 1.1, 1.0, 0.25] {
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            // The first frame drawn after the change, however the test context schedules it.
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let settled = settle(&view, cx);
+            assert_eq!(first, settled, "zoom {zoom}: the first frame differs from the settled one");
+            // And it is centred (to a whole pixel) in the canvas.
+            let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+            let (left, right) = (settled.left() - canvas.left(), canvas.right() - settled.right());
+            let (top, bottom) = (settled.top() - canvas.top(), canvas.bottom() - settled.bottom());
+            assert!((left - right).abs() <= gpui::px(2.0), "zoom {zoom}: {left:?} vs {right:?}");
+            assert!((top - bottom).abs() <= gpui::px(2.0), "zoom {zoom}: {top:?} vs {bottom:?}");
+        }
+    }
+
+    /// The margin the first frame after a zoom used is the one for the new content
+    /// size, not one left over from the previous frame.
+    #[gpui::test]
+    fn the_margin_after_a_zoom_is_computed_for_the_new_content(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        settle(&view, cx);
+        for zoom in [3.0_f32, 0.5] {
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let layout = view.read_with(cx, |view, _| view.centre_layout.get()).expect("a frame was laid out");
+            let padding = super::CircuitView::padding(zoom);
+            assert_eq!(layout.content, first.size, "zoom {zoom}");
+            assert_eq!(layout.margin, crate::components::centre_margin_for_tests(layout.viewport, first.size, padding), "zoom {zoom}");
+        }
+    }
+
+    /// Adding a wire or resizing the window also recentres in the frame that shows it.
+    #[gpui::test]
+    fn growth_and_resize_recentre_in_the_same_frame(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        settle(&view, cx);
+        view.update(cx, |view, _| view.content_bounds_log.borrow_mut().clear());
+        circuit.update(cx, |circuit, cx| { circuit.increase_rows(); cx.notify(); });
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+        assert_eq!(first, settle(&view, cx), "adding a wire");
+
+        view.update(cx, |view, _| view.content_bounds_log.borrow_mut().clear());
+        cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+        assert_eq!(first, settle(&view, cx), "resizing the window");
+    }
+
+    /// A circuit larger than the viewport is anchored and scrolls: zooming about the
+    /// viewport centre keeps the point there fixed from the first frame, and the scroll
+    /// offset is not clamped by a stale scroll extent.
+    #[gpui::test]
+    fn zooming_a_large_circuit_keeps_the_centre_point_from_the_first_frame(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        let mut document = CircuitDocument::new(30, 60).unwrap();
+        for column in 0..57 {
+            document.place(crate::utils::GateType::SingleQubit, column, vec![column % 30], "H").unwrap();
+        }
+        circuit.update(cx, |circuit, cx| { circuit.replace_document(document, cx); cx.notify(); });
+        let before = settle(&view, cx);
+        let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        assert!(before.size.width > canvas.size.width && before.size.height > canvas.size.height, "{before:?} in {canvas:?}");
+        view.update(cx, |view, _| view.scroll_handle.set_offset(gpui::point(gpui::px(-300.0), gpui::px(-200.0))));
+        let mut before = settle(&view, cx);
+        for zoom in [1.5_f32, 0.9, 1.0] {
+            let old_zoom = view.read_with(cx, |view, _| view.zoom());
+            view.update(cx, |view, cx| { view.content_bounds_log.borrow_mut().clear(); view.set_zoom(zoom, None, cx); });
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            let first = view.read_with(cx, |view, _| view.content_bounds_log.borrow()[0]);
+            let settled = settle(&view, cx);
+            assert_eq!(first, settled, "zoom {zoom}");
+            // The content point at the canvas centre stays there (up to device-pixel snapping
+            // of the cell sizes, which keeps the scale from being exactly the zoom ratio).
+            let centre = canvas.center();
+            let factor = zoom / old_zoom;
+            let expected = centre.x - (centre.x - before.origin.x) * factor;
+            let error = f32::from(settled.origin.x - expected).abs();
+            assert!(error <= 2.0 + 0.02 * f32::from(centre.x - before.origin.x).abs(), "zoom {zoom}: x {:?} expected {expected:?}", settled.origin.x);
+            let expected = centre.y - (centre.y - before.origin.y) * factor;
+            let error = f32::from(settled.origin.y - expected).abs();
+            assert!(error <= 2.0 + 0.02 * f32::from(centre.y - before.origin.y).abs(), "zoom {zoom}: y {:?} expected {expected:?}", settled.origin.y);
+            before = settled;
+        }
+    }
+
+    #[gpui::test]
+    fn hand_tool_or_space_enables_panning(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (_circuit, view, cx) = view_with_circuit(cx);
+        assert!(!view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| view.hand_tool = true);
+        assert!(view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| { view.hand_tool = false; view.space_held = true; });
+        assert!(view.read_with(cx, |view, _| view.panning_enabled()));
+        view.update(cx, |view, _| view.space_held = false);
+        assert!(!view.read_with(cx, |view, _| view.panning_enabled()));
+    }
+
+    /// The test platform has no real fonts or GPU, so it measures element-tree
+    /// construction, layout and paint-command generation, not rasterisation.
+    #[gpui::test]
+    #[ignore]
+    fn perf_large_circuit_frame_time(cx: &mut gpui::TestAppContext) {
+        use crate::models::{Circuit, CircuitDocument};
+        use crate::utils::GateType;
+        use gpui::AppContext as _;
+        let _guard = crate::models::test_support::lock_ids();
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let mut document = CircuitDocument::new(50, 60).unwrap();
+        for column in 0..57 {
+            for row in (column % 3..50).step_by(3) {
+                document.place(GateType::SingleQubit, column, vec![row], "H").ok();
+            }
+        }
+        let circuit = cx.new(|cx| {
+            let mut circuit = Circuit::default();
+            circuit.replace_document(document, cx);
+            circuit
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
+        for zoom in [1.0_f32, 0.5, 2.0] {
+            view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
+            cx.run_until_parked();
+            let started = std::time::Instant::now();
+            let frames = 5;
+            for _ in 0..frames {
+                view.update(cx, |_, cx| cx.notify());
+                cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            }
+            println!("zoom {zoom}: {:?} per frame", started.elapsed() / frames);
+        }
+    }
 }

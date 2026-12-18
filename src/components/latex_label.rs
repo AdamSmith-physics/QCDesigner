@@ -33,6 +33,9 @@ pub struct LatexLabel {
     /// the foreground colour of the rendered glyphs.
     color: Hsla,
 
+    /// Display scale for the editor zoom. The SVG is vector, so this does not recompile.
+    zoom: f32,
+
     /// Pre-compiled render result.
     ///
     /// * `Ok((key, bytes, width_pt, height_pt))` — compilation succeeded.
@@ -63,7 +66,7 @@ impl LatexLabel {
         let math_family: SharedString = math_family.into();
         // Compile eagerly so the first `render` call has a result ready.
         let cached = Self::compile(&latex, font_size, &math_family);
-        Self { latex, font_size, math_family, color: color.into(), cached }
+        Self { latex, font_size, math_family, color: color.into(), zoom: 1.0, cached }
     }
 
     /// Compile a LaTeX string into an SVG and compute its content-hash cache key.
@@ -79,6 +82,14 @@ impl LatexLabel {
         let path: SharedString = format!("latex-svg/{:016x}.svg", hasher.finish()).into();
         let data: Arc<[u8]> = Arc::from(svg.svg_bytes);
         Ok((path, data, svg.width_pt, svg.height_pt))
+    }
+
+    /// Scale the displayed size (not the compiled size reported by `compiled_svg`).
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            cx.notify();
+        }
     }
 
     pub fn compiled_svg(&self) -> anyhow::Result<(Arc<[u8]>, f32, f32)> {
@@ -131,8 +142,8 @@ impl Render for LatexLabel {
                 SvgInlineElement::new(
                     path.clone(),
                     data.clone(),
-                    px(*width_pt),  // logical width: pt == px at 72 dpi
-                    px(*height_pt), // logical height: same reasoning
+                    px(*width_pt * self.zoom),  // logical width: pt == px at 72 dpi
+                    px(*height_pt * self.zoom), // logical height: same reasoning
                     self.color,
                 )
                 .into_any()
