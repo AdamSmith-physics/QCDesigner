@@ -29,3 +29,11 @@ Cargo with `--locked` and `< /dev/null`. Test pure logic (recent list ops, path 
 - GPUI 0.3 pitfalls seen in this repo: a context-less global key binding swallowed Escape (never add one); macOS menu items are enabled by `is_action_available`, so disabled flags may be overridden.
 - Recovery copies must not appear in Open Recent, must not be touched by drop handling, and must never overwrite user files. Do not write outside the app's own directories.
 - Writing files on a timer must not block the UI thread for large circuits (100 wires); use a background task.
+
+## Known limitations
+
+- Two running instances share one recovery file (`autosave.qcdrecovery`); the later writer wins and a second launch would offer the first instance's live copy.
+- An autosave write in flight at quit can, in a tiny window, leave one stale copy that is offered at the next start.
+- If the Restore/Discard prompt is closed unanswered, the copy is kept and autosave stays off for that session.
+- The Open Recent "Clear Menu" item may appear enabled on macOS when the list is empty (menu items are enabled by action availability); it does nothing then.
+- Project and recovery files are read whole, with no file-size cap, as File > Open already does.

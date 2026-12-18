@@ -174,7 +174,9 @@ pub fn quit_approved() -> bool {
 /// Quit without asking. Callers have already confirmed with the user or have nothing to lose.
 pub fn quit_now(cx: &mut App) {
     // A clean or confirmed-discard quit leaves no recovery copy behind, except one from
-    // an earlier run that the user has not yet answered about.
+    // an earlier run that the user has not yet answered about. An autosave write already
+    // running on a background thread could still land after this clear and before the
+    // process exits; that window is tiny and the worst case is one stale offer.
     #[cfg(not(target_family = "wasm"))]
     if !crate::recovery::offer_pending() {
         if let Some(recovery) = recovery(cx) {
@@ -240,15 +242,19 @@ pub fn init(cx: &mut App) {
     #[cfg(not(target_family = "wasm"))]
     {
         let recents_file = recents_file();
+        let recovery = crate::recovery::Recovery::default_location();
+        let mut recents = recents_file
+            .as_deref()
+            .map(crate::recents::RecentFiles::load)
+            .unwrap_or_default();
+        // A hand-edited list must not offer a recovery copy as a project file.
+        recents.exclude(|path| recovery.as_ref().is_some_and(|recovery| recovery.contains(path)));
         cx.set_global(MenuState {
             can_undo: false,
             can_redo: false,
-            recents: recents_file
-                .as_deref()
-                .map(crate::recents::RecentFiles::load)
-                .unwrap_or_default(),
+            recents,
             recents_file,
-            recovery: crate::recovery::Recovery::default_location(),
+            recovery,
         });
     }
     set_menus(false, false, cx);

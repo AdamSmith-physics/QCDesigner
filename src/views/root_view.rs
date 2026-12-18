@@ -503,6 +503,13 @@ impl RootView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         use crate::file_io::{Dropped, classify_drop};
+        if self.file_action_pending {
+            window.push_notification(
+                Notification::new().message("Finish the current file action before opening another file."),
+                cx,
+            );
+            return;
+        }
         match classify_drop(paths, self.recovery.as_ref()) {
             Dropped::Open(path) => self.open_path(path, window, cx),
             Dropped::Reject(message) => {
@@ -694,6 +701,8 @@ impl RootView {
         if !dirty {
             // Saved or discarded while the write was in flight: drop the stale copy.
             self.autosave_pending = false;
+            // The write may have recreated a file `Step::Clear` already removed.
+            self.recovery_on_disk = true;
             self.sync_recovery(false, cx);
             return false;
         }
@@ -709,47 +718,59 @@ impl RootView {
     pub(crate) fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(recovery) = self.recovery.clone().filter(|recovery| recovery.exists()) else { return };
         crate::recovery::set_offer_pending(true);
+        // Other file actions wait until the question is answered.
+        self.file_action_pending = true;
         let root = cx.entity();
         let executor = cx.background_executor().clone();
         window.spawn(cx, async move |cx| {
             let reader = recovery.clone();
-            let document = match executor.spawn(async move { reader.read() }).await {
-                Ok(document) => document,
+            let read = executor.spawn(async move { reader.read() }).await;
+            let answered = match read {
                 Err(error) => {
                     let _ = recovery.clear();
-                    crate::recovery::set_offer_pending(false);
                     let _ = cx.update(|window, cx| {
                         Self::show_file_error("recover the unsaved circuit (the damaged copy was removed)", &error, window, cx);
                     });
-                    return;
+                    Some(None)
                 }
-            };
-            let answer = cx.update(|window, cx| {
-                window.prompt(
-                    PromptLevel::Info,
-                    "Restore your unsaved circuit?",
-                    Some("QCDesigner did not close normally last time. A copy of the circuit you were editing was recovered."),
-                    &[PromptButton::ok("Restore"), PromptButton::new("Discard")],
-                    cx,
-                )
-            });
-            let choice = match answer {
-                Ok(answer) => answer.await.ok().map(crate::recovery::button_index),
-                Err(_) => None,
-            };
-            crate::recovery::set_offer_pending(false);
-            match choice {
-                Some(0) => {
-                    let _ = cx.update(|window, cx| {
-                        root.update(cx, |this, cx| this.use_recovered(document, window, cx));
+                Ok(document) => {
+                    let answer = cx.update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Info,
+                            "Restore your unsaved circuit?",
+                            Some("QCDesigner did not close normally last time. A copy of the circuit you were editing was recovered."),
+                            &[PromptButton::ok("Restore"), PromptButton::new("Discard")],
+                            cx,
+                        )
                     });
+                    let choice = match answer {
+                        Ok(answer) => answer.await.ok().map(crate::recovery::button_index),
+                        Err(_) => None,
+                    };
+                    match choice {
+                        Some(0) => Some(Some(document)),
+                        Some(_) => {
+                            let _ = recovery.clear();
+                            Some(None)
+                        }
+                        // The question went away unanswered: the copy is left untouched
+                        // and autosave stays off for this session, so it is never
+                        // overwritten.
+                        None => None,
+                    }
                 }
-                Some(_) => {
-                    let _ = recovery.clear();
-                }
-                // The question went away unanswered: keep the copy for next time.
-                None => {}
+            };
+            if answered.is_some() {
+                crate::recovery::set_offer_pending(false);
             }
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    if let Some(Some(document)) = answered {
+                        this.use_recovered(document, window, cx);
+                    }
+                });
+            });
         }).detach();
     }
 
@@ -765,6 +786,8 @@ impl RootView {
         self.use_document(None, document, window, cx);
         // Nothing was saved, so the baseline is the empty circuit (the name differs).
         self.saved_project = Project::capture(&CircuitDocument::default());
+        // A copy from the previous run may still be on disk; the next clean state removes it.
+        self.recovery_on_disk = true;
         self.refresh_unsaved(cx);
         cx.notify();
     }
@@ -838,6 +861,13 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A recovery copy must never become the save target (clearing it would then
+        // delete the user's file): open it as unsaved work instead.
+        #[cfg(not(target_family = "wasm"))]
+        if self.recovery.as_ref().is_some_and(|recovery| recovery.contains(&path)) {
+            self.use_recovered(document, window, cx);
+            return;
+        }
         // The web has no stable file paths, so only desktop paths are remembered.
         #[cfg(not(target_family = "wasm"))]
         crate::app::record_recent(&path, cx);

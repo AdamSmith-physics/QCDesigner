@@ -33,6 +33,10 @@ impl RecentFiles {
     /// Moves `path` to the front, dropping any earlier entry for it and the oldest
     /// entries beyond [`MAX_RECENTS`].
     pub fn push(&mut self, path: PathBuf) {
+        // Stored as JSON strings, so a path that is not valid UTF-8 could not be kept.
+        if path.to_str().is_none() {
+            return;
+        }
         self.paths.retain(|existing| existing != &path);
         self.paths.insert(0, path);
         self.paths.truncate(MAX_RECENTS);
@@ -43,6 +47,11 @@ impl RecentFiles {
         let before = self.paths.len();
         self.paths.retain(|existing| existing != path);
         self.paths.len() != before
+    }
+
+    /// Drops entries for which `excluded` holds (such as recovery copies).
+    pub fn exclude(&mut self, excluded: impl Fn(&Path) -> bool) {
+        self.paths.retain(|path| !excluded(path));
     }
 
     pub fn clear(&mut self) {
@@ -141,6 +150,21 @@ mod tests {
         assert_eq!(list.paths().len(), MAX_RECENTS);
         assert_eq!(list.paths()[0], p("/14.qcd"));
         assert_eq!(list.paths()[9], p("/5.qcd"));
+    }
+
+    #[test]
+    fn excluded_and_non_utf8_paths_are_not_listed() {
+        let mut list = RecentFiles::default();
+        list.push(p("/a.qcd"));
+        list.push(p("/recovery/x.qcd"));
+        list.exclude(|path| path.starts_with("/recovery"));
+        assert_eq!(list.paths(), [p("/a.qcd")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            list.push(PathBuf::from(std::ffi::OsStr::from_bytes(b"/bad\xff.qcd")));
+            assert_eq!(list.paths(), [p("/a.qcd")]);
+        }
     }
 
     #[test]

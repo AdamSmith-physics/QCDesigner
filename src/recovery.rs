@@ -14,8 +14,9 @@ use anyhow::{Context as _, Result};
 use crate::models::CircuitDocument;
 use crate::project_file::Project;
 
-/// Quiet time after an edit before the copy is written. Writes never happen more
-/// often than this, however busy the editing.
+/// How long after the first unsaved edit the copy is written. This throttles rather
+/// than debounces: continuous editing still writes once per period, and writes never
+/// happen more often than that.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_secs(5);
 
 /// The extension is not `.qcd`, so the copy cannot be opened or dropped by accident.
