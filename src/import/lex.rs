@@ -74,6 +74,21 @@ pub(super) fn lex(source: &str, language: Language) -> Result<Vec<Token>, Import
             i += 1;
             continue;
         }
+        if python && start && open.is_empty() && (c == '%' || c == '!') {
+            let rest: String = chars[i..].iter().take_while(|&&c| c != '\n').collect();
+            // `%time` runs what follows once, so it is read as written.
+            if rest.split_whitespace().next() == Some("%time") {
+                i += "%time".len();
+                while matches!(at(i), Some(' ' | '\t')) {
+                    i += 1;
+                }
+                continue;
+            }
+            if !is_harmless_magic(&rest) {
+                let name = short(rest.split_whitespace().next().unwrap_or_default());
+                return Err(ImportError::at(line, format!("The notebook line \"{name}\" is not supported.")));
+            }
+        }
         if python && c == '#' || python && start && open.is_empty() && (c == '%' || c == '!') {
             // A comment, or a notebook magic or shell line.
             while at(i).is_some_and(|c| c != '\n') {
@@ -206,6 +221,18 @@ pub(super) fn lex(source: &str, language: Language) -> Result<Vec<Token>, Import
         tokens.push(Token { kind: Kind::Newline, text: String::new(), line, indent });
     }
     Ok(tokens)
+}
+
+/// Whether a notebook magic or shell line cannot touch the circuit.
+fn is_harmless_magic(line: &str) -> bool {
+    let name = line.split_whitespace().next().unwrap_or_default();
+    // IPython runs what is between braces, and `%config` its value.
+    let runs = line.contains('{') || name == "%config" && line.contains('(');
+    match name {
+        "%%time" | "%%capture" => line.trim() == name,
+        "%matplotlib" | "%config" | "%load_ext" | "%pip" | "%conda" => !runs,
+        _ => name.starts_with('!') && !runs,
+    }
 }
 
 /// A string from the source, shortened for use in a message.

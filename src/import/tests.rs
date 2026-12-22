@@ -1250,7 +1250,7 @@ fn a_read_only_statement_may_not_hide_a_gate() {
         "x[qc.h(0)] = 1",
         "print(f'{qc.h(0)}')",
         "qc.x(0, label=qc.h(0))",
-        "%time qc.h(0)",
+        "%timeit qc.h(0)",
         "qc.data = []",
     ] {
         qiskit_refused(body, 3, "");
@@ -1700,4 +1700,119 @@ fn notes_about_ignored_definitions_are_never_crowded_out() {
     let pragmas: String = (0..20).map(|n| format!("opaque o{n} a;\nqubit q{n};\no{n} q{n};\n")).collect();
     let imported = ok(&format!("OPENQASM 3.0;\n{pragmas}gate sxdg a {{ s a; }}\nsxdg q0;\n"), Format::OpenQasm);
     assert!(imported.notes[0].contains("definition of \"sxdg\" is ignored"), "{:?}", imported.notes);
+}
+
+#[test]
+fn only_harmless_notebook_magics_are_skipped() {
+    for body in [
+        "%run other.py",
+        "%timeit qc.x(0)",
+        "%%timeit",
+        "%%time qc.x(0)",
+        "%%writefile a.py",
+        "%mymagic",
+        "%config A.b = qc.x(0)",
+        "%matplotlib {qc.x(0)}",
+        "!echo {l.pop()}",
+        "x = %time qc.x(0)",
+    ] {
+        qiskit_refused(body, 3, "");
+    }
+    let (found, _) = qiskit_gates(
+        "%matplotlib inline\n%config InlineBackend.figure_format = 'svg'\n%load_ext autoreload\n%pip install qiskit\n%conda list\n!pip install \"qiskit[visualization]\"\n%%time\n%%capture\n%time qc.x(0)\n%time\nqc.h(1)",
+    );
+    assert_eq!(found, ["0 X 0", "0 H 1"]);
+}
+
+#[test]
+fn a_type_annotation_cannot_run_anything() {
+    for body in ["y: qc.x(0) = 5", "y: print(qc) = 5", "y: f(1) = 5", "y: [qc] = 5", "y: l.pop() = 5"] {
+        qiskit_refused(body, 3, "type annotation");
+    }
+    let (found, _) = qiskit_gates("n: int = 1\nm: typing.List[int] | None = None\ns: 'QuantumCircuit' = None\nqc.x(n)");
+    assert_eq!(found, ["0 X 1"]);
+}
+
+#[test]
+fn a_bracketed_list_that_is_changed_is_unknown() {
+    for change in ["print((l).append(2))", "print([l][0].pop())", "print((l, 1)[0].pop())", "qc.barrier((l).pop())"] {
+        qiskit_refused(&format!("l = [0, 1]\n{change}\nqc.h(l)"), 5, "");
+    }
+    let (found, _) = qiskit_gates("l = [0, 1]\nprint((l), [l], end=str(len(l)))\nqc.barrier([l[0], l[1]])\nqc.h(l)");
+    assert_eq!(found, ["0 H 0", "0 H 1"]);
+}
+
+#[test]
+fn a_walrus_inside_a_string_is_refused() {
+    for body in ["print(f'{(n := 2)}')", "print(f'{[n := 2]}')", "s = f\"{x:{(n := 2)}}\""] {
+        qiskit_refused(body, 3, ":=");
+    }
+    let (found, _) = qiskit_gates("title = 'a'\nprint(f'{title:=^20}')\nqc.x(0)");
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn nothing_leads_from_the_circuit_back_to_it() {
+    for body in [
+        "qc.draw.__self__.x(0)",
+        "print(qc.depth.__self__)",
+        "qc.copy().__class__",
+        "f = qc.draw",
+        "print(qc.copy)",
+        "print(f'{qc.draw.__self__}')",
+    ] {
+        qiskit_refused(body, 3, "");
+    }
+    let (found, _) = qiskit_gates("qc.x(0)\nqc.draw('mpl').savefig('a.png')\nprint(qc.count_ops().get('x', 0), qc.count_ops()['x'])\nprint(qc.name, qc.num_qubits)");
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn a_math_function_under_another_name_is_unknown() {
+    qiskit_refused("from math import sin as cos\nqc.rx(cos(1), 0)", 4, "cannot be worked out");
+    qiskit_refused("from helpers import sqrt\nqc.rx(sqrt(2), 0)", 4, "cannot be worked out");
+    let (found, _) = qiskit_gates("from math import sin, sqrt\nqc.rx(sin(1), 0)\nqc.ry(sqrt(2), 1)");
+    assert_eq!(found, ["0 Rx(sin(1)) 0", "0 Ry(sqrt(2)) 1"]);
+}
+
+#[test]
+fn a_reader_the_script_redefines_is_not_trusted() {
+    for body in ["run = helper\nrun(qc)", "from tools import run\nrun(qc)", "from tools import show as print\nprint(qc)"] {
+        qiskit_refused(body, 4, "Using the circuit");
+    }
+    qiskit_refused("l = [0]\nfrom tools import len\nlen(l)\nqc.h(l)", 6, "");
+    let (found, _) = qiskit_gates(
+        "from qiskit import transpile\nfrom qiskit.quantum_info import Statevector\nfrom IPython.display import display\nqc.x(0)\nrun = 5\nsim.run(transpile(qc, sim))\ndisplay(qc)\nStatevector(qc)",
+    );
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn the_circuits_data_may_be_read_but_not_changed() {
+    let (found, _) = qiskit_gates("qc.x(0)\nprint(len(qc.data))\nprint(qc.data)\nn = len(qc.data)\nprint(qc.data[0], qc.data[:1])");
+    assert_eq!(found, ["0 X 0"]);
+    for body in [
+        "qc.data.pop()",
+        "qc.data.clear()",
+        "qc.data[0] = 1",
+        "del qc.data[0]",
+        "x = qc.data",
+        "print(qc.data[0].operation.params.clear())",
+        "helper(qc.data)",
+    ] {
+        qiskit_refused(body, 3, "");
+    }
+}
+
+#[test]
+fn priority_notes_that_do_not_fit_are_reported() {
+    let definitions: String =
+        ["rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "csx", "cu3", "rxx"].map(|name| {
+            let body = if name == "rxx" { "(t) a,b { h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a; }" } else { " a { x a; }" };
+            format!("gate {name}{body}\n")
+        })
+        .concat();
+    let imported = ok(&format!("OPENQASM 2.0;\ninclude \"qelib1.inc\";\n{definitions}qreg q[1];\nh q[0];\n"), Format::OpenQasm);
+    assert_eq!(imported.notes.len(), 9, "{:?}", imported.notes);
+    assert_eq!(imported.notes.last().map(String::as_str), Some("More remarks were left out."));
 }

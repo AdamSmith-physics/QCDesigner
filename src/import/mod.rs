@@ -93,7 +93,7 @@ const MAX_NOTES: usize = 8;
 impl Notes {
     pub(crate) fn add_first(&mut self, line: usize, message: impl Into<String>) {
         let message = message.into();
-        if self.first.len() < MAX_NOTES && self.seen.insert(message.clone()) {
+        if self.first.len() <= MAX_NOTES && self.seen.insert(message.clone()) {
             self.first.push(format!("Line {line}: {message}"));
         }
     }
