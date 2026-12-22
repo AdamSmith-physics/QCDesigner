@@ -369,3 +369,176 @@ fn golden_openqasm_files_import_and_export_the_same_program() {
         }
     }
 }
+
+fn qiskit_error(body: &str) -> ImportError {
+    error(&format!("from qiskit import QuantumCircuit\nqc = QuantumCircuit(3, 2)\n{body}\n"), Format::Qiskit)
+}
+
+#[track_caller]
+fn qiskit_refused(body: &str, line: usize, about: &str) {
+    let error = qiskit_error(body);
+    assert_eq!(error.line, Some(line), "{body}: {error}");
+    assert!(error.message.contains(about), "{body}: {error}");
+}
+
+#[test]
+fn a_tutorial_qiskit_script_with_simulation_around_it() {
+    let source = r#"
+%matplotlib inline
+import numpy as np
+from qiskit import QuantumCircuit, transpile
+from qiskit_aer import AerSimulator
+
+"""Bell state, then some extras."""
+n = 3
+qc = QuantumCircuit(n, n)
+qc.h(0)                      # superposition
+qc.cx(0, 1); qc.barrier()
+qc.rz(np.pi / 4, 2)
+qc.cp(
+    math.pi/2,
+    1,
+    2,
+)
+qc.measure([0, 1], [0, 1])
+print(qc)
+qc
+display(qc)
+qc.draw(output='mpl')
+sim = AerSimulator()
+compiled = transpile(qc, sim)
+counts = sim.run(compiled, shots=1024).result().get_counts()
+print(f"counts: {counts}")
+"#;
+    let imported = ok(source, Format::Auto);
+    assert_eq!(
+        describe(&imported.document),
+        ["0 H 0", "0 Rz(pi/4) 2", "1 CNOT 0,1", "2 M/c 0", "2 CP(pi/2) 1,2", "3 M/c 1"]
+    );
+    assert!(imported.notes.iter().any(|note| note.contains("Barriers")));
+}
+
+#[test]
+fn qiskit_registers_lists_ranges_and_if_test() {
+    let source = r#"
+from qiskit import QuantumCircuit, QuantumRegister, ClassicalRegister
+qr = QuantumRegister(3, name="q")
+anc = QuantumRegister(1, 'a')
+cr = ClassicalRegister(1, "c")
+qc = QuantumCircuit(qr, anc, cr)
+qc.h(range(3))
+qc.cx(qr[0], [qr[1], qr[2]])
+qc.mcx([0, 1, 2], anc[0])
+qc.measure(anc, cr)
+with qc.if_test((cr, 1)):
+    qc.x(qr[-1])
+    qc.z(qc.qubits[0])
+with qc.if_test((cr[0], True)): qc.y(1)
+qc.s(1).c_if(cr, 1)
+"#;
+    assert_eq!(
+        gates(source),
+        [
+            "0 H 0", "0 H 1", "0 H 2", "1 CNOT 0,1", "2 CNOT 0,2", "3 CNOT 0,1,2,3", "4 M/c 3 ->4", "5 X 2 if 4",
+            "6 Z 0 if 4", "7 Y 1 if 4", "8 S 1 if 4",
+        ]
+    );
+}
+
+#[test]
+fn qiskit_common_methods_and_boxes() {
+    let source = "qc = QuantumCircuit(3)\nqc.p(pi/8, [0, 1])\nqc.sx(0)\nqc.u(theta, 0, np.pi**2, 1)\nqc.cswap(0, 1, 2)\nqc.ccx(0,1,2,ctrl_state='11')\nqc.id(2)\nqc.reset(0)\nqc.measure_all()";
+    assert_eq!(
+        gates(source),
+        [
+            "0 P(pi/8) 0", "0 P(pi/8) 1", "1 √X 0", "1 U(theta, 0, pi^2) 1", "2 box(CSWAP) 0,1,2",
+            "3 CNOT 0,1,2", "4 reset 0", "4 M/c 1", "4 I 2", "5 M/c 0", "5 M/c 2",
+        ]
+    );
+    let empty = ok("qc = QuantumCircuit(2)", Format::Qiskit).document;
+    assert_eq!((empty.rows(), empty.gates().count()), (2, 0));
+}
+
+#[test]
+fn qiskit_refusals_name_the_line_and_construct() {
+    qiskit_refused("for i in range(3):\n    qc.h(i)", 3, "\"for\"");
+    qiskit_refused("qc.h(0)\ndef f(c):\n    c.x(0)", 4, "\"def\"");
+    qiskit_refused("if True: qc.h(0)", 3, "\"if\"");
+    qiskit_refused("while x:\n    pass", 3, "\"while\"");
+    qiskit_refused("qc.compose(other, inplace=True)", 3, "keyword");
+    qiskit_refused("qc.compose(other)", 3, "compose");
+    qiskit_refused("qc.append(HGate(), [0])", 3, "append");
+    qiskit_refused("qc.initialize([1, 0], 0)", 3, "initialize");
+    qiskit_refused("other = QuantumCircuit(1)", 3, "second circuit");
+    qiskit_refused("qc = qc.compose(x)", 3, "second circuit");
+    qiskit_refused("alias = qc", 3, "Using the circuit");
+    qiskit_refused("add_layer(qc)", 3, "Using the circuit");
+    qiskit_refused("[qc.h(i) for i in range(3)]", 3, "Using the circuit");
+    qiskit_refused("print(qc.x(0))", 3, "Using the circuit");
+    qiskit_refused("qc.data.pop()", 3, "Using the circuit");
+    qiskit_refused("qc &= other", 3, "Changing the circuit");
+    qiskit_refused("b = qc.copy()\nb.h(0)", 4, "not the circuit");
+    qiskit_refused("exec('qc.h(0)')", 3, "exec");
+    qiskit_refused("    qc.h(0)", 3, "Indented");
+    qiskit_refused("qc.h(i)", 3, "qubit argument");
+    qiskit_refused("qc.h(3)", 3, "outside");
+    qiskit_refused("qc.h(range(1000000000000))", 3, "outside");
+    qiskit_refused("qc.h(-4)", 3, "outside");
+    qiskit_refused("qc.cx(1, 1)", 3, "same qubit twice");
+    qiskit_refused("qc.cx([0, 1], [0, 1, 2])", 3, "differ in number");
+    qiskit_refused("qc.rx(0)", 3, "missing");
+    qiskit_refused("qc.rx(angles[0], 0)", 3, "angle");
+    qiskit_refused("qc.cx(0, 1, ctrl_state=0)", 3, "Open controls");
+    qiskit_refused("qc.ccx(0, 1, 2, ctrl_state='10')", 3, "Open controls");
+    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 0)):\n    qc.x(1)", 5, "bit being 0");
+    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)) as else_:\n    qc.x(1)", 4, "\"with\"");
+    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    with qc.if_test((0, 1)):\n        qc.x(1)", 5, "nested");
+    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    qc.cx(1, 2)", 5, "single-qubit");
+    qiskit_refused("with qc.if_test((0, 1)):\n    qc.x(1)", 4, "no measurement");
+    qiskit_refused("with open('f') as f:\n    pass", 3, "\"with\"");
+    qiskit_refused("qc.h(0", 3, "");
+    qiskit_refused("s = 'open", 3, "never closed");
+    assert!(error("x = 1", Format::Qiskit).message.contains("QuantumCircuit"));
+    for huge in ["qc = QuantumCircuit(101)", "qc = QuantumCircuit(1, 99999999999999999999)", "q = QuantumRegister(10**9)\nqc = QuantumCircuit(q)"] {
+        error(huge, Format::Qiskit);
+    }
+    let many = format!("qc = QuantumCircuit(100)\n{}", "qc.h(range(100))\n".repeat(20_000));
+    assert!(error(&many, Format::Qiskit).message.contains("too large"));
+    error(&format!("qc = QuantumCircuit(1)\nqc.rx({}1{}, 0)", "(".repeat(300_000), ")".repeat(300_000)), Format::Qiskit);
+    error(&format!("qc = QuantumCircuit(1)\nqc.h({}0{})", "[".repeat(300_000), "]".repeat(300_000)), Format::Qiskit);
+}
+
+#[test]
+fn mangled_qiskit_never_panics() {
+    survives_mangling(
+        "from qiskit import *\nq = QuantumRegister(3)\nc = ClassicalRegister(1)\nqc = QuantumCircuit(q, c)\nqc.h(range(2))\nqc.mcx([q[0], 1], -1, ctrl_state=3)\nqc.measure(0, c[0])\nwith qc.if_test((c, 1)):\n    qc.rz(np.pi/2, q[1])\nprint(qc.draw())\n",
+        Format::Qiskit,
+    );
+}
+
+#[test]
+fn golden_qiskit_files_import_and_export_the_same_script() {
+    for (name, source) in golden("qiskit", "py") {
+        let imported = ok(&source, Format::Auto);
+        let exported = crate::qiskit_export::export_qiskit(&imported.document).unwrap();
+        let exported = code(&exported, "#");
+        let mut expected = code(&source, "#");
+        if name == "measured" {
+            // Exception: as in OpenQASM, the shared unread bit becomes two.
+            expected = expected
+                .iter()
+                .map(|line| line.replace("(2, 1)", "(2, 2)").replace("qc.measure(1, 0)", "qc.measure(1, 1)"))
+                .collect();
+        }
+        // Angles are written back as the same numbers, so lines compare as text.
+        if name == "reset_and_end" {
+            // Exception: independent gates that now share a column are listed in
+            // another order.
+            let qubit = |i| format!("({i}");
+            assert_eq!(per_qubit(&exported, qubit), per_qubit(&expected, qubit), "{name}");
+            assert_eq!(exported.len(), expected.len(), "{name}");
+        } else {
+            assert_eq!(exported, expected, "{name}");
+        }
+    }
+}
