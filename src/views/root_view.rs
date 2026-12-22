@@ -26,6 +26,7 @@ use crate::file_names::{FileKind, default_file_name, name_field_correction};
 #[cfg(not(target_family = "wasm"))]
 use crate::figure_export::{save_figure, save_text};
 use crate::project_file::Project;
+use crate::import::Imported;
 use anyhow::{Context as _, Result};
 
 // --- end of imports ---
@@ -203,6 +204,70 @@ impl RootView {
         self.step_history(true, window, cx);
     }
 
+    /// File > Import and the title bar's Import button: the popup, then the same
+    /// unsaved-changes prompt as Open.
+    pub(crate) fn import_circuit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_pending || window.has_active_dialog(cx) {
+            return;
+        }
+        self.commit_pending_edits(window, cx);
+        let root = cx.entity().downgrade();
+        let accept: crate::import_dialog::Accept = std::rc::Rc::new(move |imported, window, cx| {
+            let Some(root) = root.upgrade() else { return Ok(()) };
+            root.update(cx, |this, cx| this.accept_import(imported, window, cx))
+        });
+        crate::import_dialog::open(accept, window, cx);
+    }
+
+    fn accept_import(&mut self, imported: Imported, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.file_action_pending {
+            return Err("Finish the current file action, then import again.".into());
+        }
+        self.file_action_pending = true;
+        let root = cx.entity();
+        window.spawn(cx, async move |cx| {
+            let Some(confirmed_project) = Self::confirm_discard(&root, cx, "importing another").await else { return };
+            let _ = cx.update(|window, cx| {
+                root.update(cx, |this, cx| {
+                    this.file_action_pending = false;
+                    let current = Project::capture(this.circuit.read(cx).document());
+                    let expected = confirmed_project.as_ref().unwrap_or(&this.saved_project);
+                    if &current == expected {
+                        this.use_imported(imported, window, cx);
+                    } else {
+                        Self::show_file_error(
+                            "import the circuit",
+                            &anyhow::anyhow!("The circuit changed during confirmation. Import it again."),
+                            window, cx,
+                        );
+                    }
+                });
+            });
+        }).detach();
+        Ok(())
+    }
+
+    /// Opens an imported circuit as unsaved work with no file, so that saving
+    /// asks where and never writes over the source.
+    fn use_imported(&mut self, imported: Imported, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_document(None, imported.document, window, cx);
+        // Nothing was saved: compare against a circuit no import can equal.
+        let mut unsaved = CircuitDocument::default();
+        unsaved.set_name("Never saved");
+        self.saved_project = Project::capture(&unsaved);
+        self.refresh_unsaved(cx);
+        if !imported.notes.is_empty() {
+            window.push_notification(
+                Notification::new()
+                    .title("Imported with remarks")
+                    .message(imported.notes.join("\n"))
+                    .autohide(false),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     pub(crate) fn delete_selected_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.gate_action(window, cx, |circuit, _| circuit.remove_selected_gate());
     }
@@ -240,7 +305,8 @@ impl RootView {
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut Circuit, &mut App) -> crate::models::ClipboardOutcome,
     ) {
-        if crate::app::text_input_focused(window) {
+        // Nor while a dialog is open: it must not edit the circuit behind it.
+        if crate::app::text_input_focused(window) || window.has_active_dialog(cx) {
             return;
         }
         let outcome = self.circuit.update(cx, |circuit, cx| {
@@ -1281,10 +1347,6 @@ impl RootView {
                             cx.stop_propagation();
                             this.open_project(window, cx);
                         });
-                        let save = cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.save_project(window, cx);
-                        });
                         actions
                             .child(
                                 Button::new("open project")
@@ -1294,6 +1356,25 @@ impl RootView {
                                     .with_variant(ButtonVariant::Ghost)
                                     .on_click(open),
                             )
+                    })
+                    // Beside Open. Not every platform has a menu bar.
+                    .child(
+                        Button::new("import circuit")
+                            .small()
+                            .label("Import")
+                            .tooltip("Import OpenQASM, Qiskit or Quantikz code")
+                            .with_variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.import_circuit(window, cx);
+                            })),
+                    )
+                    .when(cfg!(target_family = "wasm"), |actions| {
+                        let save = cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.save_project(window, cx);
+                        });
+                        actions
                             .child(
                                 Button::new("save project")
                                     .small()
@@ -1533,5 +1614,241 @@ mod tests {
         cx.simulate_keystrokes("secondary-z");
         cx.run_until_parked();
         assert_ne!(state(cx), before);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    use crate::import_dialog::{BUTTON_BOUNDS, ImportView, LAST_VIEW};
+    use core::prelude::v1::test;
+
+    const BELL: &str = "OPENQASM 3.0;\nqubit[2] q;\nh q[0];\ncx q[0], q[1];\n";
+
+    type Setup<'a> = (Entity<RootView>, &'a mut ::gpui::VisualTestContext);
+
+    /// The editor as the app sets it up, so real key bindings and handlers apply.
+    fn open_root(cx: &mut ::gpui::TestAppContext) -> Setup<'_> {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            cx.set_reduce_motion(true);
+            crate::app::init(cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| RootView::new(window, cx));
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| root.read(cx).view().clone().downcast::<RootView>().unwrap());
+        cx.simulate_resize(size(px(1400.0), px(900.0)));
+        cx.update(|window, _| window.activate_window());
+        draw(cx);
+        (view, cx)
+    }
+
+    fn draw(cx: &mut ::gpui::VisualTestContext) {
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    /// Give the circuit one unsaved, undoable edit.
+    fn edit(view: &Entity<RootView>, cx: &mut ::gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            view.read(cx).circuit.clone().update(cx, |circuit, cx| {
+                circuit.set_wire_classical(2, true);
+                circuit.commit_edit();
+                cx.notify();
+            })
+        });
+        draw(cx);
+    }
+
+    fn open_dialog(view: &Entity<RootView>, cx: &mut ::gpui::VisualTestContext) -> Entity<ImportView> {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.import_circuit(window, cx)));
+        draw(cx);
+        assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
+        LAST_VIEW.with(|view| view.borrow().clone()).expect("dialog view")
+    }
+
+    fn is_open(cx: &mut ::gpui::VisualTestContext) -> bool {
+        draw(cx);
+        cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    fn click(cx: &mut ::gpui::VisualTestContext, name: &'static str) {
+        let bounds = BUTTON_BOUNDS.with(|map| map.borrow().get(name).copied()).expect("button laid out");
+        cx.simulate_click(bounds.center(), Default::default());
+        draw(cx);
+    }
+
+    fn set_text(dialog: &Entity<ImportView>, text: &str, cx: &mut ::gpui::VisualTestContext) {
+        let text = text.to_string();
+        cx.update(|window, cx| {
+            let editor = dialog.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        });
+        draw(cx);
+    }
+
+    fn text(dialog: &Entity<ImportView>, cx: &mut ::gpui::VisualTestContext) -> String {
+        cx.update(|_, cx| dialog.read(cx).editor.read(cx).value().to_string())
+    }
+
+    /// Gates, whether the edit made by `edit` is there, path and whether there are unsaved changes.
+    fn state(view: &Entity<RootView>, cx: &mut ::gpui::VisualTestContext) -> (usize, bool, Option<PathBuf>, bool) {
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let document = view.circuit.read(cx).document();
+            assert_eq!(document.name(), "");
+            (document.gates().count(), document.is_classical_wire(2), view.project_path.clone(), view.has_unsaved_changes(cx))
+        })
+    }
+
+    #[::gpui::test]
+    fn an_import_is_unsaved_work_with_no_path(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        cx.update(|_, cx| view.update(cx, |view, _| view.project_path = Some(PathBuf::from("/nowhere/bell.qasm"))));
+        let dialog = open_dialog(&view, cx);
+        set_text(&dialog, BELL, cx);
+        click(cx, "import");
+        assert!(!is_open(cx));
+        // Nothing was unsaved, so there is no prompt.
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(state(&view, cx), (2, false, None, true));
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.file_action_pending);
+            assert!(!view.circuit.read(cx).can_undo());
+        });
+        // Save must ask where, not reuse any path.
+        cx.update(|window, cx| view.update(cx, |view, cx| view.save_project(window, cx)));
+        draw(cx);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        draw(cx);
+        assert_eq!(state(&view, cx), (2, false, None, true));
+        // Closing asks first.
+        assert!(!cx.update(|window, cx| view.update(cx, |view, cx| view.allow_window_close(window, cx))));
+        draw(cx);
+        assert!(cx.has_pending_prompt());
+    }
+
+    #[::gpui::test]
+    fn unsaved_changes_are_asked_about_and_cancel_keeps_them(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        edit(&view, cx);
+        let dialog = open_dialog(&view, cx);
+        set_text(&dialog, BELL, cx);
+        click(cx, "import");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        draw(cx);
+        assert_eq!(state(&view, cx), (0, true, None, true));
+        cx.update(|_, cx| assert!(!view.read(cx).file_action_pending));
+
+        let dialog = open_dialog(&view, cx);
+        set_text(&dialog, BELL, cx);
+        click(cx, "import");
+        cx.simulate_prompt_answer("Discard Changes");
+        draw(cx);
+        assert_eq!(state(&view, cx), (2, false, None, true));
+    }
+
+    #[::gpui::test]
+    fn an_error_keeps_the_text_and_the_circuit(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        edit(&view, cx);
+        let dialog = open_dialog(&view, cx);
+        let bad = "OPENQASM 3.0;\nqubit q;\nfor x {}\n";
+        set_text(&dialog, bad, cx);
+        click(cx, "import");
+        assert!(is_open(cx));
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(text(&dialog, cx), bad);
+        let error = cx.update(|_, cx| dialog.read(cx).error.clone()).unwrap();
+        assert!(error.starts_with("Line 3:"), "{error}");
+        assert!(state(&view, cx).1);
+        // Choosing the wrong format is an error too.
+        set_text(&dialog, BELL, cx);
+        click(cx, "Quantikz");
+        click(cx, "import");
+        assert!(is_open(cx));
+        click(cx, "OpenQASM");
+        click(cx, "import");
+        assert!(!is_open(cx));
+    }
+
+    #[::gpui::test]
+    fn typing_keys_edit_the_box_and_never_the_circuit(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        cx.update(|_, cx| {
+            view.read(cx).circuit.clone().update(cx, |circuit, cx| {
+                circuit.click_empty_cell(crate::utils::Coordinate { row: 0, column: 0 });
+                circuit.place_at_pending(&crate::utils::gate_preset::FIXED_PRESETS[1], cx);
+                circuit.select_all();
+                cx.notify();
+            })
+        });
+        draw(cx);
+        let before = cx.update(|_, cx| view.read(cx).circuit.read(cx).document().clone());
+        let dialog = open_dialog(&view, cx);
+        cx.simulate_input("ab");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("cd");
+        cx.simulate_keystrokes("backspace left delete");
+        draw(cx);
+        assert_eq!(text(&dialog, cx), "ab\n");
+        cx.simulate_keystrokes("secondary-z secondary-a secondary-c secondary-x secondary-v");
+        draw(cx);
+        assert!(is_open(cx), "Enter must not import or close");
+        assert_eq!(cx.update(|_, cx| view.read(cx).circuit.read(cx).document().clone()), before);
+        // The menu's Delete, with focus on a button rather than the box.
+        click(cx, "Qiskit");
+        cx.update(|window, cx| view.update(cx, |view, cx| view.delete_selected_gate(window, cx)));
+        cx.simulate_keystrokes("backspace delete secondary-z");
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).circuit.read(cx).document().clone()), before);
+    }
+
+    #[::gpui::test]
+    fn escape_and_cancel_close_without_importing(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        let dialog = open_dialog(&view, cx);
+        cx.simulate_input(BELL);
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        assert!(text(&dialog, cx).contains("qubit"));
+        open_dialog(&view, cx);
+        click(cx, "cancel");
+        assert!(!is_open(cx));
+        assert_eq!(state(&view, cx), (0, false, None, false));
+    }
+
+    #[::gpui::test]
+    fn a_chosen_file_fills_the_box_and_its_extension_helps(cx: &mut ::gpui::TestAppContext) {
+        let (view, cx) = open_root(cx);
+        let dialog = open_dialog(&view, cx);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("circuit.py");
+        // Without the constructor, only the extension says this is Python.
+        std::fs::write(&path, "\u{feff}qc.h(0)\n").unwrap();
+        let read = crate::import_dialog::read_source(&path);
+        cx.update(|window, cx| dialog.update(cx, |dialog, cx| dialog.use_file("circuit.py", read, window, cx)));
+        draw(cx);
+        assert_eq!(text(&dialog, cx), "qc.h(0)\n");
+        click(cx, "import");
+        let error = cx.update(|_, cx| dialog.read(cx).error.clone()).unwrap();
+        assert!(error.contains("QuantumCircuit"), "{error}");
+
+        for (bytes, about) in [
+            (vec![b' '; crate::import::MAX_SOURCE_BYTES + 100], "larger than"),
+            (vec![0xff, 0xfe, 0x00], "UTF-8"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = crate::import_dialog::read_source(&path).unwrap_err();
+            assert!(error.message.contains(about), "{error}");
+        }
+        assert!(crate::import_dialog::read_source(directory.path()).is_err());
     }
 }

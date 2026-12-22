@@ -35,6 +35,7 @@ actions!(
         ZoomWindow,
         ToggleFullScreen,
         FitToWindow,
+        ImportFile,
         ExportSvg,
         ExportPng,
         ExportJpeg,
@@ -221,6 +222,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ZoomWindow, cx| with_active_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_active_window(cx, |window| window.toggle_fullscreen()));
     register_exports(cx);
+    cx.on_action(|_: &ImportFile, cx| with_root(cx, RootView::import_circuit));
     cx.on_action(|_: &OpenFile, cx| with_root(cx, RootView::open_project));
     #[cfg(not(target_family = "wasm"))]
     {
@@ -391,6 +393,7 @@ fn menu_bar(can_undo: bool, can_redo: bool, recents: &[std::path::PathBuf]) -> V
                 MenuItem::action("New", NewFile),
                 MenuItem::action("Open…", OpenFile),
                 MenuItem::submenu(open_recent),
+                MenuItem::action("Import…", ImportFile),
                 MenuItem::separator(),
                 MenuItem::action("Save", SaveFile),
                 MenuItem::action("Save As…", SaveFileAs),
@@ -602,7 +605,7 @@ mod tests {
             }).collect()
         }
         assert!(labels(&menus[0]).contains(&"About QCDesigner".to_string()));
-        assert_eq!(labels(&menus[1]), ["New", "Open…", "Open Recent", "Save", "Save As…", "Export"]);
+        assert_eq!(labels(&menus[1]), ["New", "Open…", "Open Recent", "Import…", "Save", "Save As…", "Export"]);
         let edit = labels(&menus[2]);
         for item in ["Undo", "Redo", "Cut", "Copy", "Paste", "Duplicate", "Select All", "Delete"] {
             assert!(edit.contains(&item.to_string()), "Edit menu lacks {item}");

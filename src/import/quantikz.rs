@@ -620,12 +620,15 @@ impl Grid {
                 let Some(switch) = cell.switch else { continue };
                 match &cell.item {
                     // A Reset cell has no wire entering it.
-                    Some(Item::Reset { .. }) if column >= self.offset => continue,
+                    Some(Item::Reset { .. }) if column >= self.offset && switch != Wire::Classical => continue,
                     Some(Item::Meter) => after_meter.push((row, switch, cell.line)),
                     _ => self.switch(row, switch, cell.line, &mut states, &mut touched, &own_meter, &mut labels, &mut hidden)?,
                 }
             }
             if column < self.offset {
+                if let Some(cell) = (0..rows).filter_map(at).find(|cell| cell.route.is_some()) {
+                    return Err(ImportError::at(cell.line, "A classical wire is supported only from a meter."));
+                }
                 continue;
             }
             let mut specials = Vec::new();
@@ -702,11 +705,8 @@ impl Grid {
         }
 
         for row in hidden {
-            if touched[row] {
-                return Err(ImportError::general(format!(
-                    "Wire {} is hidden but has gates, which cannot be shown.",
-                    row + 1
-                )));
+            if let Some(gate) = self.placed.iter().find(|placed| placed.gate.wires.contains(&row)) {
+                return Err(ImportError::at(gate.line, "This gate is on a hidden wire, which cannot be shown."));
             }
             notes.add(1, "Hidden wires are shown as ordinary wires.");
         }

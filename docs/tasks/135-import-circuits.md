@@ -74,3 +74,36 @@ TikZ and SVG import, evaluating Python, expanding custom gate definitions, mergi
 - Bind no key globally: a context-less binding once broke Escape in text fields.
 - The browser file dialog must start inside the click's call stack.
 - Mocked key bindings hide real handlers; test with `app::init` where possible.
+
+## Implementation notes
+
+Structure: `src/import/` (window-free parsers and the shared `builder`) and `src/import_dialog.rs`.
+
+### Choices and deviations
+
+- Input is limited to 1 MiB and 5,000 gates. The editor copies and checks the whole circuit on each edit, so larger circuits would freeze it anyway. `MAX_ROWS` and `MAX_CELLS` also apply.
+- The builder places gates through the document's placement API with its per-placement wire-state check off (it is quadratic), and checks the finished document once.
+- A meter gets classical output (the editor's default) only when nothing later uses its qubit; otherwise the wire stays quantum.
+- A `gate` definition whose name is a standard gate (Qiskit writes these for `rzz` and others) is ignored with a note and the standard gate used, rather than a box.
+- `p`/`u1` have no editor gate: they are boxes labelled `P(..)`. `u`, `sx`, `cy`, `ch`, `crz`, `cswap` and similar are labelled boxes; a box does not show which operand is the control.
+- RXX, RYY and RZZ are labelled with the angle alone, which is what the Qiskit exporter reads.
+- `if` / `if_test` / `c_if` apply to single-qubit gates only, as the editor's conditions do.
+- Also accepted: `c_if`, `inv @` on self-inverse gates and S/T, `ctrl @` giving CNOT, CZ or controlled phase, and integer constants such as `n = 3` in Qiskit.
+- Open controls (`negctrl`, `ctrl_state`, `\octrl`, `\ocontrol`) and conditions on 0 are parsed into the operation type and refused in `builder::build`.
+
+### Golden file exceptions
+
+- `measured` (`.qasm`, `.py`): two measurements share a bit that no condition reads, so they import as plain meters with a bit each.
+- `supported_gates.qasm`, `reset_and_end` (`.qasm`, `.py`): independent gates take the earliest column, so they may be listed in another order. The order on each qubit is unchanged.
+- `empty.qasm` declares no registers, so there is nothing to import.
+
+### What Quantikz cannot carry
+
+Outer empty columns, the circuit name, fonts and figure settings; the difference between block gates (two-qubit, RXX/RYY/RZZ and multi-qubit all import as multi-qubit blocks); SWAP and block connection styles; a controlled phase labelled exactly `X` or `Z` (imports as CNOT or CZ); and whether a meter directly followed by a Reset ended its wire (it imports as staying quantum).
+
+### Known limitations
+
+- Quantikz: a classical wire that ends on a gate (`\meter{}\wire[d]{c}` onto `\gate{X}`), or a control dot on the measured wire itself, is refused. Both are common hand-drawn teleportation styles; the editor needs a separate classical wire.
+- Qiskit: index arithmetic (`qc.h(n - 1)`), slices, loops, functions, `append` and `compose` are refused.
+- OpenQASM: register slices, `let`, `const`, classical variables and subroutines are refused.
+- A condition on a whole register is accepted only when it has one bit.

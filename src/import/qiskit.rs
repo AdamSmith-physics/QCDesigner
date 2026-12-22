@@ -323,7 +323,7 @@ impl Script {
                 if !(read_only || given) {
                     return Err(refused(token.line, "Using the circuit this way"));
                 }
-            } else if called && method.is_some_and(|method| MUTATORS.contains(&method.text.as_str())) {
+            } else if self.circuit.is_some() && called && method.is_some_and(|method| MUTATORS.contains(&method.text.as_str())) {
                 return Err(refused(token.line, &format!("A gate on \"{}\", which is not the circuit,", short(&token.text))));
             }
         }

@@ -623,6 +623,9 @@ fn quantikz_refusals_name_the_line_and_construct() {
     refused("& \\meter{} & \\setwiretype{c} & \\ctrl{1} \\\\\n& & & \\gate{X}", 2, "measured wire itself");
     refused("& \\meter{}\\wire[d][2]{c} & \\\\\n& & \\gate{X} \\\\\n\\setwiretype{c} & & \\octrl[vertical wire=c]{-1}", 3, "bit being 0");
     refused("& \\meter{}\\wire[d][1]{c} \\\\\n& \\gate{X}", 2, "ends on a gate");
+    refused("& \\gate{H} & \\lstick{0}\\setwiretype{c}", 2, "without a measurement");
+    refused("\\lstick{a}\\wire[d][1]{c} & \\gate{H} \\\\\n&", 2, "from a meter");
+    refused("\\setwiretype{n} & \\gate{H}", 2, "hidden");
     assert!(error("\\gate{H}", Format::Quantikz).message.contains("No \""));
     assert!(error("\\begin{quantikz} & \\gate{H}", Format::Quantikz).message.contains("never closed"));
 }
