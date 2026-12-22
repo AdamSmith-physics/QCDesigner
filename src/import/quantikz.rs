@@ -351,6 +351,10 @@ fn options(command: &Command, extra: &[&str], line: usize, notes: &mut Notes) ->
                 found.open = true;
             } else if key == "vertical wire" && extra.contains(&"vertical wire") && ["c", "q"].contains(&value.as_str()) {
                 found.classical = value == "c";
+            } else if key == "brackets" && extra.contains(&"brackets") {
+                if compact != "both" {
+                    notes.add(line, "The brackets= setting of a label is not kept; a label over several wires has one brace, beside the wires.");
+                }
             } else if key == "label" && extra.contains(&"label") {
                 notes.add(line, "Labels beside gates and wires (label=) are not kept.");
             } else {
@@ -513,16 +517,9 @@ fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
         .ok_or_else(|| ImportError::at(line, "A control, swap or wire reaches outside the circuit."))
 }
 
-/// The number of wires of an `\lstick` or `\rstick`. Its brace settings are not
-/// kept, so any but the default is noted.
+/// The number of wires of an `\lstick` or `\rstick`.
 fn stick_wires(command: &Command, line: usize, notes: &mut Notes) -> Result<usize, ImportError> {
-    let other_brackets = command.options.iter()
-        .flat_map(|group| split_options(group))
-        .any(|(key, value)| key == "brackets" && value.trim() != "both");
-    if other_brackets {
-        notes.add(line, "The brackets= setting of a label is not kept; a label over several wires has one brace, beside the wires.");
-    }
-    Ok(options(command, &["wires", "label"], line, notes)?.wires.unwrap_or(1))
+    Ok(options(command, &["wires", "label", "brackets"], line, notes)?.wires.unwrap_or(1))
 }
 
 fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<Cell, ImportError> {
@@ -870,6 +867,53 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
     Ok(layout)
 }
 
+/// How far each wire of the source is drawn on.
+struct Drawn {
+    /// For each row, the columns that must lie behind a label ending it: one past
+    /// the last cell or multi-row gate on it, two past a line that only crosses it.
+    until: Vec<usize>,
+    /// Rows that a line crosses in the first column.
+    crossed_first: Vec<bool>,
+}
+
+/// Everything drawn over each row, by its own cells or from another row's: gates
+/// on several wires, control and swap lines, and vertical wires.
+fn drawn(grid: &[Vec<Cell>]) -> Drawn {
+    let rows = grid.len();
+    let mut drawn = Drawn { until: vec![0; rows], crossed_first: vec![false; rows] };
+    for (row, cells) in grid.iter().enumerate() {
+        for (column, cell) in cells.iter().enumerate() {
+            let mut mark = |covered: usize, past: usize| {
+                if let Some(until) = drawn.until.get_mut(covered) {
+                    *until = (*until).max(column + past);
+                }
+            };
+            if cell.item.is_some() || cell.route.is_some() || cell.end.is_some() {
+                mark(row, 1);
+            }
+            let mut reach = None;
+            match cell.item {
+                Some(Item::Gate { wires, .. }) => (row..(row + wires).min(rows)).for_each(|covered| mark(covered, 1)),
+                Some(Item::Control { offset, .. } | Item::Cross { offset }) => reach = offset,
+                _ => {}
+            }
+            for reach in [reach, cell.route, cell.arrow].into_iter().flatten() {
+                // Lines off the grid are refused later.
+                let Some(end) = row.checked_add_signed(reach) else { continue };
+                mark(end, 1);
+                for between in row.min(end) + 1..row.max(end).min(rows) {
+                    let joined = grid[between].get(column).is_some_and(|cell| cell.item.is_some());
+                    mark(between, if joined { 1 } else { 2 });
+                    if column == 0 && !joined {
+                        drawn.crossed_first[between] = true;
+                    }
+                }
+            }
+        }
+    }
+    drawn
+}
+
 /// The braces of the first column and the labels of the `\rstick`s that end their
 /// wires. `labels` holds the plain left-hand labels.
 fn span_labels(
@@ -880,16 +924,21 @@ fn span_labels(
 ) -> Result<Vec<SpanLabel>, ImportError> {
     let rows = grid.len();
     let middle = "A label on several wires in the middle of the circuit is not supported.";
-    // For each row, one past the last cell that holds anything.
-    let used: Vec<usize> = grid.iter().map(|cells| {
-        cells.iter().rposition(|cell| cell.item.is_some() || cell.route.is_some() || cell.end.is_some())
-            .map_or(0, |last| last + 1)
-    }).collect();
+    let drawn = drawn(grid);
+    for (side, row, Stick { wires, .. }, line) in &found {
+        let (side, row, wires, line) = (*side, *row, *wires, *line);
+        // The same for a brace in the first column: a line crossing its wires
+        // there carries them on past it.
+        let crossed = drawn.crossed_first.iter().skip(row).take(wires).any(|&crossed| crossed);
+        if side == LabelSide::Left && crossed {
+            return Err(ImportError::at(line, middle));
+        }
+    }
     for (row, cells) in grid.iter_mut().enumerate() {
         for (column, cell) in cells.iter_mut().enumerate() {
             let Some(stick) = cell.end.take() else { continue };
-            // It ends its wires when nothing follows on any of them.
-            let ends = used.iter().skip(row).take(stick.wires).all(|&used| used <= column + 1);
+            // It ends its wires when nothing drawn follows on any of them.
+            let ends = drawn.until.iter().skip(row).take(stick.wires).all(|&until| until <= column + 1);
             if ends {
                 found.push((LabelSide::Right, row, stick, cell.line));
             } else if stick.wires > 1 {
@@ -912,7 +961,7 @@ fn span_labels(
             continue;
         }
         let taken = spans.iter().any(|other| other.side == side && other.first <= last && first <= other.last)
-            || side == LabelSide::Left && labels.iter().skip(first).take(wires).any(|label| !label.text.is_empty());
+            || side == LabelSide::Left && labels.iter().skip(first).take(wires).any(|label| !label.text.trim().is_empty());
         if taken {
             return Err(ImportError::at(line, "Two labels are on the same wire end."));
         }

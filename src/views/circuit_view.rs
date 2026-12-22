@@ -6,7 +6,7 @@ use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::{Circuit, GridGeometry, PixelRect};
-use crate::end_labels;
+use crate::end_labels::{self, LabelKey};
 use crate::models::LabelSide;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, ring_cut, swap_button };
@@ -99,7 +99,7 @@ pub struct CircuitView {
     document_generation: u64,
     label_style: TextStyle,
     /// Per wire: the LaTeX source, its math font family and the compiled label.
-    wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
+    wire_math_labels: HashMap<LabelKey, (String, String, Entity<LatexLabel>)>,
     wire_edit_request: Option<(LabelSide, usize)>,
     /// View scale of the editor canvas. Not saved, not undoable, never used by exports.
     zoom: f32,
@@ -384,13 +384,12 @@ impl Render for CircuitView {
 
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
         let math_font = self.circuit.read(cx).document().math_font().to_string();
-        // Plain labels keyed by wire, braced and right-hand ones by their span key.
-        let math_sources: HashMap<usize, String> = wire_labels.iter().enumerate()
+        let math_sources: HashMap<LabelKey, String> = wire_labels.iter().enumerate()
             .filter(|(_, label)| label.render_latex && !label.text.is_empty())
-            .map(|(wire, label)| (wire, label.text.clone()))
+            .map(|(wire, label)| (LabelKey::Wire(wire), label.text.clone()))
             .chain(self.circuit.read(cx).document().span_labels().iter().enumerate()
                 .filter(|(_, label)| label.render_latex)
-                .map(|(index, label)| (end_labels::span_key(index), label.text.clone())))
+                .map(|(index, label)| (LabelKey::Span(index), label.text.clone())))
             .collect();
         for (&wire, source) in &math_sources {
             if self.wire_math_labels.get(&wire).is_some_and(|(old, family, _)| old == source && family == &math_font) { continue; }
@@ -763,7 +762,7 @@ impl Render for CircuitView {
         let mut label_width: f32 = 0.0;
         for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
+                self.wire_math_labels.get(&LabelKey::Wire(wire)).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
             } else {
                 let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
@@ -773,7 +772,7 @@ impl Render for CircuitView {
         // Right-hand labels and braces, with the measured width of each label.
         let span_widths: Vec<(&crate::models::SpanLabel, f32)> = document.span_labels().iter().enumerate().map(|(index, label)| {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&end_labels::span_key(index)).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
+                self.wire_math_labels.get(&LabelKey::Span(index)).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
             } else {
                 let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
@@ -810,7 +809,7 @@ impl Render for CircuitView {
                 // Centred on the range; a plain label's row and a brace are both
                 // symmetric about it.
                 let text = if label.render_latex {
-                    self.wire_math_labels.get(&end_labels::span_key(index)).map(|(_, _, math)| math.clone().into_any_element())
+                    self.wire_math_labels.get(&LabelKey::Span(index)).map(|(_, _, math)| math.clone().into_any_element())
                 } else {
                     Some(div().whitespace_nowrap().text_size(px(wire_label_font_size)).font_family(figure_family.clone())
                         .child(label.text.clone()).into_any_element())
@@ -871,7 +870,7 @@ impl Render for CircuitView {
             let label_content = if label.text.is_empty() {
                 div().w_full().h(px(render_settings.gate_size))
             } else if label.render_latex {
-                if let Some((_, _, math)) = self.wire_math_labels.get(&wire) {
+                if let Some((_, _, math)) = self.wire_math_labels.get(&LabelKey::Wire(wire)) {
                     div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element())
                 } else {
                     div().w_full().h(px(render_settings.gate_size))
@@ -883,7 +882,7 @@ impl Render for CircuitView {
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
             // deselect handler does not also fire.
-            let empty = label.text.is_empty() && document.span_label_at(LabelSide::Left, wire).is_none();
+            let empty = label.text.trim().is_empty() && document.span_label_at(LabelSide::Left, wire).is_none();
             let mut row = div().id(("wire-label-row", wire)).group("wire-label-row").relative()
                 .w(px(gutter_content_width)).h(px(render_settings.gate_size)).flex().items_center().justify_end()
                 .cursor_pointer().on_click(on_edit).child(label_content);

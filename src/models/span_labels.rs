@@ -62,7 +62,7 @@ impl CircuitDocument {
         if let Some(label) = self.span_label_at(side, wire) {
             return Some(label.clone());
         }
-        let plain = self.wire_label(wire).filter(|label| side == LabelSide::Left && !label.text.is_empty())?;
+        let plain = self.wire_label(wire).filter(|label| side == LabelSide::Left && !label.text.trim().is_empty())?;
         Some(SpanLabel { side, first: wire, last: wire, text: plain.text.clone(), render_latex: plain.render_latex })
     }
 
@@ -101,7 +101,7 @@ impl CircuitDocument {
         }
         if side == LabelSide::Left && first == last {
             let label = &mut self.wire_labels[first];
-            label.text = text.to_string();
+            label.text = if text.trim().is_empty() { String::new() } else { text.to_string() };
             label.render_latex = render_latex;
         } else if !text.trim().is_empty() {
             if side == LabelSide::Left {
@@ -129,7 +129,7 @@ impl CircuitDocument {
 
     /// Whether cutting the circuit to `rows` wires would drop a label.
     pub(crate) fn removes_a_label(&self, rows: usize) -> bool {
-        self.wire_labels().iter().skip(rows).any(|label| !label.text.is_empty())
+        self.wire_labels().iter().skip(rows).any(|label| !label.text.trim().is_empty())
             || self.span_labels.iter().any(|label| label.first >= rows)
     }
 
@@ -193,6 +193,19 @@ mod tests {
             d.set_end_label(side, 0, 1, "  ", false, Some(1)).unwrap();
             assert_eq!(texts(&d, side), [None, None, None]);
         }
+    }
+
+    #[test]
+    fn a_blank_plain_label_is_removal_and_one_from_a_file_blocks_nothing() {
+        let mut d = CircuitDocument::new(3, 3).unwrap();
+        d.set_end_label(Left, 0, 0, "   ", true, None).unwrap();
+        assert_eq!(d.wire_label(0).map(|l| (l.text.as_str(), l.render_latex)), Some(("", true)));
+        // As a file may still hold one.
+        assert!(d.set_wire_label(1, crate::models::WireLabel { text: "  ".into(), ..Default::default() }));
+        assert_eq!(d.end_label(Left, 1), None);
+        assert!(d.clone().set_rows(1), "nothing visible is lost");
+        d.set_end_label(Left, 0, 2, "reg", false, None).unwrap();
+        assert!(d.wire_labels().iter().all(|label| label.text.is_empty()));
     }
 
     #[test]

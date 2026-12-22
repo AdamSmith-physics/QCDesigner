@@ -10,6 +10,7 @@ use crate::layout::layout;
 
 use crate::{
     layout::{CnotGeometry, ControlDot, ControlledPhaseGeometry, FeedbackConnector, GateShape, LabelSize, Point, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
+    end_labels::LabelKey,
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
@@ -208,7 +209,7 @@ fn escape_xml(value: &str) -> String {
 /// The measured labels of a figure.
 pub(crate) struct LabelSet {
     pub gates: HashMap<GateId, Label>,
-    pub wires: HashMap<usize, Label>,
+    pub wires: HashMap<LabelKey, Label>,
     pub connectors: HashMap<GateId, Label>,
 }
 
@@ -289,9 +290,9 @@ pub(crate) fn measure_labels(
     let line_height = crate::components::label_line_height(style, font_size, window);
     let plain = document.wire_labels().iter().enumerate()
         .filter(|(_, label)| !label.text.is_empty())
-        .map(|(wire, label)| (wire, wire, &label.text, label.render_latex));
+        .map(|(wire, label)| (LabelKey::Wire(wire), wire, &label.text, label.render_latex));
     let spans = document.span_labels().iter().enumerate()
-        .map(|(index, label)| (crate::end_labels::span_key(index), label.first, &label.text, label.render_latex));
+        .map(|(index, label)| (LabelKey::Span(index), label.first, &label.text, label.render_latex));
     for (key, wire, text, render_latex) in plain.chain(spans) {
         let rendered = if render_latex {
             let compiled = crate::utils::latex_renderer::latex_to_svg(text, WIRE_LABEL_FONT_SIZE, document.math_font())
@@ -399,7 +400,7 @@ fn write_svg(document: &CircuitDocument, labels: &HashMap<GateId, Label>) -> Res
 }
 
 #[cfg(test)]
-fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>, wire_labels: &HashMap<usize, Label>) -> Result<String> {
+fn write_svg_labeled(document: &CircuitDocument, labels: &HashMap<GateId, Label>, wire_labels: &HashMap<LabelKey, Label>) -> Result<String> {
     write_svg_with_connectors(document, labels, wire_labels, &HashMap::new())
 }
 
@@ -436,7 +437,7 @@ pub(crate) const EXPORT_MARGIN: f32 = 8.0;
 pub(crate) fn scene<'a>(
     document: &'a CircuitDocument,
     labels: &HashMap<GateId, Label>,
-    wire_labels: &HashMap<usize, Label>,
+    wire_labels: &HashMap<LabelKey, Label>,
     connector_labels: &HashMap<GateId, Label>,
 ) -> Scene<'a> {
     let sizes = labels
@@ -459,8 +460,10 @@ pub(crate) fn scene<'a>(
         }
         _ => layout.wire_x,
     };
-    // Span labels share the map, keyed above every wire number.
-    let plain_labels = || wire_labels.iter().filter(|&(&key, _)| key < crate::end_labels::SPAN_KEY_BASE);
+    let plain_labels = || wire_labels.iter().filter_map(|(&key, label)| match key {
+        LabelKey::Wire(wire) => Some((wire, label)),
+        LabelKey::Span(_) => None,
+    });
     let has_wire_labels = plain_labels().next().is_some();
     let label_right = left - crate::end_labels::LABEL_GAP;
     let wire_label_width = plain_labels().map(|(_, label)| label.size().width).fold(0.0, f32::max);
@@ -478,7 +481,7 @@ pub(crate) fn scene<'a>(
             }
         };
     }
-    for (&wire, label) in plain_labels() {
+    for (wire, label) in plain_labels() {
         let cy = layout.wire_ys[wire];
         view_y = view_y.min(cy - label.size().height / 2.0);
         view_bottom = view_bottom.max(cy + label.size().height / 2.0);
@@ -647,7 +650,7 @@ pub(crate) fn scene<'a>(
 fn write_svg_with_connectors(
     document: &CircuitDocument,
     labels: &HashMap<GateId, Label>,
-    wire_labels: &HashMap<usize, Label>,
+    wire_labels: &HashMap<LabelKey, Label>,
     connector_labels: &HashMap<GateId, Label>,
 ) -> Result<String> {
     let Scene { layout, gates_by_id, settings, label_right, span_labels, view_x, view_y, view_right, view_bottom, wire_strokes, connectors } = scene(document, labels, wire_labels, connector_labels);
@@ -820,7 +823,7 @@ fn write_svg_with_connectors(
         }
     }
     for wire in 0..document.rows() {
-        if let Some(label) = wire_labels.get(&wire) {
+        if let Some(label) = wire_labels.get(&LabelKey::Wire(wire)) {
             label.write_right(&mut svg, usize::MAX / 2 + wire, label_right, layout.wire_ys[wire])?;
         }
     }
@@ -829,9 +832,12 @@ fn write_svg_with_connectors(
             write_brace(&mut svg, brace, stroke);
         }
         let Some(label) = wire_labels.get(&placed.key) else { continue };
+        // Span labels' id prefixes follow those of the plain labels, one per wire.
+        let LabelKey::Span(index) = placed.key else { continue };
+        let index = usize::MAX / 2 + document.rows() + index;
         match placed.side {
-            crate::models::LabelSide::Left => label.write_right(&mut svg, usize::MAX / 2 + placed.key, placed.x, placed.y)?,
-            crate::models::LabelSide::Right => label.write_left(&mut svg, usize::MAX / 2 + placed.key, placed.x, placed.y)?,
+            crate::models::LabelSide::Left => label.write_right(&mut svg, index, placed.x, placed.y)?,
+            crate::models::LabelSide::Right => label.write_left(&mut svg, index, placed.x, placed.y)?,
         }
     }
     svg.push_str("</svg>\n");
@@ -1027,8 +1033,8 @@ mod tests {
         document.set_wire_label(1, crate::models::WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
         let math = crate::utils::latex_renderer::latex_to_svg(r"|0\rangle", LABEL_FONT_SIZE, crate::fonts::DEFAULT_MATH_FAMILY).unwrap();
         let wire_labels = HashMap::from([
-            (0, Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
-            (1, Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),
+            (LabelKey::Wire(0), Label::Text { family: "system-ui".into(), lines: vec![TextLine { text: "input".into(), width: 30.0, baseline: 12.0 }], line_height: 16.0 }),
+            (LabelKey::Wire(1), Label::Math { size: LabelSize { width: math.width_pt, height: math.height_pt }, svg: Arc::from(math.svg_bytes) }),
         ]);
         let svg = write_svg_labeled(&document, &HashMap::new(), &wire_labels).unwrap();
         assert!(svg.contains("text-anchor=\"end\""));
@@ -2090,6 +2096,7 @@ mod tests {
         assert_eq!(anchors, [Some("end"), None, None]);
         let tikz = crate::tikz_export::write_tikz(&document, &labels.gates, &labels.wires, &labels.connectors).unwrap();
         assert_eq!(tikz.matches(".. controls ").count(), 8);
+        assert_eq!(tikz.matches("line join=bevel] ").count(), 2, "a mitred tip would spike into the label");
         assert_eq!(tikz.matches("qc wire label, anchor=east").count(), 1);
         assert_eq!(tikz.matches("qc wire label, anchor=west").count(), 2);
     }

@@ -1,7 +1,7 @@
 //! Where right-hand labels and braces go, shared by the editor and the exporters.
 
 use crate::{
-    layout::{CircuitLayout, LabelSize, Point, Rect},
+    layout::{CircuitLayout, LabelSize, Point, Rect, row_pitch},
     models::{CircuitDocument, LabelSide, RenderSettings},
 };
 
@@ -12,12 +12,13 @@ const BRACE_WIRE_GAP: f32 = 4.0;
 /// Space between a brace's tip and its label.
 const BRACE_LABEL_GAP: f32 = 4.0;
 
-/// Key of span label `index` among the measured wire labels, which are keyed by
-/// wire. Far above any wire number.
-pub const SPAN_KEY_BASE: usize = 1 << 24;
-
-pub fn span_key(index: usize) -> usize {
-    SPAN_KEY_BASE + index
+/// Which label a measured wire label is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LabelKey {
+    /// The plain left-hand label of this wire.
+    Wire(usize),
+    /// The span label at this index of `CircuitDocument::span_labels`.
+    Span(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +56,10 @@ pub fn brace(settings: &RenderSettings, side: LabelSide, wire_x: f32, first_y: f
     let width = brace_width(settings);
     let arm = wire_x + out * BRACE_WIRE_GAP * settings.zoom();
     let (mid, tip) = (arm + out * width / 2.0, arm + out * width);
-    let reach = settings.gate_size * 0.35;
+    // Kept short enough that braces on neighbouring wires never meet, however
+    // thick the lines and tight the rows.
+    let room = (row_pitch(settings) - settings.line_thickness - settings.zoom()) / 2.0;
+    let reach = (settings.gate_size * 0.35).min(room.max(0.0));
     let (top, bottom) = (first_y - reach, last_y + reach);
     let centre = (first_y + last_y) / 2.0;
     let radius = (width / 2.0).min((bottom - top) / 4.0);
@@ -80,7 +84,7 @@ pub fn brace(settings: &RenderSettings, side: LabelSide, wire_x: f32, first_y: f
 #[derive(Clone, Debug)]
 pub struct PlacedLabel {
     /// Its key among the measured wire labels.
-    pub key: usize,
+    pub key: LabelKey,
     pub side: LabelSide,
     /// The label's edge nearest the wires: its right edge on the left side.
     pub x: f32,
@@ -123,7 +127,7 @@ pub fn place(document: &CircuitDocument, layout: &CircuitLayout, left: f32, righ
             };
             let offset = if label.is_braced() { brace_label_offset(settings) } else { LABEL_GAP * settings.zoom() };
             PlacedLabel {
-                key: span_key(index),
+                key: LabelKey::Span(index),
                 side: label.side,
                 x: wire_x + out * offset,
                 y: (first_y + last_y) / 2.0,
@@ -152,6 +156,21 @@ mod tests {
         assert!(left_tip.x < short.start.x && short.start.x < 100.0);
         assert!(right_tip.x > right.start.x && right.start.x > 100.0);
         assert_eq!((left_tip.y, right_tip.y), (44.0, 44.0));
+    }
+
+    #[test]
+    fn thick_braces_on_the_tightest_rows_stay_apart() {
+        use crate::utils::dimensions::render_settings as limits;
+        let mut settings = RenderSettings::default();
+        settings.set_gate_size(limits::GATE_SIZE_MIN);
+        settings.set_row_gap(limits::ROW_GAP_MIN);
+        settings.set_line_thickness(limits::LINE_THICKNESS_MAX);
+        for settings in [settings, settings.scaled(0.25), settings.scaled(3.0)] {
+            let pitch = row_pitch(&settings);
+            let upper = brace(&settings, LabelSide::Left, 0.0, 0.0, pitch);
+            let lower = brace(&settings, LabelSide::Left, 0.0, 2.0 * pitch, 3.0 * pitch);
+            assert!(upper.bounds.y + upper.bounds.height < lower.bounds.y, "{upper:?} {lower:?}");
+        }
     }
 
     #[test]

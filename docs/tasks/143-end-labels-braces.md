@@ -49,11 +49,12 @@ Braces over non-consecutive wires, square or round brackets, labels in the middl
 - Data: plain left-hand labels stay in `WireLabel`. Right-hand labels and braces are `SpanLabel`s (`models/span_labels.rs`), saved as `span_labels` only when there are any.
 - A brace over a wire that already has a label on that side is refused, naming the wire. Nothing is replaced. Stretching an existing label keeps its text and is one undo step; blank text removes a right-hand label or brace.
 - Removing rows is still refused when it would drop a label altogether: a plain label on a removed wire, or a brace whose wires are all removed. A brace with one remaining wire becomes a plain label.
-- Panel: a Left/Right choice, the wire grid for the first wire, and minus/plus (or Shift-click) for the range.
-- Layout (`end_labels.rs`): plain left labels do not move; a braced label sits left of its brace. Braces are stroked at the line thickness with a fixed width (`max(8, 3 x thickness)`). Span labels share the exporters' wire-label map under keys above `SPAN_KEY_BASE`, so exporter signatures are unchanged.
+- Panel: a Left/Right choice, the wire grid for the first wire, and minus/plus (or Shift-click) for the range. A range that cannot be extended says why after the attempt.
+- A label of only spaces is removal. One already in a file blocks nothing and is cleared if a brace covers it.
+- Layout (`end_labels.rs`): plain left labels do not move; a braced label sits left of its brace. Braces are stroked at the line thickness with a fixed width (`max(8, 3 x thickness)`). Measured wire labels are keyed by `LabelKey` (`Wire` or `Span`), in the exporters and for the canvas's LaTeX labels. A brace's arms are shortened where rows are tight and lines thick, so neighbouring braces never meet.
 - Canvas: right-hand labels follow the wire-end toggles, after the free columns. The column exists only when there is something to show, so a right-hand label is added from the panel.
 - Quantikz export: `\rstick` goes in the closing cell, `\lstick[n]` and `\rstick[n]` in the first wire's cell.
-- Import: an `\rstick` counts as ending its wires when nothing follows it on the wires it spans. A single-wire one elsewhere is noted as ignored; a spanning one elsewhere is refused. Overlapping labels, and labels reaching past the last wire, are refused. A brace with no text is noted. A non-default `brackets=` is noted and the usual brace drawn.
+- Import: an `\rstick` counts as ending its wires when nothing drawn follows it on the wires it spans, counting multi-row gates, control, swap and vertical lines; a line that only crosses a labelled wire in the label's own column carries the wire on too, for braces in the first column as well. A single-wire one elsewhere is noted as ignored; a spanning one elsewhere is refused. Overlapping labels, and labels reaching past the last wire, are refused. A brace with no text is noted. A non-default `brackets=` is noted and the usual brace drawn; `brackets=both` is not noted.
 
 ### Not verified
 

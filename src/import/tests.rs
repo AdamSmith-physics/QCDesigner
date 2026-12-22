@@ -1857,9 +1857,10 @@ fn hand_written_end_labels_are_read_or_refused_and_never_dropped_silently() {
         let noted = ok(&format!("\\begin{{quantikz}}\n\\gate{{H}} & \\rstick[2,brackets={brackets}]{{o}}\\\\\n & \n\\end{{quantikz}}"), Format::Quantikz);
         assert_eq!(spans(&noted), [(Right, 0, 1, "o".into(), false)]);
         assert!(has_note(&noted.notes, "brackets="), "{:?}", noted.notes);
+        assert!(!has_note(&noted.notes, "Styling"), "{:?}", noted.notes);
     }
     let default = ok("\\begin{quantikz}\n\\gate{H} & \\rstick[2,brackets=both]{o}\\\\\n & \n\\end{quantikz}", Format::Quantikz);
-    assert!(!has_note(&default.notes, "brackets="), "{:?}", default.notes);
+    assert!(default.notes.is_empty(), "{:?}", default.notes);
 
     let middle = ok("\\begin{quantikz}\n\\gate{H} & \\rstick{m} & \\gate{H}\n\\end{quantikz}", Format::Quantikz);
     assert!(spans(&middle).is_empty());
@@ -1881,4 +1882,36 @@ fn hand_written_end_labels_are_read_or_refused_and_never_dropped_silently() {
         let text = found.to_string();
         assert!(text.contains(about) && text.contains(&format!("{line}")), "{body}: {text}");
     }
+}
+
+#[test]
+fn end_labels_crossed_or_covered_from_another_row_are_in_mid_circuit() {
+    let quantikz = |body: &str| format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}");
+    // A single label is noted as ignored.
+    for body in [
+        "\\gate{H} & & \\gate[2]{U} & \\\\\n\\gate{H} & \\rstick{mid} & &",
+        "\\gate{H} & & \\ctrl{1} & \\\\\n\\gate{H} & \\rstick{mid} & \\targ{} &",
+        "& & \\ctrl{2} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n & & \\targ{} &",
+        "& & \\swap{2} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n & & \\targX{} &",
+        "& \\ctrl{2} & \\\\\n\\gate{H} & \\rstick{mid} & \\\\\n & \\targ{} &",
+        "& & \\meter{}\\wire[d][2]{c} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n\\setwiretype{c} & & &",
+    ] {
+        let read = ok(&quantikz(body), Format::Quantikz);
+        assert!(read.document.span_labels().is_empty(), "{body}");
+        assert!(has_note(&read.notes, "middle of the circuit"), "{body}: {:?}", read.notes);
+    }
+    // A label on several wires is refused.
+    for body in [
+        "\\gate{H} & & \\gate[3]{U} & \\\\\n\\gate{H} & \\rstick[2]{mid} & & \\\\\n & & &",
+        "& & \\ctrl{3} & \\\\\n & \\rstick[2]{mid} & & \\\\\n & & & \\\\\n & & \\targ{} &",
+        // The same for braces in the first column, under a line from above.
+        "\\ctrl{3} & \\\\\n\\lstick[2]{mid} & \\\\\n & \\\\\n\\targ{} &",
+        "\\gate{H} & \\lstick[2]{mid} & \\\\\n & & \\gate{H}",
+    ] {
+        let found = error(&quantikz(body), Format::Quantikz).to_string();
+        assert!(found.contains("middle of the circuit"), "{body}: {found}");
+    }
+    // Lines and boxes before a label, or ending beside it, leave it at the end.
+    let read = ok(&quantikz("\\gate[2]{U} & \\ctrl{1} & \\rstick[2]{out}\\\\\n & \\targ{} &"), Format::Quantikz);
+    assert_eq!(read.document.span_labels().len(), 1);
 }

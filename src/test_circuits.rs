@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::{
+    end_labels::LabelKey,
     models::{CircuitDocument, WireLabel},
     svg_export::{Label, TextLine},
     utils::{ConnectionStyle, GateId, GateType, MeterOutput, ResultStyle, SwapStyle},
@@ -11,7 +12,7 @@ use crate::{
 
 pub struct Labels {
     pub gates: HashMap<GateId, Label>,
-    pub wires: HashMap<usize, Label>,
+    pub wires: HashMap<LabelKey, Label>,
     pub connectors: HashMap<GateId, Label>,
 }
 
@@ -38,9 +39,9 @@ pub fn labels(document: &CircuitDocument) -> Labels {
         .iter()
         .enumerate()
         .filter(|(_, label)| !label.text.is_empty())
-        .map(|(wire, label)| (wire, text(&label.text, wire_size)))
+        .map(|(wire, label)| (LabelKey::Wire(wire), text(&label.text, wire_size)))
         .chain(document.span_labels().iter().enumerate()
-            .map(|(index, label)| (crate::end_labels::span_key(index), text(&label.text, wire_size))))
+            .map(|(index, label)| (LabelKey::Span(index), text(&label.text, wire_size))))
         .collect();
     let connectors = document
         .gates()
