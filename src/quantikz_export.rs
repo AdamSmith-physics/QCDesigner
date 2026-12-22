@@ -813,14 +813,18 @@ mod tests {
         assert!(source.contains(r#"\ctrl[vertical wire=c]{1}\arrow[r,phantom"#));
 
         let dir = tempfile::tempdir().unwrap();
-        let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
-        std::fs::write(dir.path().join("c.tex"), tex).unwrap();
-        let status = std::process::Command::new(pdflatex)
-            .args(["-interaction=nonstopmode", "-halt-on-error", "c.tex"])
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stdout));
+        let open = export_quantikz(&crate::test_circuits::open_controls()).unwrap();
+        for (name, source) in [("open", &open), ("c", &source)] {
+            let tex = format!("\\documentclass{{article}}\n\\usepackage{{quantikz}}\n\\usepackage{{amsmath}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
+            std::fs::write(dir.path().join(format!("{name}.tex")), tex).unwrap();
+            let status = std::process::Command::new(pdflatex)
+                .args(["-interaction=nonstopmode", "-halt-on-error"])
+                .arg(format!("{name}.tex"))
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(status.status.success(), "{name}: {}", String::from_utf8_lossy(&status.stdout));
+        }
 
         if let Ok(extracted) = std::process::Command::new("pdftotext")
             .args(["c.pdf", "-"])

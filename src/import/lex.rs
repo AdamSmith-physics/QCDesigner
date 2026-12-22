@@ -49,13 +49,14 @@ pub(super) fn lex(source: &str, language: Language) -> Result<Vec<Token>, Import
     let mut tokens: Vec<Token> = Vec::new();
     let mut i = 0;
     let mut line = 1;
-    let mut depth = 0usize;
+    // The brackets that are open, each with its line.
+    let mut open: Vec<(char, usize)> = Vec::new();
     let mut indent = 0;
     // No token yet on this logical line: leading spaces count as indentation.
     let mut start = true;
     while let Some(c) = at(i) {
         if c == '\n' {
-            if python && depth == 0 && !start {
+            if python && open.is_empty() && !start {
                 tokens.push(Token { kind: Kind::Newline, text: String::new(), line, indent });
                 start = true;
             }
@@ -73,7 +74,7 @@ pub(super) fn lex(source: &str, language: Language) -> Result<Vec<Token>, Import
             i += 1;
             continue;
         }
-        if python && c == '#' || python && start && depth == 0 && (c == '%' || c == '!') {
+        if python && c == '#' || python && start && open.is_empty() && (c == '%' || c == '!') {
             // A comment, or a notebook magic or shell line.
             while at(i).is_some_and(|c| c != '\n') {
                 i += 1;
@@ -181,17 +182,25 @@ pub(super) fn lex(source: &str, language: Language) -> Result<Vec<Token>, Import
                 }
             }
             match text.as_str() {
-                "(" | "[" | "{" => depth += 1,
+                "(" | "[" | "{" => open.push((c, line)),
                 ")" | "]" | "}" => {
-                    depth = depth.checked_sub(1).ok_or_else(|| {
-                        ImportError::at(line, format!("\"{text}\" has no matching opening bracket."))
-                    })?;
+                    let opener = match c {
+                        ')' => '(',
+                        ']' => '[',
+                        _ => '{',
+                    };
+                    if open.pop().is_none_or(|(found, _)| found != opener) {
+                        return Err(ImportError::at(line, format!("\"{text}\" has no matching opening bracket.")));
+                    }
                 }
                 _ => {}
             }
             kind = Kind::Punct;
         }
         tokens.push(Token { kind, text, line: first_line, indent });
+    }
+    if let Some(&(bracket, line)) = open.last() {
+        return Err(ImportError::at(line, format!("This \"{bracket}\" is never closed.")));
     }
     if python && !start {
         tokens.push(Token { kind: Kind::Newline, text: String::new(), line, indent });

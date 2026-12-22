@@ -782,6 +782,58 @@ mod tests {
         assert_eq!(n(-3.5), "-3.5");
     }
 
+    /// The numbers on a drawing line, outside its options.
+    fn coordinates(line: &str) -> Vec<f32> {
+        let drawn = line.split_once("] ").map_or(line, |(_, rest)| rest);
+        drawn.split(['(', ',', ')', ';', ' ']).filter_map(|part| part.parse().ok()).collect()
+    }
+
+    fn drawn_width(line: &str) -> f32 {
+        line.split_once("line width={").and_then(|(_, rest)| rest.split_once('*')).unwrap().0.parse().unwrap()
+    }
+
+    #[test]
+    fn open_rings_are_drawn_and_no_line_enters_them() {
+        let _guard = lock_ids();
+        for thickness in [0.5, 2.0, 5.0] {
+            let mut document = test_circuits::open_controls();
+            document.render_settings.line_thickness = thickness;
+            let tikz = export(&document);
+            let gate_size = document.render_settings.gate_size;
+            // Centre and hole radius. CNOT targets are circles too, but much larger.
+            let rings: Vec<(f32, f32, f32)> = tikz.lines()
+                .filter(|line| line.contains("\\draw[qcink") && line.contains(" circle ("))
+                .filter_map(|line| match coordinates(line)[..] {
+                    [x, y, radius] if radius < gate_size * 0.2 => Some((x, y, radius - drawn_width(line) / 2.0)),
+                    _ => None,
+                })
+                .collect();
+            // Six open controls and one open condition.
+            assert_eq!(rings.len(), 7, "lt {thickness}:\n{tikz}");
+
+            // Every wire, rail and connector, as the rectangle it covers.
+            let mut lines = Vec::new();
+            for line in tikz.lines() {
+                if line.contains("\\draw[qcink") && line.contains(" -- ") && !line.contains("arc[") {
+                    let [x0, y0, x1, y1] = coordinates(line)[..] else { panic!("{line}") };
+                    let half = drawn_width(line) / 2.0;
+                    // Butt caps: the stroke widens the line sideways only.
+                    let (dx, dy) = if y0 == y1 { (0.0, half) } else if x0 == x1 { (half, 0.0) } else { (0.0, 0.0) };
+                    lines.push((x0.min(x1) - dx, y0.min(y1) - dy, x0.max(x1) + dx, y0.max(y1) + dy, line));
+                } else if line.contains("\\fill[qcink]") && line.contains(" rectangle ") {
+                    let [x0, y0, x1, y1] = coordinates(line)[..] else { panic!("{line}") };
+                    lines.push((x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1), line));
+                }
+            }
+            for &(x, y, hole) in &rings {
+                for &(left, top, right, bottom, line) in &lines {
+                    let distance = (x - x.clamp(left, right)).hypot(y - y.clamp(top, bottom));
+                    assert!(distance >= hole - 0.01, "lt {thickness}: ring at ({x},{y}) is crossed by {line}");
+                }
+            }
+        }
+    }
+
     /// Compile `source` with plain `pdflatex` in `directory`.
     fn compile(pdflatex: &str, directory: &std::path::Path, name: &str, source: &str) -> Result<(), String> {
         std::fs::write(directory.join(format!("{name}.tex")), source).unwrap();
@@ -809,7 +861,8 @@ mod tests {
         };
         let _guard = lock_ids();
         let directory = tempfile::tempdir().unwrap();
-        for (name, document) in test_circuits::circuits() {
+        let open = [("open_controls", test_circuits::open_controls())];
+        for (name, document) in test_circuits::circuits().into_iter().chain(open) {
             if let Err(log) = compile(pdflatex, directory.path(), name, &export(&document)) {
                 panic!("pdflatex failed for {name}:\n{log}");
             }
