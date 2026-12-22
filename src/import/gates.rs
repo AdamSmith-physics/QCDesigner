@@ -170,6 +170,22 @@ pub(super) fn gate(
     })
 }
 
+/// A user's own gate: a box labelled with its name, whatever that name is.
+pub(super) fn custom(
+    name: &str,
+    angles: &[String],
+    wires: Vec<usize>,
+    line: usize,
+    notes: &mut Notes,
+) -> Result<GateOp, ImportError> {
+    let shown = short(name);
+    if wires.is_empty() || (1..wires.len()).any(|i| wires[..i].contains(&wires[i])) {
+        return Err(ImportError::at(line, format!("\"{shown}\" needs qubits, each used once.")));
+    }
+    notes.add(line, format!("\"{shown}\" is the source's own gate; it is drawn as a labelled box."));
+    labelled_box(name, angles, wires, line)
+}
+
 /// A Reset to |0>, or a measurement, on one qubit.
 pub(super) fn reset(qubit: usize) -> GateOp {
     let mut gate = GateOp::new(GateType::Reset, vec![qubit], crate::utils::gate_preset::RESET_PRESET.label);

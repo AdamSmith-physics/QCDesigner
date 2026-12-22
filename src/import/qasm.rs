@@ -15,6 +15,11 @@ use crate::{models::CircuitDocument, utils::GateType};
 const MAX_BITS: usize = 1_000;
 /// Most modifiers, angles or operands in one statement.
 const MAX_ITEMS: usize = CircuitDocument::MAX_ROWS + 1;
+/// Standard names that Qiskit's dumpers define in the file because the
+/// included library lacks them. A definition of any other standard name is the
+/// source's own gate.
+const QISKIT_DEFINED: [&str; 14] =
+    ["rxx", "ryy", "rzz", "rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "mcx", "csx", "cu3", "c3x", "c4x"];
 
 #[derive(Clone, Copy)]
 struct Register {
@@ -48,6 +53,8 @@ struct Parser {
     bit_count: usize,
     defined: HashSet<String>,
     open_gates: HashMap<String, OpenGate>,
+    /// OpenQASM 2, where `^` is a power. In OpenQASM 3 it is exclusive or.
+    version_2: bool,
     ops: Vec<Op>,
 }
 
@@ -136,7 +143,7 @@ impl Parser {
     fn statement(&mut self, condition: Option<Condition>, notes: &mut Notes) -> Result<(), ImportError> {
         let line = self.line();
         let token = self.next()?;
-        if token.is("#") || token.is("@") {
+        if token.is("@") || token.is("#") && self.tokens.get(self.at).is_some_and(|token| token.is_word("pragma")) {
             notes.add(line, "Pragmas and annotations are ignored.");
             self.skip_line(line);
             return Ok(());
@@ -158,6 +165,7 @@ impl Parser {
                 if !["2", "2.0", "3", "3.0", "3.1"].contains(&version.text.as_str()) {
                     return Err(ImportError::at(line, "Only OpenQASM 2.0 and 3 can be imported."));
                 }
+                self.version_2 = version.text.starts_with('2');
                 self.expect(";")
             }
             "include" => {
@@ -196,13 +204,17 @@ impl Parser {
                     header.push(token);
                 }
                 let body = self.group("{", "}")?;
-                if let Some(gate) = open_gate(&defined, &header, &body) {
-                    self.open_gates.insert(defined.clone(), gate);
-                }
-                if gates::is_standard(&defined) {
+                let recognised = open_gate(&defined, &header, &body)
+                    .filter(|gate| !self.is_own("x") && !self.is_own(gate.base));
+                if QISKIT_DEFINED.contains(&defined.as_str()) {
                     notes.add(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
                 }
-                self.defined.insert(defined);
+                if !self.defined.insert(defined.clone()) {
+                    return Err(ImportError::at(line, format!("\"{}\" is defined twice.", short(&defined))));
+                }
+                if let Some(gate) = recognised {
+                    self.open_gates.insert(defined, gate);
+                }
                 Ok(())
             }
             "opaque" => {
@@ -257,6 +269,27 @@ impl Parser {
             }
             _ => self.call(name, line, condition, notes),
         }
+    }
+
+    /// Whether `name` is a gate the source defines itself, not one to read as
+    /// the standard gate.
+    fn is_own(&self, name: &str) -> bool {
+        self.defined.contains(name) && !QISKIT_DEFINED.contains(&name)
+    }
+
+    /// An angle expression, as label text.
+    fn angle(&self, tokens: &[Token], line: usize, notes: &mut Notes) -> Result<String, ImportError> {
+        if !self.version_2 && tokens.iter().any(|token| token.is("^")) {
+            return Err(ImportError::at(line, "\"^\" means exclusive or in OpenQASM 3; write ** for a power."));
+        }
+        for (index, token) in tokens.iter().enumerate() {
+            let called = tokens.get(index + 1).is_some_and(|next| next.is("("));
+            let constant = ["pi", "π", "tau", "τ", "euler", "ℇ"].contains(&token.text.as_str());
+            if token.kind == Kind::Word && !called && !constant {
+                notes.add(line, format!("\"{}\" has no value here; it is kept as a symbol in the label.", short(&token.text)));
+            }
+        }
+        angle_text(tokens, line)
     }
 
     fn declaration(&mut self, quantum: bool, line: usize) -> Result<(), ImportError> {
@@ -441,7 +474,7 @@ impl Parser {
             for (index, token) in inner.iter().enumerate() {
                 depth += i64::from(token.is("(")) - i64::from(token.is(")"));
                 if depth == 0 && token.is(",") {
-                    angles.push(angle_text(inner.get(start..index).unwrap_or_default(), line)?);
+                    angles.push(self.angle(inner.get(start..index).unwrap_or_default(), line, notes)?);
                     start = index + 1;
                 }
                 if angles.len() >= MAX_ITEMS {
@@ -449,7 +482,7 @@ impl Parser {
                 }
             }
             if !inner.is_empty() {
-                angles.push(angle_text(inner.get(start..).unwrap_or_default(), line)?);
+                angles.push(self.angle(inner.get(start..).unwrap_or_default(), line, notes)?);
             }
         }
 
@@ -475,7 +508,8 @@ impl Parser {
         }
 
         // A user's own gate has no known meaning, unless it shadows a standard name.
-        if self.defined.contains(&name) && !gates::is_standard(&name) && !controls.is_empty() {
+        let own = self.is_own(&name);
+        if own && (!controls.is_empty() || inverse) {
             return Err(ImportError::at(line, "Modifiers on a custom gate are not supported."));
         }
 
@@ -493,6 +527,8 @@ impl Parser {
                 gate.open_controls =
                     gate.wires.iter().zip(&open.closed).filter(|(_, closed)| !**closed).map(|(&wire, _)| wire).collect();
                 gate
+            } else if own {
+                gates::custom(&name, &angles, wires, line, notes)?
             } else if plain {
                 gates::gate(&name, &angles, wires, line, notes)?
             } else {

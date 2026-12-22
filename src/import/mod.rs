@@ -17,9 +17,9 @@ mod quantikz;
 #[cfg(test)]
 mod tests;
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
-use crate::models::CircuitDocument;
+use crate::{models::CircuitDocument, qasm_export::Registers, utils::GateType};
 
 /// Longest source accepted, checked before anything is parsed.
 pub const MAX_SOURCE_BYTES: usize = 1 << 20;
@@ -151,6 +151,41 @@ pub fn detect(source: &str, extension: Option<&str>) -> Option<Format> {
     lines().any(|line| qasm.iter().any(|start| line.starts_with(start))).then_some(Format::OpenQasm)
 }
 
+type MeasurementBits = BTreeMap<usize, Vec<(usize, Option<usize>)>>;
+
+fn measured(program: builder::Program, bits: &mut MeasurementBits) -> builder::Program {
+    for op in &program.ops {
+        if op.gate.operation == GateType::Measurement {
+            if let Some(&qubit) = op.gate.wires.first() {
+                bits.entry(qubit).or_default().push((op.line, op.bit));
+            }
+        }
+    }
+    program
+}
+
+/// Say so when code export would give a measurement another bit number.
+fn note_bit_numbers(document: &CircuitDocument, bits: &MeasurementBits, notes: &mut Notes) {
+    let registers = Registers::new(document);
+    let mut meters: Vec<_> =
+        document.gates().filter(|gate| *gate.operation() == GateType::Measurement).collect();
+    meters.sort_by_key(|gate| gate.column());
+    let mut kept: BTreeMap<usize, Vec<Option<usize>>> = BTreeMap::new();
+    for gate in meters {
+        if let Some(&qubit) = gate.operands().first() {
+            let wire = gate.result_wire().unwrap_or(qubit);
+            kept.entry(qubit).or_default().push(registers.bits.get(wire).copied().flatten());
+        }
+    }
+    let changed = bits.iter().find_map(|(qubit, source)| {
+        let kept = kept.get(qubit).map(Vec::as_slice).unwrap_or_default();
+        source.iter().zip(kept).find(|((_, bit), kept)| bit.is_some() && bit != *kept).map(|((line, _), _)| *line)
+    });
+    if let Some(line) = changed {
+        notes.add(line, "Classical bit numbers are not kept; code export numbers them from the top wire down.");
+    }
+}
+
 /// Import `source`. `extension` is the chosen file's, if there was one.
 pub fn import(source: &str, format: Format, extension: Option<&str>) -> Result<Imported, ImportError> {
     check_size(source.len())?;
@@ -165,14 +200,17 @@ pub fn import(source: &str, format: Format, extension: Option<&str>) -> Result<I
         format => format,
     };
     let mut notes = Notes::default();
+    // Each qubit's measurement bits, in order, where the source numbers them.
+    let mut bits = BTreeMap::new();
     let layout = match format {
-        Format::OpenQasm => builder::schedule(qasm::parse(source, &mut notes)?)?,
-        Format::Qiskit => builder::schedule(qiskit::parse(source, &mut notes)?)?,
+        Format::OpenQasm => builder::schedule(measured(qasm::parse(source, &mut notes)?, &mut bits))?,
+        Format::Qiskit => builder::schedule(measured(qiskit::parse(source, &mut notes)?, &mut bits))?,
         Format::Quantikz => quantikz::parse(source, &mut notes)?,
         Format::Auto => {
             return Err(ImportError::general("This format is not supported yet."));
         }
     };
     let document = builder::build(layout)?;
+    note_bit_numbers(&document, &bits, &mut notes);
     Ok(Imported { document, notes: notes.list })
 }
