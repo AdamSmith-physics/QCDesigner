@@ -1,0 +1,68 @@
+# Task 135 — Import circuits from OpenQASM, Qiskit and Quantikz
+
+Issue: #135
+
+## Goal and context
+
+The editor exports OpenQASM 3, Qiskit and Quantikz but only opens `.qcd`. Users have circuits in notebooks and papers. Let them paste source or choose a file and get an editable circuit. The mapping tables in `src/qasm_export.rs`, `src/qiskit_export.rs` and `src/quantikz_export.rs` are the starting point.
+
+## Scope
+
+### Interface
+
+- **File > Import…** on macOS, and an Import button beside Open in the title bar on every platform (the web, Windows and Linux builds have no menu bar).
+- A dialog in the style of `src/code_export_dialog.rs` with an editable, scrollable multi-line code box, a format selector (Auto-detect, OpenQASM, Qiskit, Quantikz), **Choose File…** (fills the box; `.qasm`, `.py`, `.tex`, `.txt`; the extension helps detection), **Cancel** and **Import**.
+- An error stays in the dialog with its line number, keeps the typed text, and leaves the current circuit unchanged.
+- Success goes through the existing unsaved-changes prompt, then opens as a new, unnamed, **unsaved** circuit with no file path (Save must ask where; it must never overwrite the imported source). Recovery and the quit prompt must treat it as unsaved work. Cancelling the prompt returns with the current circuit unchanged.
+- Notes about ignored or approximated input appear in a notification after opening.
+- File reading and size checks work on the web (`src/web_files.rs`) and on desktop.
+
+### Shared builder
+
+- Parsers are window-free and produce a common list of operations with source lines; one builder turns it into a `CircuitDocument` through its validated placement API.
+- OpenQASM and Qiskit gates go in the earliest column where their full span (including routes and conditions) is free and program order on every shared qubit and bit is preserved. Quantikz keeps its own columns.
+- A classical bit gets a classical wire, below the quantum wires, only if a condition reads it; that measurement is routed to it. Other measurements are plain meters. Later use of a measured qubit keeps the wire quantum; a later reset must be legal under the wire-state rules.
+- Rotation labels use the syntax the Qiskit exporter reads back (`Rx(..)`), keeping the source's angle text (`pi/2`) instead of a decimal.
+- A gate call with a name the editor does not know becomes a labelled box on its wires, with a note. It is never dropped.
+- Enforce `MAX_ROWS`, `MAX_CELLS` and an input size cap before allocating. Large valid input must not be quadratic to the point of freezing the window.
+
+### OpenQASM 2 and 3
+
+Registers (`qreg`/`creg`, `qubit[n]`/`bit[n]`, several registers, single `qubit q;`), whole-register broadcast, the standard gates including `sdg`, `tdg`, `rx`/`ry`/`rz`, `p`/`u1`, `cp`/`cu1`, `rxx`/`ryy`/`rzz`, `ctrl(k) @ x`, both measure forms, `reset`, `barrier` (ignored with a note), comments, and `if` on one bit being 1. A user `gate` definition is skipped and its calls drawn as labelled boxes.
+
+### Qiskit
+
+A static reader for straight-line scripts. **Never execute Python.** Any circuit variable name; `QuantumCircuit(n, m)` and with `QuantumRegister`/`ClassicalRegister`; the methods the exporter writes plus common ones (`p`, `mcx`, `measure_all`, `barrier`); integer, register-index, list and `range(..)` qubit arguments; calls spanning lines; `with qc.if_test((bit, 1)):`. Imports, comments and unrelated output calls such as `print` and `qc.draw` are ignored. Loops, functions, `compose`, other control flow and anything else that affects the circuit are refused by line, suggesting `qiskit.qasm3.dumps(qc)` and importing that.
+
+### Quantikz
+
+Find the `quantikz` environment in a larger document. Read everything our exporter writes, plus `\gate[n]{..}` and `\gate[wires=n]{..}`, `\ctrl`, `\control`, `\targ`, `\swap`, `\targX`, `\phase`, `\meter`, `\lstick`, `\rstick`, `\qw`, `\cw`, `\setwiretype`, `\wire` and `wire types`. Labels keep their LaTeX, or become plain text for `\text{..}`. Decoration (`\slice`, `\gategroup`, spacing) is ignored with a note. Anything that changes meaning and has no equivalent, such as `\octrl`, is refused.
+
+### Not in scope
+
+TikZ and SVG import, evaluating Python, expanding custom gate definitions, merging into the open circuit, drag-and-drop of source files.
+
+## Acceptance criteria
+
+- [ ] Every golden `.qasm` and `.py` file imports, and re-exporting gives the same operations on the same qubits (exact text where the bit layout permits; document each exception).
+- [ ] Exporting representative documents to Quantikz and importing gives the same gates, operands, labels, columns, wire labels, routes and conditions. Document what the format cannot carry.
+- [ ] Hand-written OpenQASM 2, OpenQASM 3, Qiskit and Quantikz samples not produced by our exporter import correctly.
+- [ ] No input panics or hangs: truncated, deeply nested, non-ASCII, huge register sizes and huge counts return errors.
+- [ ] Refusals name the line and the construct. Nothing affecting the circuit is dropped silently.
+- [ ] An import is unsaved work with no path, one step from the previous circuit's prompt, on desktop and web.
+- [ ] Text editing keys work in the dialog and never edit the circuit behind it. Escape closes it.
+
+## Verification
+
+- `cargo +1.100.1 test --release --locked < /dev/null`
+- `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown < /dev/null`
+- Manual: export a circuit to each format, import it, compare; paste a sample from the web; try a bad line.
+
+## Risks and implementation notes
+
+- No new dependencies without asking the orchestrator.
+- `place_gate` clones the document per call; watch the cost on large imports.
+- `use_document` captures the document as saved. An import must not be marked saved; see `use_recovered`.
+- Bind no key globally: a context-less binding once broke Escape in text fields.
+- The browser file dialog must start inside the click's call stack.
+- Mocked key bindings hide real handlers; test with `app::init` where possible.
