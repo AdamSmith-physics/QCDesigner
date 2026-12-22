@@ -96,3 +96,47 @@ fn titles_that_would_overlap_are_stacked_above_the_circuit() {
     // A title with room sits on the lowest level.
     assert_eq!(titles[3].y, titles[0].y);
 }
+
+/// With small gates a measurement's connector label stands taller than the gap
+/// below a title.
+#[test]
+fn titles_clear_connector_labels_and_others_stay_put() {
+    let _guard = lock_ids();
+    let mut document = CircuitDocument::new(2, 3).unwrap();
+    document.set_wire_classical(1, true);
+    document.render_settings.gate_size = 30.0;
+    document.render_settings.row_gap = 2.0;
+    let meter = document.place(GateType::Measurement, 1, vec![0], "").unwrap();
+    let slice = |title: &str| LineKind::Slice { title: title.into(), latex: false };
+    let near = document.add_line(2, slice("near")).unwrap();
+    let title = LabelSize { width: 70.0, height: 18.0 };
+    let sizes: HashMap<GateId, LabelSize> = [(near, title)].into();
+    let draw = |document: &CircuitDocument, connectors: &HashMap<GateId, LabelSize>| {
+        let drawn = layout_with_connector_labels(document, &sizes, connectors);
+        let label = drawn.gates.iter().find_map(|gate| gate.connector_label);
+        (drawn.lines[0].title.unwrap(), drawn.lines[0].y_start, label)
+    };
+    let (plain, y_start, _) = draw(&document, &HashMap::new());
+    assert_eq!(plain.y + plain.height, y_start - 2.0);
+    // A route down to wire 1 puts its label beside that wire, out of the way.
+    document.set_result_wire(meter, Some(1)).unwrap();
+    let connectors = [(meter, LabelSize { width: 30.0, height: 15.0 })].into();
+    let below = draw(&document, &connectors).0;
+    assert_eq!((below.y, below.height), (plain.y, plain.height));
+    // Routed up to the first wire, the label is where the title was.
+    let mut upward = CircuitDocument::new(2, 3).unwrap();
+    upward.set_wire_classical(0, true);
+    upward.render_settings = document.render_settings;
+    let meter = upward.place(GateType::Measurement, 1, vec![1], "").unwrap();
+    upward.set_result_wire(meter, Some(0)).unwrap();
+    upward.add_line(2, slice("near")).unwrap();
+    let id = upward.lines().next().unwrap().id();
+    let sizes: HashMap<GateId, LabelSize> = [(id, title)].into();
+    let connectors = [(meter, LabelSize { width: 30.0, height: 15.0 })].into();
+    let drawn = layout_with_connector_labels(&upward, &sizes, &connectors);
+    let label = drawn.gates[0].connector_label.unwrap();
+    let moved = drawn.lines[0].title.unwrap();
+    assert!(label.y < plain.y + plain.height, "the case overlaps: {label:?} {plain:?}");
+    assert_eq!(moved.y + moved.height, label.y - 2.0);
+    assert_eq!(moved.x + moved.width / 2.0, drawn.lines[0].x, "still over its line");
+}

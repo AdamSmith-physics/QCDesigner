@@ -1252,7 +1252,8 @@ pub fn layout_with_connector_labels(
         }
     }
 
-    let lines = line_layouts(document, settings, &columns, label_sizes);
+    let connector_rects: Vec<Rect> = gate_layouts.iter().filter_map(|gate| gate.connector_label).collect();
+    let lines = line_layouts(document, settings, &columns, label_sizes, &connector_rects);
 
     CircuitLayout {
         lines,
