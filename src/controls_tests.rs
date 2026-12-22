@@ -889,3 +889,53 @@ fn a_malformed_mcp_is_named() {
     let found = read("qc = QuantumCircuit(3)\nqc.mcp(pi, [0, 1])\n", Format::Qiskit).unwrap_err();
     assert!(found.contains("This form of mcp"), "{found}");
 }
+
+#[test]
+fn version_2_has_no_modifiers() {
+    let _guard = lock_ids();
+    for modifier in ["ctrl @ ", "negctrl @ ", "inv @ ", "inv @ inv @ ", "ctrl(1) @ "] {
+        let wires = if modifier.starts_with("inv") { "q[0]" } else { "q[0], q[1]" };
+        let source = format!("OPENQASM 2.0;\ninclude \"qelib1.inc\";\nqreg q[2];\n{modifier}x {wires};");
+        let found = read(&source, Format::OpenQasm).unwrap_err();
+        assert!(found.contains("Line 4") && found.contains("OpenQASM 2"), "{modifier}: {found}");
+    }
+}
+
+#[test]
+fn qelib1_names_that_are_only_right_up_to_phase_take_no_modifier() {
+    let _guard = lock_ids();
+    let names = [
+        ("rz(0.5)", "q[1]"),
+        ("sx", "q[1]"),
+        ("sxdg", "q[1]"),
+        ("ch", "q[1], q[2]"),
+        ("rxx(0.5)", "q[1], q[2]"),
+        ("rzz(0.5)", "q[1], q[2]"),
+    ];
+    let qelib = "include \"qelib1.inc\";\n";
+    let stdgates = "include \"stdgates.inc\";\n";
+    let both = [format!("{qelib}{stdgates}"), format!("{stdgates}{qelib}"), qelib.to_string()];
+    for includes in &both {
+        for (name, wires) in names {
+            for modifier in ["ctrl @ ", "negctrl @ ", "inv @ "] {
+                let target = if modifier == "inv @ " { wires.to_string() } else { format!("q[0], {wires}") };
+                let source = format!("OPENQASM 3.0;\n{includes}qubit[3] q;\n{modifier}{name} {target};");
+                let found = read(&source, Format::OpenQasm).unwrap_err();
+                assert!(found.contains("qelib1.inc") && found.contains("Line"), "{source}: {found}");
+            }
+            // Unmodified, the phase cannot be seen.
+            let source = format!("OPENQASM 3.0;\n{includes}qubit[3] q;\n{name} {wires};");
+            assert!(read(&source, Format::OpenQasm).is_ok(), "{source}");
+        }
+        // The rest of the library is exact.
+        let source = format!("OPENQASM 3.0;\n{includes}qubit[3] q;\nctrl @ crz(0.5) q[0], q[1], q[2];");
+        assert!(read(&source, Format::OpenQasm).is_ok(), "{source}");
+        // A source gate that calls such a name is no more exact.
+        let source = format!(
+            "OPENQASM 3.0;\n{includes}gate rzz(t) a,b {{ cx a,b; rz(t) b; cx a,b; }}\nqubit[3] q;\nctrl @ rzz(0.5) q[0], q[1], q[2];"
+        );
+        assert!(read(&source, Format::OpenQasm).is_err(), "{source}");
+    }
+    // With stdgates.inc alone, rz is exact.
+    assert!(qasm("qubit[2] q;\nctrl @ rz(0.5) q[0], q[1];").is_ok());
+}
