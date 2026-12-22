@@ -530,12 +530,57 @@ impl GateSettingsView {
                         cx.stop_propagation();
                     }))
             }).collect::<Vec<_>>();
+        let open = gate.condition_open();
+        let caption = if open { "Condition (runs when result is 0)" } else { "Condition (runs when result is 1)" };
         v_flex().w_full().gap_1()
-            .child("Condition (runs when result is 1)")
+            .child(caption)
             .child(div().id("condition-scroll").w_full().min_w_0().flex()
                 .child(ButtonGroup::new("condition").small().compact().outline().flex_none()
                     .child(none).children(choices))
                 .overflow_x_scrollbar())
+            .children(current.is_some().then(|| {
+                Switch::new("condition-open")
+                    .small()
+                    .label("Open (acts on 0)")
+                    .checked(open)
+                    .on_click(cx.listener(move |this, open: &bool, _, cx| {
+                        this.circuit.update(cx, |circuit, cx| {
+                            if circuit.is_selected(gate_id) {
+                                circuit.set_selected_condition_open(*open);
+                                cx.notify();
+                            }
+                        });
+                    }))
+            }))
+    }
+
+    /// A filled/open switch for each control dot of the selected gate, by wire.
+    fn render_control_states(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let gate = self.circuit.read(cx).selected_gate()?;
+        let gate_id = gate.id();
+        let mut controls: Vec<(usize, bool)> = gate.control_wires().iter().map(|&wire| (wire, gate.is_open(wire))).collect();
+        if controls.is_empty() {
+            return None;
+        }
+        controls.sort_unstable();
+        let switches = controls.into_iter().map(|(wire, open)| {
+            Switch::new(("control-open", wire))
+                .small()
+                .label(format!("Wire {wire}"))
+                .accessibility_label(format!("Open control on wire {wire}"))
+                .checked(open)
+                .on_click(cx.listener(move |this, open: &bool, _, cx| {
+                    this.circuit.update(cx, |circuit, cx| {
+                        if circuit.is_selected(gate_id) {
+                            circuit.set_selected_control_open(wire, *open);
+                            cx.notify();
+                        }
+                    });
+                }))
+        }).collect::<Vec<_>>();
+        Some(v_flex().w_full().gap_1()
+            .child("Open controls (act on 0)")
+            .child(h_flex().w_full().flex_wrap().gap_3().children(switches)))
     }
 
     fn set_condition(&mut self, gate_id: crate::utils::GateId, source: Option<crate::utils::GateId>, cx: &mut Context<Self>) {
@@ -674,6 +719,7 @@ impl Render for GateSettingsView {
                     .child(format!("Type: {}", operation.display_name()))
             )
             .child(properties)
+            .children(self.render_control_states(cx))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 Button::new("delete-gate")

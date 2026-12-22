@@ -6,7 +6,7 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use crate::components::{paint_cnot, paint_swap, measurement_meter};
-use crate::layout::{Circle, CnotGeometry, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
+use crate::layout::{Circle, CnotGeometry, ControlDot, Cross, Point as LayoutPoint, Rect, Segment, Spline, SwapGeometry};
 use crate::utils::{GateType, SwapStyle, WireState};
 use crate::models::Circuit;
 use crate::views::CircuitView;
@@ -156,7 +156,8 @@ impl GateSelectorView {
         let x = size / 2.0;
         let geometry = CnotGeometry {
             bounds: Rect { x: 0.0, y: 0.0, width: size, height: size },
-            controls: vec![Circle {
+            controls: vec![ControlDot {
+                open: false,
                 center: LayoutPoint { x, y: gate_selector::CNOT_GLYPH_CONTROL_Y },
                 radius: gate_selector::CNOT_GLYPH_CONTROL_RADIUS,
             }],
@@ -221,7 +222,8 @@ impl GateSelectorView {
 
     /// Small CZ glyph for the palette box: a dot on each wire joined by a line.
     fn cz_glyph(color: Hsla) -> AnyElement {
-        let dot = |y| Circle {
+        let dot = |y| ControlDot {
+            open: false,
             center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y },
             radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
         };
@@ -235,7 +237,8 @@ impl GateSelectorView {
 
     /// Small controlled-phase glyph: a dot joined to a small box holding a `φ`.
     fn controlled_phase_glyph(color: Hsla) -> AnyElement {
-        let dot = Circle {
+        let dot = ControlDot {
+            open: false,
             center: LayoutPoint { x: gate_selector::BOX_SIZE / 2.0, y: gate_selector::CPHASE_GLYPH_DOT_Y },
             radius: gate_selector::CZ_GLYPH_DOT_RADIUS,
         };
@@ -297,7 +300,7 @@ impl GateSelectorView {
 
     /// Dots on the box's centre line joined by a connector down to `connector_end`,
     /// with an optional element (such as a small box) drawn over it.
-    fn dots_glyph(color: Hsla, controls: Vec<Circle>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
+    fn dots_glyph(color: Hsla, controls: Vec<ControlDot>, connector_end: f32, over: Option<AnyElement>) -> AnyElement {
         let size = gate_selector::BOX_SIZE;
         let x = size / 2.0;
         let geometry = CnotGeometry {

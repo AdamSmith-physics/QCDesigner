@@ -150,3 +150,32 @@ pub fn find_pdflatex() -> Option<&'static str> {
         .into_iter()
         .find(|p| std::process::Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
+
+/// Every kind of open control, and two opposite conditions on one measurement.
+/// Not one of [`circuits`]: it has no golden files.
+pub fn open_controls() -> CircuitDocument {
+    let mut doc = CircuitDocument::new(5, 9).unwrap();
+    doc.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+    // Controls on wires 0 (open), 1 and 2; target 3.
+    let cnot = doc.place_cnot(1, vec![0, 1, 2, 3], 3, "").unwrap();
+    doc.set_control_open(cnot, 0, true);
+    // A middle open control between targets, and an open one at the bottom.
+    let multi = doc.place_cnot(2, vec![1, 3, 0, 2], 2, "").unwrap();
+    doc.set_control_open(multi, 1, true);
+    doc.set_control_open(multi, 3, true);
+    let cz = doc.place(GateType::CZ, 3, vec![0, 2], "").unwrap();
+    doc.set_control_open(cz, 0, true);
+    doc.set_control_open(cz, 2, true);
+    let phase = doc.place(GateType::ControlledPhase, 4, vec![1, 3], "pi/2").unwrap();
+    doc.set_control_open(phase, 1, true);
+    let meter = doc.place(GateType::Measurement, 5, vec![0], "").unwrap();
+    doc.set_wire_classical(4, true);
+    doc.set_result_wire(meter, Some(4)).unwrap();
+    let open = doc.place(GateType::SingleQubit, 6, vec![1], "X").unwrap();
+    doc.set_condition_source(open, Some(meter)).unwrap();
+    doc.set_condition_open(open, true);
+    doc.set_connector_label(open, "m=0");
+    let filled = doc.place(GateType::SingleQubit, 7, vec![2], "Z").unwrap();
+    doc.set_condition_source(filled, Some(meter)).unwrap();
+    doc
+}

@@ -1,7 +1,7 @@
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::layout::{CnotGeometry, cnot_symbol};
+use crate::layout::{CnotGeometry, cnot_symbol, ring_reach, ring_stroke, subtract_ranges};
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
 use crate::utils::pixel_snap::{centred_extent, line_span, stroke_dp};
@@ -24,7 +24,7 @@ pub fn cnot_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (controls, targets) = gate.cnot_wires();
-    let geometry = cnot_symbol(&render_settings, controls, targets);
+    let geometry = cnot_symbol(&render_settings, controls, targets).with_open(controls, gate.open_controls());
     let size = geometry.bounds;
     symbol_button(gate, size, render_settings, is_selected, false, None, on_click, move |window, bounds| {
         paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
@@ -125,7 +125,11 @@ struct LogicalCircle {
 #[derive(Debug, Clone, PartialEq)]
 struct CnotParts {
     connector: DeviceRect,
+    /// Device-pixel y spans of the connector hidden by open controls.
+    connector_cuts: Vec<(f32, f32)>,
     dots: Vec<LogicalCircle>,
+    /// Open controls: the circle is the centre of the ring's stroke, with its width.
+    rings: Vec<(LogicalCircle, f32)>,
     targets: Vec<TargetParts>,
     stroke_dp: f32,
 }
@@ -136,6 +140,12 @@ struct TargetParts {
     arm_vertical: DeviceRect,
     /// Radius to the centre of the ring's stroke.
     ring: LogicalCircle,
+}
+
+/// The device-pixel span a ring centred at `center` (logical) hides from a line
+/// that must stop `reach` from it. Rounded outwards, so nothing enters the ring.
+pub fn ring_cut(center: f32, reach: f32, scale: f32) -> (f32, f32) {
+    (((center - reach) * scale).floor(), ((center + reach) * scale).ceil())
 }
 
 /// Window-free parts for `geometry` drawn with its origin at `origin`
@@ -152,7 +162,15 @@ fn cnot_parts(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotPa
             x,
             y: (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1),
         },
-        dots: geometry.controls.iter().map(|dot| circle(wire_span(dot.center.y), dot.radius)).collect(),
+        connector_cuts: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
+            let reach = ring_reach(dot.radius, stroke, 0.0, stroke);
+            ring_cut(mid(wire_span(dot.center.y)), reach, scale)
+        }).collect(),
+        dots: geometry.controls.iter().filter(|dot| !dot.open).map(|dot| circle(wire_span(dot.center.y), dot.radius)).collect(),
+        rings: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
+            let width = stroke_dp(ring_stroke(dot.radius, stroke), scale) / scale;
+            (circle(wire_span(dot.center.y), dot.radius - width / 2.0), width)
+        }).collect(),
         targets: geometry.targets.iter().map(|target| {
             let y = wire_span(target.center.y);
             let diameter = 2.0 * target.radius;
@@ -187,7 +205,14 @@ pub fn paint_cnot(window: &mut Window, origin: Point<Pixels>, geometry: &CnotGeo
         size: size(px((rect.x.1 - rect.x.0) / scale), px((rect.y.1 - rect.y.0) / scale)),
     };
 
-    window.paint_quad(fill(bounds(parts.connector), color));
+    for (top, bottom) in subtract_ranges(parts.connector.y.0, parts.connector.y.1, &parts.connector_cuts) {
+        window.paint_quad(fill(bounds(DeviceRect { y: (top, bottom), ..parts.connector }), color));
+    }
+    for (ring, width) in parts.rings {
+        if let Some(path) = circle_path(PathBuilder::stroke(px(width)), ring) {
+            window.paint_path(path, color);
+        }
+    }
     for dot in parts.dots {
         if let Some(path) = circle_path(PathBuilder::fill(), dot) {
             window.paint_path(path, color);
