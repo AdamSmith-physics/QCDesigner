@@ -33,6 +33,13 @@ enum Phase {
 /// How [`MCX_DEFINITIONS`] stand in that respect.
 const MCX_PHASE: Phase = Phase::Exact;
 
+/// Whether `qelib1.inc` defines `name` only up to a global phase. Its
+/// definitions are the [`LIBRARY`] entries so marked; for `rxx` and `rzz` the
+/// exact ones are Qiskit's dumpers'.
+fn is_up_to_phase_in_qelib(name: &str) -> bool {
+    LIBRARY.iter().any(|&(known, _, _, phase)| known == name && phase == Phase::UpToPhase)
+}
+
 /// Longer definitions of `mcx`, one a line.
 const MCX_DEFINITIONS: &str = include_str!("mcx.qasm");
 
@@ -193,6 +200,9 @@ struct Parser {
     open_gates: HashMap<String, OpenGate>,
     /// OpenQASM 2, where `^` is a power. In OpenQASM 3 it is exclusive or.
     version_2: bool,
+    /// `qelib1.inc` has been included, so its definitions are what some
+    /// standard names mean.
+    qelib: bool,
     ops: Vec<Op>,
     barriers: Vec<Barrier>,
 }
@@ -313,6 +323,8 @@ impl Parser {
                 if file.kind != Kind::Str || !["stdgates.inc", "qelib1.inc"].contains(&library) {
                     return Err(ImportError::at(line, "Only stdgates.inc and qelib1.inc can be included."));
                 }
+                // Also with stdgates.inc, whichever comes first.
+                self.qelib |= library == "qelib1.inc";
                 self.expect(";")
             }
             "pragma" => {
@@ -442,7 +454,7 @@ impl Parser {
         match name {
             "U" => self.version_2 || statement.get(2).is_some_and(|angle| angle.text == "0"),
             "u" | "u2" | "u3" => self.version_2,
-            _ => true,
+            _ => !(self.qelib && is_up_to_phase_in_qelib(name)),
         }
     }
 
@@ -705,6 +717,9 @@ impl Parser {
                 controls.resize(controls.len() + count, name == "ctrl");
             }
             self.expect("@")?;
+            if self.version_2 {
+                return Err(ImportError::at(line, "OpenQASM 2 has no gate modifiers; they need OpenQASM 3."));
+            }
             name = self.word()?;
         }
 
@@ -758,6 +773,13 @@ impl Parser {
         if modified_name && self.defined.contains(&name) && !self.exact.contains(&name) {
             let what = format!(
                 "A modifier on \"{}\" is not supported: the source defines it, and not exactly as the standard gate, phase included.",
+                short(&name)
+            );
+            return Err(ImportError::at(line, what));
+        }
+        if modified_name && !self.defined.contains(&name) && self.qelib && is_up_to_phase_in_qelib(&name) {
+            let what = format!(
+                "A modifier on \"{}\" is not supported: qelib1.inc defines it only up to a global phase, which a modifier would make visible.",
                 short(&name)
             );
             return Err(ImportError::at(line, what));
