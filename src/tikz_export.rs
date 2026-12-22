@@ -500,6 +500,9 @@ pub(crate) fn write_tikz(
                     ));
                     w.segment(sw, (mx + 12.0 * k, my + 19.0 * k), (mx + 17.0 * k, my + 12.0 * k));
                 } else {
+                    for side in &gate.controls {
+                        w.dots_and_connector(side, stroke);
+                    }
                     if let Some(condition) = &gate.condition {
                         w.condition(condition);
                     }
@@ -508,6 +511,9 @@ pub(crate) fn write_tikz(
                 }
             }
             GateShape::ConnectedBox(geometry) => {
+                for side in &gate.controls {
+                    w.dots_and_connector(side, stroke);
+                }
                 if let Some(condition) = &gate.condition {
                     w.condition(condition);
                 }
@@ -585,6 +591,9 @@ pub(crate) fn write_tikz(
         }
         // Over a symbol, as in SVG.
         if matches!(gate.shape, GateShape::Cnot(_) | GateShape::Cz(_) | GateShape::ControlledPhase(_) | GateShape::Swap(_)) {
+            for side in &gate.controls {
+                w.dots_and_connector(side, stroke);
+            }
             if let Some(condition) = &gate.condition {
                 w.condition(condition);
             }

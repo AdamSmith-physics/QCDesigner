@@ -13,6 +13,7 @@ use super::{
     gates,
     lex::short,
 };
+use crate::qiskit_export::parse_angle;
 use crate::{
     models::{CircuitDocument, WireLabel},
     utils::{GateType, MeterOutput, ResultStyle},
@@ -471,8 +472,8 @@ enum Wire {
 
 /// What a cell puts on the circuit.
 enum Item {
-    /// A `\gate` box over this many wires.
-    Gate { wires: usize, label: String, latex: bool },
+    /// A `\gate` box over this many wires; `sized` if the number is written.
+    Gate { wires: usize, sized: bool, label: String, latex: bool },
     Control { offset: Option<isize>, open: bool, classical: bool },
     Target,
     Cross { offset: Option<isize> },
@@ -566,9 +567,9 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
                 });
             }
             "gate" => {
-                let wires = options(&command, &["wires", "label"], line, notes)?.wires.unwrap_or(1);
+                let written = options(&command, &["wires", "label"], line, notes)?.wires;
                 let (label, latex) = label(command.argument(), false, line)?;
-                set(&mut cell, Item::Gate { wires, label, latex })?;
+                set(&mut cell, Item::Gate { wires: written.unwrap_or(1), sized: written.is_some(), label, latex })?;
             }
             "ctrl" | "octrl" | "control" | "ocontrol" => {
                 let found = options(&command, &["open", "vertical wire"], line, notes)?;
@@ -903,9 +904,7 @@ fn spread(wires: &[WireLabel], gates: &mut [Placed]) -> Result<(), ImportError> 
         let source = gate.condition.as_ref().and_then(|source| gates.get(source.measurement));
         let rows = gate
             .gate
-            .wires
-            .iter()
-            .copied()
+            .all_wires()
             .chain(gate.route.as_ref().map(|route| route.row))
             .chain(source.and_then(|meter| meter.route.as_ref()).map(|route| route.row));
         // At most 100 rows, so one bit per row fits.
@@ -1011,7 +1010,7 @@ impl Grid {
                     _ => Err(ImportError::at(line, "This gate is on a classical or hidden wire.")),
                 };
                 match item {
-                    Item::Gate { wires, label, latex } => {
+                    Item::Gate { wires, .. } => {
                         let below = row + wires;
                         if below > rows {
                             return Err(ImportError::at(line, "This gate reaches past the last wire."));
@@ -1025,13 +1024,8 @@ impl Grid {
                                 return Err(ImportError::at(line, "This gate is on a classical or hidden wire."));
                             }
                         }
-                        if *wires == 1 {
-                            specials.push(Special { row, line, item, classical: false });
-                        } else {
-                            let mut gate = GateOp::new(GateType::MultiQubit, (row..below).collect(), label.clone());
-                            gate.latex = *latex;
-                            self.place(line, column, gate)?;
-                        }
+                        // Controls may reach it, so it is placed with them.
+                        specials.push(Special { row, line, item, classical: false });
                     }
                     Item::Meter => {
                         on_quantum(line)?;
@@ -1185,6 +1179,15 @@ impl Grid {
         // the gate whose line passes through them.
         let mut dots = Vec::new();
         let mut ends = vec![false; rows];
+        // Boxes over several wires, as rows; a line reaching any of them reaches the box.
+        let boxes: Vec<(usize, usize)> = specials
+            .iter()
+            .filter_map(|special| match special.item {
+                Item::Gate { wires, .. } if *wires > 1 => Some((special.row, special.row + wires - 1)),
+                _ => None,
+            })
+            .collect();
+        let box_of = |row: usize| boxes.iter().copied().find(|&(top, bottom)| (top..=bottom).contains(&row));
         for special in specials {
             let reach = match special.item {
                 Item::Control { offset, .. } | Item::Cross { offset } => *offset,
@@ -1211,8 +1214,14 @@ impl Grid {
                     continue;
                 }
             }
+            let (top, bottom) = (special.row.min(target), special.row.max(target));
+            // The line takes in the whole box it ends on.
+            let (top, bottom, target) = match box_of(target) {
+                Some(found) => (top.min(found.0), bottom.max(found.1), found.0),
+                None => (top, bottom, target),
+            };
             ends[target] = true;
-            spans.push((special.row.min(target), special.row.max(target), special.line));
+            spans.push((top, bottom, special.line));
         }
         spans.sort_unstable();
         let mut merged: Vec<(usize, usize, usize)> = Vec::new();
@@ -1232,7 +1241,9 @@ impl Grid {
             if special.classical {
                 continue;
             }
-            match group[special.row] {
+            // A box no line reaches stands alone, even with one passing by.
+            let unreached = matches!(special.item, Item::Gate { wires, .. } if *wires > 1) && !ends[special.row];
+            match group[special.row].filter(|_| !unreached) {
                 Some(index) => members[index].push(special),
                 None => self.lone(column, special, notes)?,
             }
@@ -1247,7 +1258,7 @@ impl Grid {
                         row + 1
                     )));
                 }
-                return Err(ImportError::at(line, "A control or swap points at a cell with nothing it can join (a control on a multi-wire gate has no equivalent)."));
+                return Err(ImportError::at(line, "A control or swap points at a cell with nothing it can join."));
             }
             self.joined(column, line, &members, &ends, notes)?;
         }
@@ -1255,7 +1266,7 @@ impl Grid {
         for (row, value, line) in dots {
             // Placed gates of this column whose wires pass around the dot.
             let around = |gate: &&Placed| {
-                let wires = &gate.gate.wires;
+                let wires: Vec<usize> = gate.gate.all_wires().collect();
                 !wires.contains(&row) && wires.iter().any(|&wire| wire < row) && wires.iter().any(|&wire| wire > row)
             };
             let target = self.placed.iter().rev().take_while(|gate| gate.column == column - self.offset).find(around);
@@ -1291,7 +1302,7 @@ impl Grid {
     fn condition(&mut self, column: usize, link: Link) -> Result<(), ImportError> {
         let Link { measurement, target, value, line } = link;
         let found = self.placed.iter_mut().rev().take_while(|gate| gate.column == column).find(|gate| {
-            gate.gate.operation.can_be_conditioned() && gate.gate.wires.contains(&target)
+            gate.gate.operation.can_be_conditioned() && gate.gate.all_wires().any(|wire| wire == target)
         });
         let Some(gate) = found else {
             return Err(ImportError::at(line, "Only a gate can be controlled by a classical wire."));
@@ -1307,8 +1318,9 @@ impl Grid {
     fn lone(&mut self, column: usize, special: &Special, notes: &mut Notes) -> Result<(), ImportError> {
         let (row, line) = (special.row, special.line);
         let gate = match special.item {
-            Item::Gate { label, latex, .. } => {
-                let mut gate = GateOp::new(GateType::SingleQubit, vec![row], label.clone());
+            Item::Gate { wires, label, latex, .. } => {
+                let operation = if *wires == 1 { GateType::SingleQubit } else { GateType::MultiQubit };
+                let mut gate = GateOp::new(operation, (row..row + wires).collect(), label.clone());
                 gate.latex = *latex;
                 gate
             }
@@ -1350,50 +1362,84 @@ impl Grid {
                 Item::Target => targets.push(member.row),
                 Item::Cross { .. } => crosses.push(member.row),
                 // A box the line merely passes would be drawn over.
-                Item::Gate { label, latex, .. } if ends[member.row] => boxes.push((member.row, label, *latex, true)),
-                Item::Phase { label, latex } if ends[member.row] => boxes.push((member.row, label, *latex, false)),
+                Item::Gate { wires, sized, label, latex } if ends[member.row] => {
+                    boxes.push((member.row, label, *latex, Some((*wires, *sized))));
+                }
+                Item::Phase { label, latex } if ends[member.row] => boxes.push((member.row, label, *latex, None)),
                 _ => return Err(unsupported()),
             }
         }
         let mut gate = match (controls.len(), targets.len(), crosses.len(), boxes.as_slice()) {
-            (0, 0, 2, []) => GateOp::new(GateType::Swap, crosses, ""),
+            (count, 0, 2, []) => gates::add_controls(GateOp::new(GateType::Swap, crosses, ""), controls.into_iter().take(count).collect()),
             (count @ 1.., 1.., 0, []) => {
                 controls.extend(targets);
                 let mut gate = GateOp::new(GateType::CNOT, controls, "");
                 gate.control_count = count;
                 gate
             }
-            (2, 0, 0, []) => GateOp::new(GateType::CZ, controls, ""),
-            // Boxes, as the other readers draw them; a box shows no open control.
-            (1, 0, 2, []) | (3, 0, 0, []) if open_controls.is_empty() => {
-                let name = if crosses.is_empty() { "ccz" } else { "cswap" };
-                controls.extend(crosses);
-                gates::gate(name, &[], controls, line, notes)?
+            // Dots only: a CZ between the outermost two, the others added to it.
+            (2.., 0, 0, []) => {
+                controls.sort_unstable();
+                let ends = vec![controls.remove(0), controls.pop().unwrap_or_default()];
+                gates::add_controls(GateOp::new(GateType::CZ, ends, ""), controls)
             }
-            (1, 0, 0, &[(row, label, latex, is_gate)]) => {
-                controls.push(row);
-                // Only a `\gate` can stand for NOT or Z; `\phase` is a phase.
-                match if is_gate { label.as_str() } else { "" } {
-                    "X" => {
-                        let mut gate = GateOp::new(GateType::CNOT, controls, "");
-                        gate.control_count = 1;
-                        gate
-                    }
-                    "Z" => GateOp::new(GateType::CZ, controls, ""),
-                    _ => {
-                        if is_gate && !self.ours {
-                            notes.add(line, "A controlled \\gate is drawn as a controlled box, which the editor treats as a controlled phase.");
-                        }
-                        let mut gate = GateOp::new(GateType::ControlledPhase, controls, label.clone());
-                        gate.latex = latex;
-                        gate
-                    }
-                }
-            }
+            (1.., 0, 0, &[(row, label, latex, found)]) => self.controlled_box(controls, row, label, latex, found, line, notes),
             _ => return Err(unsupported()),
         };
         gate.open_controls = open_controls;
         self.place(line, column, gate).map(|_| ())
+    }
+
+    /// A box with controls on a line to it. `found` is the width of a `\gate`
+    /// and whether it was written, or `None` for a `\phase`.
+    #[allow(clippy::too_many_arguments)]
+    fn controlled_box(
+        &self,
+        mut controls: Vec<usize>,
+        row: usize,
+        label: &str,
+        latex: bool,
+        found: Option<(usize, bool)>,
+        line: usize,
+        notes: &mut Notes,
+    ) -> GateOp {
+        // A box stays a box, whatever its label.
+        let boxed = |operation, wires: Vec<usize>, controls| {
+            let mut gate = GateOp::new(operation, wires, label);
+            gate.latex = latex;
+            gate.controls = controls;
+            gate
+        };
+        // The control nearest the box, for the gates that have one of their own.
+        controls.sort_unstable_by_key(|&wire| (std::cmp::Reverse(wire.abs_diff(row)), std::cmp::Reverse(wire)));
+        let pair = |operation, mut controls: Vec<usize>, label: &str| {
+            let own = controls.pop().unwrap_or_default();
+            let mut gate = GateOp::new(operation, vec![own, row], label);
+            gate.latex = latex && gate.operation == GateType::ControlledPhase;
+            gate.controls = controls;
+            gate
+        };
+        match found {
+            None => pair(GateType::ControlledPhase, controls, label),
+            Some((wires, _)) if wires > 1 => boxed(GateType::MultiQubit, (row..row + wires).collect(), controls),
+            // QCDesigner writes a controlled box as `\gate[1]`, a controlled phase as `\gate`.
+            Some((_, true)) if self.ours => boxed(GateType::SingleQubit, vec![row], controls),
+            Some(_) if self.ours => pair(GateType::ControlledPhase, controls, label),
+            Some(_) if label == "X" => {
+                let count = controls.len();
+                controls.push(row);
+                let mut gate = GateOp::new(GateType::CNOT, controls, "");
+                gate.control_count = count;
+                gate
+            }
+            Some(_) if label == "Z" => pair(GateType::CZ, controls, ""),
+            // A bare angle is taken for a phase; any other label for a gate.
+            Some(_) if parse_angle(label).is_ok() => {
+                notes.add(line, "A controlled \\gate is drawn as a controlled box, which the editor treats as a controlled phase.");
+                pair(GateType::ControlledPhase, controls, label)
+            }
+            Some(_) => boxed(GateType::SingleQubit, vec![row], controls),
+        }
     }
 
     /// Classical wires leaving this column's meters, and connector labels.

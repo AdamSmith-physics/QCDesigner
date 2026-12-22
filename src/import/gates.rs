@@ -1,7 +1,7 @@
 //! Gate names shared by OpenQASM and Qiskit, and what each is drawn as.
 
 use super::{ImportError, Notes, builder::GateOp, lex::short};
-use crate::utils::GateType;
+use crate::{qiskit_export::parse_angle, utils::GateType};
 
 /// Longest label given to a box.
 const MAX_LABEL_CHARS: usize = 200;
@@ -21,6 +21,8 @@ enum Shape {
     Swap,
     /// No gate of its own: a labelled box.
     Box(&'static str),
+    /// The named gate with this many controls before its own qubits.
+    Controlled(&'static str, usize),
 }
 
 /// The interaction rotations, as a `Copy` tag.
@@ -63,20 +65,48 @@ fn standard(name: &str) -> Option<(usize, usize, Shape)> {
         "sxdg" => (0, 1, Box("√X†")),
         "u2" => (2, 1, Box("U2")),
         "u" | "U" | "u3" => (3, 1, Box("U")),
-        "cy" => (0, 2, Box("CY")),
-        "ch" => (0, 2, Box("CH")),
-        "csx" => (0, 2, Box("C√X")),
-        "crx" => (1, 2, Box("CRx")),
-        "cry" => (1, 2, Box("CRy")),
-        "crz" => (1, 2, Box("CRz")),
-        "cu3" => (3, 2, Box("CU3")),
+        "cy" => (0, 2, Controlled("y", 1)),
+        "ch" => (0, 2, Controlled("h", 1)),
+        "cs" => (0, 2, Controlled("s", 1)),
+        "csdg" => (0, 2, Controlled("sdg", 1)),
+        "csx" => (0, 2, Controlled("sx", 1)),
+        "crx" => (1, 2, Controlled("rx", 1)),
+        "cry" => (1, 2, Controlled("ry", 1)),
+        "crz" => (1, 2, Controlled("rz", 1)),
+        "cu3" => (3, 2, Controlled("u3", 1)),
+        // Its fourth angle is a phase on the control: see `gate`.
         "cu" => (4, 2, Box("CU")),
-        "cswap" | "fredkin" => (0, 3, Box("CSWAP")),
-        "ccz" => (0, 3, Box("CCZ")),
+        "cswap" | "fredkin" => (0, 3, Controlled("swap", 1)),
+        "ccz" => (0, 3, Controlled("z", 2)),
+        // Controls, then the target, as `mcx`.
+        "mcp" => (1, 0, ControlledPhase),
         "iswap" => (0, 2, Box("iSWAP")),
         "dcx" => (0, 2, Box("DCX")),
         "ecr" => (0, 2, Box("ECR")),
         "rzx" => (1, 2, Box("RZX")),
+        _ => return None,
+    })
+}
+
+/// The gate name of a Qiskit library class that controls can be added to.
+pub(super) fn library_gate(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "XGate" => "x",
+        "YGate" => "y",
+        "ZGate" => "z",
+        "HGate" => "h",
+        "SGate" => "s",
+        "SdgGate" => "sdg",
+        "TGate" => "t",
+        "TdgGate" => "tdg",
+        "RXGate" => "rx",
+        "RYGate" => "ry",
+        "RZGate" => "rz",
+        "PhaseGate" => "p",
+        "SwapGate" => "swap",
+        "RXXGate" => "rxx",
+        "RYYGate" => "ryy",
+        "RZZGate" => "rzz",
         _ => return None,
     })
 }
@@ -143,7 +173,19 @@ pub(super) fn gate(
             notes.add(line, "Phase gates are drawn as boxes labelled P(..), which code export cannot write.");
             GateOp::new(GateType::SingleQubit, wires, format!("P({})", angle()))
         }
-        Shape::ControlledPhase => GateOp::new(GateType::ControlledPhase, wires, angle()),
+        Shape::ControlledPhase => {
+            // `mcp` lists further controls before the phase's own.
+            let mut wires = wires;
+            let own = wires.split_off(wires.len() - 2);
+            let mut gate = GateOp::new(GateType::ControlledPhase, own, angle());
+            gate.controls = wires;
+            gate
+        }
+        Shape::Controlled(base, count) => {
+            let mut wires = wires;
+            let own = wires.split_off(count);
+            add_controls(self::gate(base, angles, own, line, notes)?, wires)
+        }
         Shape::Interaction(axis) => {
             let operation = match axis {
                 Axis::Xx => GateType::RXX,
@@ -163,11 +205,45 @@ pub(super) fn gate(
         }
         Shape::Cz => GateOp::new(GateType::CZ, wires, ""),
         Shape::Swap => GateOp::new(GateType::Swap, wires, ""),
+        // Without that phase, `cu` is a controlled U box.
+        Shape::Box("CU") if angles.last().is_some_and(|phase| parse_angle(phase).is_ok_and(|value| value == 0.0)) => {
+            let mut wires = wires;
+            let own = wires.split_off(1);
+            add_controls(self::gate("u3", &angles[..3], own, line, notes)?, wires)
+        }
         Shape::Box(label) => {
             notes.add(line, format!("\"{shown}\" has no gate of its own; it is drawn as a labelled box."));
             labelled_box(label, angles, wires, line)?
         }
     })
+}
+
+/// `gate` with `controls` as further controls. A NOT or a Z box becomes a
+/// CNOT or CZ, and a phase box a controlled phase.
+pub(super) fn add_controls(mut gate: GateOp, mut controls: Vec<usize>) -> GateOp {
+    let Some(&last) = controls.last() else { return gate };
+    let label = if gate.operation == GateType::SingleQubit { gate.label.as_str() } else { "" };
+    if label == "X" || gate.operation == GateType::CNOT {
+        let count = controls.len() + if gate.operation == GateType::CNOT { gate.control_count } else { 0 };
+        controls.extend(gate.wires);
+        let mut cnot = GateOp::new(GateType::CNOT, controls, "");
+        cnot.control_count = count;
+        cnot.open_controls = gate.open_controls;
+        return cnot;
+    }
+    let phase = label.strip_prefix("P(").and_then(|rest| rest.strip_suffix(')')).map(str::to_string);
+    if label == "Z" || phase.is_some() {
+        controls.pop();
+        let mut pair = match phase {
+            Some(angle) => GateOp::new(GateType::ControlledPhase, vec![last, gate.wires[0]], angle),
+            None => GateOp::new(GateType::CZ, vec![last, gate.wires[0]], ""),
+        };
+        pair.controls = controls;
+        pair.open_controls = gate.open_controls;
+        return pair;
+    }
+    gate.controls.splice(0..0, controls);
+    gate
 }
 
 /// A user's own gate: a box labelled with its name, whatever that name is.

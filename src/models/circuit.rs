@@ -167,6 +167,21 @@ impl Circuit {
         self.open_label_edit = None;
     }
 
+    /// Apply a change to the document as one undo step, for tests.
+    #[cfg(test)]
+    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut CircuitDocument)) {
+        let before = self.document.clone();
+        change(&mut self.document);
+        if self.document != before {
+            self.record(before);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn undo_steps(&self) -> usize {
+        self.history.undo_len()
+    }
+
     fn record(&mut self, before: CircuitDocument) {
         // Width follows content and belongs to the same undo step as the edit.
         self.document.fit_columns();
@@ -590,7 +605,9 @@ impl Circuit {
     /// Why the selected conditioned block cannot also connect to `wire`.
     pub fn block_wire_condition_reason(&self, wire: usize) -> Option<SharedString> {
         let gate = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit)?;
-        gate.condition_source()?;
+        if gate.condition_source().is_none() && gate.added_controls().is_empty() {
+            return None;
+        }
         if gate.operands().contains(&wire) {
             return None;
         }
@@ -651,6 +668,11 @@ impl Circuit {
             PlacementError::CoveredConditionWire => "The gate's box would cover the condition's classical wire.".into(),
             PlacementError::CrossingSwapCondition => {
                 "Crossing wires have no line at a classical wire between them. Use the cross style or another wire.".into()
+            }
+            PlacementError::ControlOnOperand => "That wire holds a control of this gate. Remove the control first.".into(),
+            PlacementError::CoveredControlWire => "The gate's box would cover the control's wire.".into(),
+            PlacementError::CrossingSwapControl => {
+                "Crossing wires have no line at a control wire between them. Use the cross style or another wire.".into()
             }
             PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
             PlacementError::InvalidConditionSource => "Choose an earlier measurement routed to a classical wire.".into(),
@@ -843,6 +865,51 @@ impl Circuit {
         let before = self.document.clone();
         let result = self.document.set_condition_source(target, source);
         if result.is_ok() && self.document != before { self.record(before); }
+        self.operand_notice = result.err().map(Self::operand_error_text);
+    }
+
+    /// The selected gate's added controls after picking `wire` (`None` for no
+    /// control). With `multiple`, the wire is added or removed; otherwise it
+    /// replaces the one control, or removes it when it is already there.
+    fn controls_after_pick(&self, wire: Option<usize>, multiple: bool) -> Option<Vec<usize>> {
+        let gate = self.selected_gate().filter(|gate| gate.operation().can_take_controls())?;
+        let mut controls = gate.added_controls().to_vec();
+        match wire {
+            None => controls.clear(),
+            Some(wire) => match controls.iter().position(|&held| held == wire) {
+                Some(position) => {
+                    controls.remove(position);
+                }
+                None if multiple || controls.len() != 1 => controls.push(wire),
+                None => controls = vec![wire],
+            },
+        }
+        controls.sort_unstable();
+        Some(controls)
+    }
+
+    /// Why picking `wire` as a control of the selected gate would be rejected.
+    pub fn control_pick_disabled_reason(&self, wire: usize, multiple: bool) -> Option<SharedString> {
+        let id = self.editor.selected()?;
+        let controls = self.controls_after_pick(Some(wire), multiple)?;
+        if self.document.gate(id)?.added_controls().contains(&wire) {
+            return None;
+        }
+        self.document.check_controls(id, &controls).err().map(|error| match error {
+            PlacementError::ControlOnOperand => "The gate already acts on that wire.".into(),
+            _ => Self::operand_error_text(error),
+        })
+    }
+
+    /// Add, move or remove a control of the selected gate; one undo step.
+    pub fn pick_selected_control(&mut self, wire: Option<usize>, multiple: bool) {
+        let Some(id) = self.editor.selected() else { return };
+        let Some(controls) = self.controls_after_pick(wire, multiple) else { return };
+        let before = self.document.clone();
+        let result = self.document.set_controls(id, controls);
+        if result.is_ok() && self.document != before {
+            self.record(before);
+        }
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
