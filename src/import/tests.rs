@@ -1818,7 +1818,14 @@ fn the_circuits_data_may_be_read_but_not_changed() {
 fn priority_notes_that_do_not_fit_are_reported() {
     let definitions: String =
         ["rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "csx", "cu3", "rxx"].map(|name| {
-            let body = if name == "rxx" { "(t) a,b { h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a; }" } else { " a { x a; }" };
+            // What is drawn as a gate is ignored only when it is the library's.
+            let body = match name {
+                "rxx" => "(t) a,b { h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a; }",
+                "ccz" => " a,b,c { h c; ccx a,b,c; h c; }",
+                "csx" => " a,b { h b; cu1(pi/2) a,b; h b; }",
+                "cu3" => "(a,b,l) c,t { u1((l+b)/2) c; u1((l-b)/2) t; cx c,t; u3(-a/2,0,-(b+l)/2) t; cx c,t; u3(a/2,b,0) t; }",
+                _ => " a { x a; }",
+            };
             format!("gate {name}{body}\n")
         })
         .concat();

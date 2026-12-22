@@ -55,6 +55,10 @@ Controls on measurements or Resets, turning a CNOT into a controlled X box, `pow
 - **RXX, RYY, RZZ, uncontrolled phase.** OpenQASM refuses controlled rotations of this kind as it refused the plain ones.
 - **Quantikz.** A controlled single-qubit box is written `\gate[1]{..}`, which tells our importer it is not a controlled phase's `\gate{..}`. In other sources, a controlled `\gate` labelled X or Z is a CNOT or CZ, a bare angle is a controlled phase, and any other label is a controlled box.
 - **`cu`.** It is read as a controlled U box only when its fourth angle is zero; otherwise it stays a labelled box.
+- **Phase of a source's definitions.** A definition may match a library's up to a global phase, which a modifier would make visible. Each library entry says whether it is exact, and a definition is exact only if its entry is and so is everything it calls. `ctrl`, `negctrl` and `inv` on any other name the source defines are refused; without a modifier it is read as before.
+- **Comparing definitions.** Every Qiskit-defined name that is drawn as a gate, not a labelled box, is compared with Qiskit's body before the standard gate is used. A body that calls a gate the source redefined is the source's own.
+- **Control directions.** The quantikz chain is found by a search that grows polynomially with the controls, with the same result as trying every assignment.
+- **Symbolic angles.** A controlled quantikz `\gate` labelled with a symbolic angle is read as a box of that name, with a note.
 - **Project files.** Version 16 adds `controls`, a list of wires.
 
 ### Known limitations
