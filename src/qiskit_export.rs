@@ -25,6 +25,8 @@
 //! | CZ with one open end | `qc.cz(open, filled, ctrl_state=0)` |
 //! | CZ with both ends open | `qc.x(b)`, `qc.cz(a, b, ctrl_state=0)`, `qc.x(b)` |
 //! | RXX, RYY, RZZ | `qc.rxx(angle, a, b)`, `ryy`, `rzz` |
+//! | Added controls, where Qiskit has a method | `ch`, `cy`, `cz`, `ccz`, `cs`, `csdg`, `crx`, `cry`, `crz`, `cswap`, `mcp`, `cx`, `ccx`, `mcx` |
+//! | Any other gate with added controls | `qc.append(HGate().control(n, ctrl_state=..), [controls, targets])` |
 //! | Reset | `qc.reset(i)`, then `x`/`h` for a |1>, |+> or |-> label |
 //! | Measurement | `qc.measure(i, j)` |
 //! | A gate conditioned on a routed measurement | `with qc.if_test((qc.clbits[j], 1)):` around its statements, or `, 0)` for an open condition |
@@ -54,7 +56,7 @@ use crate::{
 pub type QiskitError = QasmError;
 
 /// How a single-qubit gate label maps to Qiskit.
-enum SingleQubit {
+pub(crate) enum SingleQubit {
     Fixed(&'static str),
     Rotation(&'static str, f64),
 }
@@ -82,7 +84,7 @@ fn rotation_label(label: &str) -> Option<Result<(&'static str, f64), String>> {
     Some(parse_angle(inner).map(|angle| (name, angle)))
 }
 
-fn single_qubit(label: &str) -> Option<Result<SingleQubit, String>> {
+pub(crate) fn single_qubit(label: &str) -> Option<Result<SingleQubit, String>> {
     let text: String = label.chars().filter(|c| !c.is_whitespace()).collect();
     let fixed = match text.as_str() {
         "H" => "h",
@@ -312,7 +314,7 @@ impl Parser {
 }
 
 /// A Python float literal for `value`.
-fn float(value: f64) -> String {
+pub(crate) fn float(value: f64) -> String {
     let text = format!("{value:?}");
     if text.contains(['.', 'e', 'E']) { text } else { format!("{text}.0") }
 }
@@ -364,6 +366,12 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
     let bits = registers.bits.iter().flatten().count();
     let exceptions = registers.qubits.iter().enumerate().any(|(wire, qubit)| qubit.is_some_and(|index| index != wire))
         || bits > 0;
+    // The library gates that added controls are applied to.
+    let library: Vec<&str> = GATE_CLASSES
+        .iter()
+        .map(|&(_, class)| class)
+        .filter(|class| body.iter().any(|line| line.trim_start().starts_with(&format!("qc.append({class}("))))
+        .collect();
     let mut out = String::from("# Exported by QCDesigner. Qubit k is the k-th quantum wire from the top (counting from 0)");
     out.push_str(if exceptions { ", with the exceptions listed below.\n" } else { ".\n" });
     for (wire, qubit) in registers.qubits.iter().enumerate() {
@@ -377,7 +385,11 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
         }
     }
     out.push_str("# Qiskit's measurement count bitstrings are little-endian: the rightmost character is classical bit 0.\n");
-    out.push_str("from qiskit import QuantumCircuit\n\n");
+    out.push_str("from qiskit import QuantumCircuit\n");
+    if !library.is_empty() {
+        out.push_str(&format!("from qiskit.circuit.library import {}\n", library.join(", ")));
+    }
+    out.push('\n');
     out.push_str(&format!("qc = QuantumCircuit({qubits}, {bits})\n"));
     if !body.is_empty() {
         out.push('\n');
@@ -400,8 +412,11 @@ fn qubit(registers: &Registers, gate: &Gate, wire: usize) -> Result<usize, Qiski
 
 /// A numeric angle from a gate's label, or the refusal naming the gate.
 fn angle(gate: &Gate) -> Result<String, QiskitError> {
+    angle_value(gate).map(float)
+}
+
+fn angle_value(gate: &Gate) -> Result<f64, QiskitError> {
     parse_angle(&gate.label)
-        .map(float)
         .map_err(|reason| refuse(gate, gate.operation().display_name().into(), top_wire(gate), &reason))
 }
 
@@ -414,7 +429,7 @@ fn statements(
 ) -> Result<Vec<String>, QiskitError> {
     let operation = gate.operation();
     let column = gate.column();
-    for &wire in gate.operands() {
+    for wire in gate.wires() {
         let reset = *operation == GateType::Reset;
         match document.wire_state(wire, column) {
             WireState::Quantum => {}
@@ -435,22 +450,16 @@ fn statements(
     }
     let q = |wire: usize| qubit(registers, gate, wire);
     let operands = gate.operands();
+    if !gate.added_controls().is_empty() {
+        return controlled_statements(registers, gate);
+    }
     Ok(match operation {
         GateType::SingleQubit => {
             let label = gate.label.trim();
             let parsed = match single_qubit(label) {
                 Some(Ok(parsed)) => parsed,
                 Some(Err(reason)) => return Err(refuse(gate, "Single-qubit gate".into(), operands[0], &reason)),
-                None => {
-                    let reason = if label.is_empty() {
-                        "has no label to identify it; only H, X, Y, Z, S, T, their daggers S† and T†, and Rx, Ry and Rz with an angle are exported".to_string()
-                    } else {
-                        format!(
-                            "is the custom gate \"{label}\" with no matrix or definition; only H, X, Y, Z, S, T, their daggers S† and T†, and Rx, Ry and Rz with an angle are exported"
-                        )
-                    };
-                    return Err(refuse(gate, "Single-qubit gate".into(), operands[0], &reason));
-                }
+                None => return Err(refuse(gate, "Single-qubit gate".into(), operands[0], &unknown_label(label))),
             };
             let target = q(operands[0])?;
             vec![match parsed {
@@ -538,19 +547,128 @@ fn statements(
     })
 }
 
+/// Why a single-qubit gate's label has no translation.
+fn unknown_label(label: &str) -> String {
+    if label.is_empty() {
+        "has no label to identify it; only H, X, Y, Z, S, T, their daggers S† and T†, and Rx, Ry and Rz with an angle are exported".to_string()
+    } else {
+        format!(
+            "is the custom gate \"{label}\" with no matrix or definition; only H, X, Y, Z, S, T, their daggers S† and T†, and Rx, Ry and Rz with an angle are exported"
+        )
+    }
+}
+
+/// The library class of each gate that added controls can be applied to.
+const GATE_CLASSES: [(&str, &str); 16] = [
+    ("x", "XGate"), ("y", "YGate"), ("z", "ZGate"), ("h", "HGate"), ("s", "SGate"), ("sdg", "SdgGate"),
+    ("t", "TGate"), ("tdg", "TdgGate"), ("rx", "RXGate"), ("ry", "RYGate"), ("rz", "RZGate"), ("p", "PhaseGate"),
+    ("swap", "SwapGate"), ("rxx", "RXXGate"), ("ryy", "RYYGate"), ("rzz", "RZZGate"),
+];
+
+/// A gate with added controls as one base gate under controls.
+pub(crate) struct Controlled {
+    /// The Qiskit name of the gate the controls act on.
+    pub base: &'static str,
+    pub angle: Option<f64>,
+    /// Control wires in argument order, each with whether it is open.
+    pub controls: Vec<(usize, bool)>,
+    pub targets: Vec<usize>,
+    /// Targets flipped before and after: a CZ whose every dot is open.
+    pub flipped: Option<usize>,
+}
+
+/// What `gate`, which has added controls, is; or why it cannot be exported.
+pub(crate) fn controlled_gate(gate: &Gate) -> Result<Controlled, QasmError> {
+    let operands = gate.operands();
+    let open = |wire: usize| (wire, gate.is_open(wire));
+    let added = || gate.added_controls().iter().map(|&wire| open(wire)).collect::<Vec<_>>();
+    let plain = |base, angle| Controlled { base, angle, controls: added(), targets: operands.to_vec(), flipped: None };
+    Ok(match gate.operation() {
+        GateType::SingleQubit => {
+            let label = gate.label.trim();
+            let refused = |reason: &str| refuse(gate, "Single-qubit gate".into(), operands[0], reason);
+            match single_qubit(label) {
+                Some(Ok(SingleQubit::Fixed(name))) => plain(name, None),
+                Some(Ok(SingleQubit::Rotation(name, value))) => plain(name, Some(value)),
+                Some(Err(reason)) => return Err(refused(&reason)),
+                None => return Err(refused(&unknown_label(label))),
+            }
+        }
+        GateType::Swap => plain("swap", None),
+        GateType::RXX => plain("rxx", Some(angle_value(gate)?)),
+        GateType::RYY => plain("ryy", Some(angle_value(gate)?)),
+        GateType::RZZ => plain("rzz", Some(angle_value(gate)?)),
+        GateType::ControlledPhase => {
+            let mut controls = added();
+            controls.push(open(operands[0]));
+            Controlled { base: "p", angle: Some(angle_value(gate)?), controls, targets: vec![operands[1]], flipped: None }
+        }
+        GateType::CZ => {
+            // Z on a filled dot, preferably one of the CZ's own, controlled by the rest.
+            let mut controls = added();
+            controls.extend(operands.iter().map(|&wire| open(wire)));
+            let filled = controls.iter().rposition(|&(_, open)| !open);
+            let (target, was_open) = controls.remove(filled.unwrap_or(controls.len() - 1));
+            Controlled {
+                base: "z",
+                angle: None,
+                controls,
+                targets: vec![target],
+                flipped: was_open.then_some(target),
+            }
+        }
+        operation @ (GateType::TwoQubit | GateType::MultiQubit) => {
+            return Err(refuse(gate, operation.display_name().into(), top_wire(gate), "is a labelled custom block with no matrix or definition"));
+        }
+        operation => {
+            return Err(refuse(gate, operation.display_name().into(), top_wire(gate), "cannot take added controls"));
+        }
+    })
+}
+
+fn controlled_statements(registers: &Registers, gate: &Gate) -> Result<Vec<String>, QiskitError> {
+    let Controlled { base, angle, controls, targets, flipped } = controlled_gate(gate)?;
+    let q = |wire: usize| qubit(registers, gate, wire);
+    let count = controls.len();
+    let state = state_argument(&controls.iter().map(|&(_, open)| open).collect::<Vec<_>>());
+    let wires = controls.iter().map(|&(wire, _)| q(wire)).collect::<Result<Vec<_>, _>>()?;
+    let targets = targets.into_iter().map(q).collect::<Result<Vec<_>, _>>()?;
+    let list = |items: &[usize]| items.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+    let arguments = list(&[wires.clone(), targets.clone()].concat());
+    let angle = angle.map(float);
+    let value = angle.as_ref().map(|value| format!("{value}, ")).unwrap_or_default();
+    let statement = match (base, count) {
+        ("x", _) => controlled_x(&wires, targets[0], &state),
+        ("y" | "z" | "h" | "s" | "sdg" | "rx" | "ry" | "rz" | "swap", 1) => format!("qc.c{base}({value}{arguments}{state})"),
+        ("z", 2) => format!("qc.ccz({arguments}{state})"),
+        ("p", _) => format!("qc.mcp({value}[{}], {}{state})", list(&wires), targets[0]),
+        _ => {
+            let class = GATE_CLASSES.iter().find(|(name, _)| *name == base).expect("every base gate has a class").1;
+            format!("qc.append({class}({}).control({count}{state}), [{arguments}])", angle.unwrap_or_default())
+        }
+    };
+    let flip = flipped.map(q).transpose()?.map(|wire| format!("qc.x({wire})"));
+    Ok(flip.clone().into_iter().chain([statement]).chain(flip).collect())
+}
+
+/// The `ctrl_state` argument for controls listed with whether each is open.
+/// Qiskit reads the value little-endian: the first control is the rightmost digit.
+fn state_argument(open: &[bool]) -> String {
+    if !open.contains(&true) {
+        return String::new();
+    }
+    if open.len() == 1 {
+        return ", ctrl_state=0".into();
+    }
+    let digits: String = open.iter().rev().map(|&open| if open { '0' } else { '1' }).collect();
+    format!(", ctrl_state=0b{digits}")
+}
+
 /// The `ctrl_state` argument for a gate's open controls, or nothing when every
 /// control is filled. Qiskit reads the value little-endian: bit `k` is the
 /// state of the `k`-th control, so the first control is the rightmost digit.
 fn control_state(gate: &Gate) -> String {
-    let controls = gate.control_wires();
-    if gate.open_controls().is_empty() {
-        return String::new();
-    }
-    if controls.len() == 1 {
-        return ", ctrl_state=0".into();
-    }
-    let digits: String = controls.iter().rev().map(|&wire| if gate.is_open(wire) { '0' } else { '1' }).collect();
-    format!(", ctrl_state=0b{digits}")
+    state_argument(&gate.control_wires().iter().map(|&wire| gate.is_open(wire)).collect::<Vec<_>>())
 }
 
 /// `cx`, `ccx` or `mcx`, depending on the control count.

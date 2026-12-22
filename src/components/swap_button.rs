@@ -15,7 +15,7 @@ use crate::utils::pixel_snap::{edge, line_span, stroke_dp};
 pub fn swap_button(
     render_settings: RenderSettings,
     gate: &Gate,
-    hidden: Option<(f32, f32)>,
+    hidden: Vec<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -177,12 +177,12 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
         });
         return;
     }
-    // The connector, less the inside of an open condition's ring.
-    let cut = geometry.hidden.map(|(from, to)| {
+    // The connector, less the insides of open rings on it.
+    let cuts: Vec<(f32, f32)> = geometry.hidden.iter().map(|&(from, to)| {
         let (top, bottom) = line_span(f32::from(origin.y) + (from + to) / 2.0, geometry.stroke, scale);
         ring_cut((top + bottom) / (2.0 * scale), (to - from) / 2.0, scale)
-    });
-    for (top, bottom) in subtract_ranges(parts.connector.y.0, parts.connector.y.1, cut.as_slice()) {
+    }).collect();
+    for (top, bottom) in subtract_ranges(parts.connector.y.0, parts.connector.y.1, &cuts) {
         window.paint_quad(fill(logical_bounds(DeviceRect { y: (top, bottom), ..parts.connector }, scale), color));
     }
     for cross in parts.crosses {

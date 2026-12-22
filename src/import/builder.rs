@@ -18,7 +18,9 @@ pub(super) struct GateOp {
     pub operation: GateType,
     pub wires: Vec<usize>,
     pub control_count: usize,
-    /// Wires among `wires` controlled on 0 (open controls).
+    /// Wires of controls added to a gate that has its own shape.
+    pub controls: Vec<usize>,
+    /// Wires among `wires` and `controls` controlled on 0 (open controls).
     pub open_controls: Vec<usize>,
     pub label: String,
     pub latex: bool,
@@ -26,7 +28,12 @@ pub(super) struct GateOp {
 
 impl GateOp {
     pub fn new(operation: GateType, wires: Vec<usize>, label: impl Into<String>) -> Self {
-        Self { operation, wires, control_count: 0, open_controls: Vec::new(), label: label.into(), latex: false }
+        Self { operation, wires, control_count: 0, controls: Vec::new(), open_controls: Vec::new(), label: label.into(), latex: false }
+    }
+
+    /// Every wire the gate acts on.
+    pub fn all_wires(&self) -> impl Iterator<Item = usize> + '_ {
+        self.wires.iter().chain(&self.controls).copied()
     }
 }
 
@@ -175,10 +182,10 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
     let mut used = vec![false; qubits];
     let mut meters = vec![MeterOutput::Quantum; ops.len()];
     for (index, op) in ops.iter().enumerate().rev() {
-        if op.gate.operation == GateType::Measurement && !op.gate.wires.iter().any(|&q| used[q]) {
+        if op.gate.operation == GateType::Measurement && !op.gate.all_wires().any(|q| used[q]) {
             meters[index] = MeterOutput::Classical;
         }
-        for &qubit in &op.gate.wires {
+        for qubit in op.gate.all_wires() {
             used[qubit] = true;
         }
     }
@@ -227,9 +234,9 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
             fence(barrier, &mut after_qubit)?;
         }
         let Op { line, gate, bit, condition } = op;
-        let mut column = gate.wires.iter().map(|&q| after_qubit[q]).max().unwrap_or(0);
-        let mut top = gate.wires.iter().copied().min().unwrap_or(0);
-        let mut bottom = gate.wires.iter().copied().max().unwrap_or(0);
+        let mut column = gate.all_wires().map(|q| after_qubit[q]).max().unwrap_or(0);
+        let mut top = gate.all_wires().min().unwrap_or(0);
+        let mut bottom = gate.all_wires().max().unwrap_or(0);
         let mut route = None;
         if let Some(bit) = bit {
             column = column.max(after_write[bit]).max(after_read[bit]);
@@ -264,7 +271,7 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
             occupied.resize(column + 1, 0);
         }
         occupied[column] |= mask;
-        for &qubit in &gate.wires {
+        for qubit in gate.all_wires() {
             after_qubit[qubit] = column + 1;
         }
         if let Some(bit) = bit {
@@ -329,6 +336,12 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
             PlacementError::CoveredConditionWire => {
                 ImportError::at(line, "This gate's box would cover the classical wire that controls it.")
             }
+            PlacementError::CoveredControlWire => {
+                ImportError::at(line, "This gate's box would cover one of its control wires, which cannot be drawn.")
+            }
+            PlacementError::ControlOnOperand | PlacementError::RepeatedOperand => {
+                ImportError::at(line, "A control is on a wire the gate already acts on.")
+            }
             PlacementError::CrossingSwapCondition => {
                 ImportError::at(line, "A crossing SWAP cannot be controlled from a wire between its wires.")
             }
@@ -343,9 +356,12 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
         .map_err(refused)?;
         ids[index] = Some(id);
         document.set_gate_latex(id, gate.latex);
+        if !gate.controls.is_empty() {
+            document.set_controls(id, gate.controls.clone()).map_err(refused)?;
+        }
         for &wire in &gate.open_controls {
             if !document.set_control_open(id, wire, true) {
-                return Err(ImportError::at(line, "An open control is supported only on a controlled NOT, CZ or controlled phase."));
+                return Err(ImportError::at(line, "This open control is not on a control of the gate."));
             }
         }
         if gate.operation == GateType::Measurement {

@@ -155,6 +155,20 @@ mod tests {
         draw(cx);
         assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selection_count()), 2);
 
+        // A control's line beside a barrier belongs to its gate.
+        circuit.update(cx, |circuit, cx| {
+            circuit.edit(|document| document.set_controls(left, vec![2]).unwrap());
+            cx.notify();
+        });
+        draw(cx);
+        let columns = view.read_with(cx, |view, _| view.grid_geometry.borrow().columns.clone());
+        for (x, wanted) in [(columns[0].0 + 20.0, left), (columns[0].1 + 6.0, barrier)] {
+            let geometry = view.read_with(cx, |view, _| view.grid_geometry.borrow().clone());
+            cx.simulate_click(point(px(x), px(geometry.top + geometry.pitch + geometry.cell / 2.0)), Modifiers::default());
+            draw(cx);
+            assert_eq!(circuit.read_with(cx, |circuit, _| circuit.selected_line().map(|line| line.id()).or(circuit.selected_gate().map(|gate| gate.id()))), Some(wanted));
+        }
+
         // A title whose LaTeX does not compile shows its error from the line rightwards.
         circuit.update(cx, |circuit, cx| {
             let mut document = circuit.document().clone();

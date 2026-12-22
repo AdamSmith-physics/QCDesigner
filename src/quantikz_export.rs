@@ -224,8 +224,30 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let bottom = *gate.span().end();
         let label = label_math(&gate.label, gate.render_latex);
         let mut put = |row: usize, text: String| cells[row][column] = Some(text);
+        let added = gate.added_controls();
+        // The ends of the gate's own shape; `top` and `bottom` take in controls.
+        let (body_top, body_bottom) = (*gate.body_span().start(), *gate.body_span().end());
         match gate.operation() {
+            // `[1]` tells the importer this box is controlled, not a controlled phase.
+            GateType::SingleQubit if !added.is_empty() => put(operands[0], format!(r"\gate[1]{{{label}}}")),
             GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
+            GateType::CZ | GateType::ControlledPhase if !added.is_empty() => {
+                // The phase's target is the box; every other wire of the gate is a dot.
+                let target = (*gate.operation() == GateType::ControlledPhase).then(|| gate.pair_wires()[1]);
+                let wires: Vec<usize> = gate.wires().collect();
+                let dots: Vec<usize> = wires.iter().copied().filter(|&wire| Some(wire) != target).collect();
+                let drawn = control_offsets(&wires, &dots)
+                    .ok_or_else(|| unsupported(gate, top, "has controls that quantikz cannot join"))?;
+                for (wire, offset) in drawn {
+                    put(wire, match offset {
+                        Some(offset) => control(gate, wire, offset),
+                        None => bare_control(gate, wire),
+                    });
+                }
+                if let Some(target) = target {
+                    put(target, format!(r"\gate{{{label}}}"));
+                }
+            }
             GateType::Measurement => {
                 let measured = operands[0];
                 // An arrowhead is a one-row, line-less quantum wire ending on the destination's
@@ -281,8 +303,18 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 if gate.swap_style() != SwapStyle::default() {
                     notes.push("% SWAP gates use the standard crossing form; the editor's alternative swap style has no quantikz equivalent.");
                 }
-                put(top, format!(r"\swap{{{}}}", bottom - top));
-                put(bottom, r"\targX{}".into());
+                put(body_top, format!(r"\swap{{{}}}", body_bottom - body_top));
+                put(body_bottom, r"\targX{}".into());
+                // A control between the two sits on their line; one outside reaches to it.
+                for &wire in added {
+                    put(wire, if wire < body_top {
+                        control(gate, wire, (body_top - wire) as isize)
+                    } else if wire > body_bottom {
+                        control(gate, wire, body_bottom as isize - wire as isize)
+                    } else {
+                        bare_control(gate, wire)
+                    });
+                }
             }
             GateType::ControlledPhase => {
                 let [source, target] = gate.pair_wires();
@@ -292,20 +324,35 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             GateType::TwoQubit | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit => {
                 let mut sorted = operands.to_vec();
                 sorted.sort_unstable();
-                if let Some(skipped) = (top..=bottom).find(|wire| !sorted.contains(wire)) {
+                if let Some(skipped) = (body_top..=body_bottom).find(|wire| !sorted.contains(wire)) {
                     return Err(unsupported(gate, skipped, "skips this wire, but quantikz boxes cover only consecutive wires"));
                 }
                 if gate.connection_style() != ConnectionStyle::default() {
                     notes.push("% Block connection markers are not reproduced; blocks are plain boxes over their wires.");
                 }
-                put(top, format!(r"\gate[{}]{{{label}}}", bottom - top + 1));
-                for row in top + 1..=bottom {
+                put(body_top, format!(r"\gate[{}]{{{label}}}", body_bottom - body_top + 1));
+                for row in body_top + 1..=body_bottom {
                     put(row, String::new());
                 }
             }
             GateType::Reset => put(operands[0], lstick(&gate.label, gate.render_latex)),
             GateType::Toffoli => {
                 return Err(unsupported(gate, top, "has no quantikz translation"));
+            }
+        }
+        // A box's controls form a chain, each reaching to the next towards the box.
+        if matches!(gate.operation(), GateType::SingleQubit | GateType::TwoQubit | GateType::RXX
+            | GateType::RYY | GateType::RZZ | GateType::MultiQubit)
+        {
+            let mut next = body_top;
+            for &wire in added.iter().rev().filter(|&&wire| wire < body_top) {
+                put(wire, control(gate, wire, (next - wire) as isize));
+                next = wire;
+            }
+            let mut next = body_bottom;
+            for &wire in added.iter().filter(|&&wire| wire > body_bottom) {
+                put(wire, control(gate, wire, next as isize - wire as isize));
+                next = wire;
             }
         }
         if let Some(wire) = document.condition_wire(gate) {

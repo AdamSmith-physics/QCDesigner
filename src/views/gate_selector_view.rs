@@ -173,7 +173,7 @@ impl GateSelectorView {
                 y_end: gate_selector::CNOT_GLYPH_TARGET_Y,
             },
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         canvas(
             |_bounds, _window, _cx| {},
@@ -209,7 +209,7 @@ impl GateSelectorView {
                 y_end: gate_selector::SWAP_GLYPH_BOTTOM_Y,
             },
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         canvas(
             |_bounds, _window, _cx| {},
@@ -313,7 +313,7 @@ impl GateSelectorView {
             controls,
             targets: Vec::new(),
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         let symbol = canvas(
             |_bounds, _window, _cx| {},

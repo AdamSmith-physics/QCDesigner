@@ -28,6 +28,8 @@
 //! | CNOT, one control and one target | `cx q[c], q[t];` |
 //! | CNOT, two controls and one target (also the legacy Toffoli, whose operands are two controls then the target) | `ccx q[a], q[b], q[t];` |
 //! | CNOT, three or more controls | `ctrl(k) @ x q[..], q[t];` |
+//! | Added controls, all filled | `ch`, `cy`, `cz`, `cx`, `ccx`, `cswap`, `crx`, `cry`, `crz`, or `ctrl(k) @` around the gate (`cp`, `cz` for those gates) |
+//! | Added controls with some open | `ctrl`/`negctrl` modifiers around the gate |
 //! | CNOT with several targets | one statement per target (the controls are unchanged, so the result is the same) |
 //! | SWAP, whatever its drawing style | `swap q[a], q[b];` |
 //! | CZ | `cz q[a], q[b];` |
@@ -94,6 +96,7 @@ use crate::{
     models::{CircuitDocument, Gate},
     utils::{GateId, GateType, MeterOutput, WireState},
 };
+use crate::qiskit_export::{Controlled, controlled_gate, float};
 
 /// A gate or feature with no OpenQASM 3 translation. Columns and wires are
 /// counted from 1, as users see them.
@@ -314,7 +317,7 @@ fn statements(
 ) -> Result<Vec<String>, QasmError> {
     let operation = gate.operation();
     let column = gate.column();
-    for &wire in gate.operands() {
+    for wire in gate.wires() {
         let reset = *operation == GateType::Reset;
         match document.wire_state(wire, column) {
             WireState::Quantum => {}
@@ -335,6 +338,10 @@ fn statements(
     }
     let q = |wire: usize| registers.qubit(gate, wire);
     let operands = gate.operands();
+    // RXX, RYY and RZZ have no name here, controlled or not.
+    if !gate.added_controls().is_empty() && !operation.is_interaction_rotation() {
+        return controlled_statements(registers, gate);
+    }
     Ok(match operation {
         GateType::SingleQubit => {
             let label = gate.label.trim();
@@ -430,20 +437,79 @@ fn statements(
     })
 }
 
+/// A gate with added controls: a standard name where one says exactly this and
+/// every control is filled, otherwise `ctrl`/`negctrl` modifiers.
+fn controlled_statements(registers: &Registers, gate: &Gate) -> Result<Vec<String>, QasmError> {
+    let Controlled { base, angle, mut controls, mut targets, mut flipped } = controlled_gate(gate)?;
+    let mut name = match angle {
+        Some(value) => format!("{base}({})", float(value)),
+        None => base.to_string(),
+    };
+    let operands = gate.operands();
+    // A controlled phase keeps its own control with it as `cp`, and a CZ its two
+    // ends as `cz`, when they are filled.
+    let kept = match gate.operation() {
+        GateType::ControlledPhase if !gate.is_open(operands[0]) => {
+            name = name.replacen('p', "cp", 1);
+            1
+        }
+        GateType::CZ if operands.iter().all(|&wire| !gate.is_open(wire)) => {
+            name = "cz".into();
+            flipped = None;
+            targets = vec![operands[1]];
+            controls = gate.added_controls().iter().map(|&wire| (wire, gate.is_open(wire))).collect();
+            controls.push((operands[0], false));
+            1
+        }
+        _ => 0,
+    };
+    let q = |wire: usize| registers.qubit(gate, wire);
+    let arguments = controls.iter().map(|&(wire, _)| wire).chain(targets.iter().copied())
+        .map(q)
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", ");
+    let open: Vec<bool> = controls[..controls.len() - kept].iter().map(|&(_, open)| open).collect();
+    let standard = match (base, controls.len()) {
+        _ if open.contains(&true) || kept > 0 => None,
+        ("x", 1) => Some("cx"),
+        ("x", 2) => Some("ccx"),
+        ("y", 1) => Some("cy"),
+        ("z", 1) => Some("cz"),
+        ("h", 1) => Some("ch"),
+        ("swap", 1) => Some("cswap"),
+        ("rx", 1) => Some("crx"),
+        ("ry", 1) => Some("cry"),
+        ("rz", 1) => Some("crz"),
+        _ => None,
+    };
+    let statement = match standard {
+        Some(standard) => {
+            let name = name.replacen(base, standard, 1);
+            format!("{name} {arguments};")
+        }
+        None => format!("{}{name} {arguments};", modifiers(&open)),
+    };
+    let flip = flipped.map(q).transpose()?.map(|wire| format!("x {wire};"));
+    Ok(flip.clone().into_iter().chain([statement]).chain(flip).collect())
+}
+
+/// A `ctrl` or `negctrl` modifier for each run of like controls, in order.
+fn modifiers(open: &[bool]) -> String {
+    open.chunk_by(|a, b| a == b)
+        .map(|run| {
+            let name = if run[0] { "negctrl" } else { "ctrl" };
+            if run.len() == 1 { format!("{name} @ ") } else { format!("{name}({}) @ ", run.len()) }
+        })
+        .collect()
+}
+
 /// `cx`, `ccx` or a `ctrl` modifier around `x`, depending on the control count.
 /// With open controls, a `ctrl` or `negctrl` modifier for each run of like
 /// controls, in operand order.
 fn controlled_x(controls: &[String], open: &[bool], target: &str) -> String {
     let list = controls.join(", ");
     if open.contains(&true) {
-        let modifiers: String = open
-            .chunk_by(|a, b| a == b)
-            .map(|run| {
-                let name = if run[0] { "negctrl" } else { "ctrl" };
-                if run.len() == 1 { format!("{name} @ ") } else { format!("{name}({}) @ ", run.len()) }
-            })
-            .collect();
-        return format!("{modifiers}x {list}, {target};");
+        return format!("{}x {list}, {target};", modifiers(open));
     }
     match controls.len() {
         1 => format!("cx {list}, {target};"),

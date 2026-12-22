@@ -9,7 +9,7 @@ use super::{
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
-use crate::{models::CircuitDocument, qiskit_export::parse_angle, utils::GateType};
+use crate::{models::CircuitDocument, qiskit_export::parse_angle};
 
 /// Most classical bits that may be declared.
 const MAX_BITS: usize = 1_000;
@@ -53,6 +53,8 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("sxdg", "a", "s a; h a; s a;"),
     ("cz", "a,b", "h b; cx a,b; h b;"),
     ("cy", "a,b", "sdg b; cx a,b; s b;"),
+    ("cs", "q0,q1", "t q0; cx q0,q1; tdg q1; cx q0,q1; t q1;"),
+    ("csdg", "q0,q1", "tdg q0; cx q0,q1; t q1; cx q0,q1; tdg q1;"),
     ("swap", "a,b", "cx a,b; cx b,a; cx a,b;"),
     ("ch", "a,b", "h b; sdg b; cx a,b; h b; t b; cx a,b; t b; h b; s b; x b; s a;"),
     (
@@ -712,9 +714,10 @@ impl Parser {
                 plain && open.angle.as_ref().is_none_or(|angle| angles.first() == Some(angle))
             });
             let gate = if let Some(open) = open {
+                let open_controls =
+                    wires.iter().zip(&open.closed).filter(|(_, closed)| !**closed).map(|(&wire, _)| wire).collect();
                 let mut gate = gates::gate(open.base, &angles, wires, line, notes)?;
-                gate.open_controls =
-                    gate.wires.iter().zip(&open.closed).filter(|(_, closed)| !**closed).map(|(&wire, _)| wire).collect();
+                gate.open_controls = open_controls;
                 gate
             } else if own {
                 gates::custom(&name, &angles, wires, line, notes)?
@@ -734,7 +737,9 @@ impl Parser {
 /// else is an ordinary custom gate.
 fn open_gate(name: &str, header: &[Token], body: &[Token]) -> Option<OpenGate> {
     let (base, state) = name.rsplit_once("_o")?;
-    let base = ["cx", "cz", "cp", "ccx", "mcx"].into_iter().find(|&known| known == base)?;
+    let base = ["cx", "cz", "cp", "ccx", "mcx", "cy", "ch", "cs", "csdg", "crx", "cry", "crz", "cswap", "ccz"]
+        .into_iter()
+        .find(|&known| known == base)?;
     let state: u128 = state.parse().ok()?;
     // `(p0) a, b` or `a, b`.
     let (parameters, qubits) = match header.iter().position(|token| token.is(")")) {
@@ -742,7 +747,8 @@ fn open_gate(name: &str, header: &[Token], body: &[Token]) -> Option<OpenGate> {
         _ => (&header[..0], header),
     };
     let qubits: Vec<&str> = qubits.iter().filter(|token| !token.is(",")).map(|token| token.text.as_str()).collect();
-    let controls = qubits.len().checked_sub(1).filter(|&controls| (1..=MAX_ITEMS).contains(&controls))?;
+    let targets = if base == "cswap" { 2 } else { 1 };
+    let controls = qubits.len().checked_sub(targets).filter(|&controls| (1..=MAX_ITEMS).contains(&controls))?;
     if controls < 128 && state >> controls != 0 {
         return None;
     }
@@ -815,27 +821,21 @@ fn modified(
     if wires.len() <= controls.len() || (1..wires.len()).any(|i| wires[..i].contains(&wires[i])) {
         return Err(ImportError::at(line, "The controls and targets of this gate do not add up."));
     }
+    // OpenQASM 3's `U` and what is built on it differ from Qiskit's by a
+    // phase, which a control would make visible.
+    if !gates::is_standard(name) || matches!(name, "u" | "U" | "u2" | "u3" | "cu") {
+        return Err(unsupported());
+    }
     let base: Vec<usize> = (0..wires.len() - controls.len()).collect();
-    let targets = wires[controls.len()..].to_vec();
-    // Check the base gate's own angle and qubit counts.
-    let inner = gates::gate(name, angles, base, line, notes)?;
+    let own = &wires[controls.len()..];
     let open_controls: Vec<usize> =
         controls.iter().zip(&wires).filter(|(closed, _)| !**closed).map(|(_, &wire)| wire).collect();
-    let single_x = inner.operation == GateType::SingleQubit && inner.label == "X";
-    let single_z = inner.operation == GateType::SingleQubit && inner.label == "Z";
-    let phase = matches!(name, "p" | "u1" | "phase");
-    let mut gate = if single_x || inner.operation == GateType::CNOT {
-        let mut gate = super::builder::GateOp::new(GateType::CNOT, wires.clone(), "");
-        gate.control_count = controls.len() + if single_x { 0 } else { inner.control_count };
-        gate
-    } else if single_z && controls.len() == 1 && targets.len() == 1 {
-        super::builder::GateOp::new(GateType::CZ, wires.clone(), "")
-    } else if phase && controls.len() == 1 {
-        let angle = angles.first().cloned().unwrap_or_default();
-        super::builder::GateOp::new(GateType::ControlledPhase, wires.clone(), angle)
-    } else {
-        return Err(unsupported());
-    };
-    gate.open_controls = open_controls;
+    // Check the base gate's own angle and qubit counts.
+    let mut gate = gates::gate(name, angles, base, line, notes)?;
+    for wire in gate.wires.iter_mut().chain(&mut gate.controls) {
+        *wire = own[*wire];
+    }
+    let mut gate = gates::add_controls(gate, wires[..controls.len()].to_vec());
+    gate.open_controls.extend(open_controls);
     Ok(gate)
 }

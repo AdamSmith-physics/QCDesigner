@@ -8,7 +8,7 @@ use crate::utils::{GateType, MeterOutput};
 /// One line per gate, by column then top wire: `column name wires` with the
 /// label, `->row` for a routed result, `if row` or `unless row` for a condition
 /// and `open [..]` for open controls.
-pub(super) fn describe(document: &CircuitDocument) -> Vec<String> {
+pub(crate) fn describe(document: &CircuitDocument) -> Vec<String> {
     let mut gates: Vec<_> = document.gates().collect();
     gates.sort_by_key(|gate| (gate.column(), gate.operands().iter().copied().min()));
     gates
@@ -33,6 +33,10 @@ pub(super) fn describe(document: &CircuitDocument) -> Vec<String> {
             };
             let wires: Vec<String> = gate.operands().iter().map(ToString::to_string).collect();
             let mut text = format!("{} {name} {}", gate.column(), wires.join(","));
+            if !gate.added_controls().is_empty() {
+                let controls: Vec<String> = gate.added_controls().iter().map(ToString::to_string).collect();
+                text.push_str(&format!(" controls {}", controls.join(",")));
+            }
             if let Some(row) = gate.result_wire() {
                 text.push_str(&format!(" ->{row}"));
             }
@@ -204,7 +208,7 @@ H q[2];
     let imported = ok(source, Format::Auto);
     assert_eq!(
         describe(&imported.document),
-        ["0 box(oracle(pi)) 0,2", "1 √X 0", "1 magic 1", "1 H gate 2", "2 box(CY) 0,1"]
+        ["0 box(oracle(pi)) 0,2", "1 √X 0", "1 magic 1", "1 H gate 2", "2 Y 1 controls 0"]
     );
     assert!(imported.notes.iter().any(|note| note.contains("\"oracle\"")), "{:?}", imported.notes);
 }
@@ -224,13 +228,13 @@ fn refusals_name_the_line_and_construct() {
     refused("for int i in [0:2] { h q[i]; }", 3, "\"for\"");
     refused("h q[0];\ndef f(qubit a) { h a; }", 4, "\"def\"");
     refused("const int n = 2;", 3, "\"const\"");
-    refused("negctrl @ h q[0], q[1];", 3, "modifier");
-    refused("negctrl(2) @ z q[0], q[1], q[2];", 3, "modifier");
+    refused("negctrl @ u3(1, 2, 3) q[0], q[1];", 3, "modifier");
+    refused("negctrl @ oracle q[0], q[1];", 3, "modifier");
     refused("c[0] = measure q[0];\nif (c != 1) x q[1];", 4, "whole register");
     refused("if (c[0]) x q[1];", 3, "no measurement");
     refused("c[0] = measure q[0];\nif (c[0]) reset q[1];", 4, "measurement or Reset");
     refused("c[0] = measure q[0];\nif (c[0]) { x q[1]; } else { z q[1]; }", 4, "else");
-    refused("ctrl @ h q[0], q[1];", 3, "modifier");
+    refused("ctrl @ u(1, 2, 3) q[0], q[1];", 3, "modifier");
     refused("pow(2) @ x q[0];", 3, "pow");
     refused("include \"other.inc\";", 3, "stdgates");
     refused("h r[0];", 3, "not a declared");
@@ -462,7 +466,7 @@ fn qiskit_common_methods_and_boxes() {
     assert_eq!(
         gates(source),
         [
-            "0 P(pi/8) 0", "0 P(pi/8) 1", "1 √X 0", "1 U(theta, 0, pi^2) 1", "2 box(CSWAP) 0,1,2",
+            "0 P(pi/8) 0", "0 P(pi/8) 1", "1 √X 0", "1 U(theta, 0, pi^2) 1", "2 SWAP 1,2 controls 0",
             "3 CNOT 0,1,2", "4 reset 0", "4 I 2", "5 M/c 0", "5 M/c 1", "5 M/c 2",
         ]
     );
@@ -499,7 +503,7 @@ fn qiskit_refusals_name_the_line_and_construct() {
     qiskit_refused("qc.cx([0, 1], [0, 1, 2])", 3, "differ in number");
     qiskit_refused("qc.rx(0)", 3, "missing");
     qiskit_refused("qc.rx(angles[0], 0)", 3, "angle");
-    qiskit_refused("qc.cy(0, 1, ctrl_state=0)", 3, "labelled box");
+    qiskit_refused("qc.cu(1, 2, 3, 4, 0, 1, ctrl_state=0)", 3, "labelled box");
     qiskit_refused("qc.cx(0, 1, ctrl_state=2)", 3, "ctrl_state");
     qiskit_refused("qc.ccx(0, 1, 2, ctrl_state='1')", 3, "ctrl_state");
     qiskit_refused("qc.h(0, ctrl_state=0)", 3, "ctrl_state");
@@ -618,12 +622,10 @@ fn quantikz_refusals_name_the_line_and_construct() {
         assert_eq!(error.line, Some(line), "{body}: {error}");
         assert!(error.message.contains(about), "{body}: {error}");
     }
-    refused("& \\octrl{1} \\\\\n& \\swap{1} \\\\\n& \\targX{}", 2, "no equivalent");
     refused("& \\ocontrol{} \\wire[d][1]{q} \\\\\n& \\targ{}", 2, "vertical quantum wire");
     refused("& \\ctrl{1} \\\\\n& \\qw", 2, "nothing it can join");
     refused("& \\ctrl{2} \\\\\n& \\targ{}", 2, "outside");
     refused("& \\control{}", 2, "not joined");
-    refused("& \\ctrl{1} \\\\\n& \\gate[2]{U} \\\\\n&", 2, "multi-wire");
     refused("& \\gate{H}\\\\\n& \\trash{}", 3, "trash");
     refused("& \\gate{H} & hello", 2, "not a quantikz command");
     refused("& \\gate{H", 2, "never closed");
@@ -1286,6 +1288,11 @@ fn a_control_joins_a_gate_box_and_a_phase_dot_differently() {
     assert_eq!(gates(&source(r"\phase{}")), ["0 CZ 0,1"]);
     for label in ["H", "U", r"R_x(\theta)"] {
         let imported = ok(&source(&format!("\\gate{{{label}}}")), Format::Quantikz);
+        assert_eq!(describe(&imported.document), [format!("0 {label} 1 controls 0")]);
+        assert!(!has_note(&imported.notes, "controlled box"), "{label}: {:?}", imported.notes);
+    }
+    for label in [r"\pi/2", "0.5"] {
+        let imported = ok(&source(&format!("\\gate{{{label}}}")), Format::Quantikz);
         assert_eq!(describe(&imported.document), [format!("0 CP({label}) 0,1")]);
         assert!(has_note(&imported.notes, "controlled box"), "{label}: {:?}", imported.notes);
     }
@@ -1552,8 +1559,11 @@ fn more_quantikz_spellings_are_read() {
     assert!(has_note(&imported.notes, "Styling"), "{:?}", imported.notes);
     error("\\begin{quantikz}[row 1/.style={nodes={fill=white}}]\n\\gate{H}\n\\end{quantikz}", Format::Quantikz);
     let boxed = gates("\\begin{quantikz}\n\\ctrl{1} & \\ctrl{1} \\\\\n\\swap{1} & \\ctrl{1} \\\\\n\\targX{} & \\control{}\n\\end{quantikz}");
-    assert_eq!(boxed, ["0 box(CSWAP) 0,1,2", "1 box(CCZ) 0,1,2"]);
-    error("\\begin{quantikz}\n\\octrl{1} \\\\\n\\swap{1} \\\\\n\\targX{}\n\\end{quantikz}", Format::Quantikz);
+    assert_eq!(boxed, ["0 SWAP 1,2 controls 0", "1 CZ 0,2 controls 1"]);
+    let open = gates("\\begin{quantikz}\n\\octrl{1} \\\\\n\\swap{1} \\\\\n\\targX{}\n\\end{quantikz}");
+    assert_eq!(open, ["0 SWAP 1,2 controls 0 open [0]"]);
+    let block = gates("\\begin{quantikz}\n& \\ctrl{1} \\\\\n& \\gate[2]{U} \\\\\n&\n\\end{quantikz}");
+    assert_eq!(block, ["0 box(U) 1,2 controls 0"]);
 }
 
 #[test]
