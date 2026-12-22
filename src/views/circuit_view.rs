@@ -458,7 +458,7 @@ impl Render for CircuitView {
         let cells = document.cell_map();
         // Barriers and slices lie in the gaps between columns, which widen for them.
         let line_extras = boundary_extra(document, &render_settings);
-        let title_offsets = self.title_offsets(circuit, &connector_labels, window, cx);
+        let titles = self.slice_titles(circuit, &connector_labels, render_settings, window, cx);
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
         // Each column reports where it was drawn, so a marquee can be mapped back to cells.
@@ -670,7 +670,7 @@ impl Render for CircuitView {
                 if line.boundary() != col && !after_last { continue; }
                 let gap = render_settings.column_gap + line_extras[line.boundary()];
                 let (y_start, y_end) = line_y_range(&render_settings, &line.wires(num_rows));
-                let title = title_offsets.get(&line.id());
+                let title = titles.by_line.get(&line.id());
                 top_inset = top_inset.max(-y_start).max(title.map_or(0.0, |title| -(y_start + title.top * zoom)));
                 let id = line.id();
                 let selected = circuit.is_selected(id);
@@ -923,8 +923,15 @@ impl Render for CircuitView {
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
+        // Slice titles may also reach past the gutter or the wire-end toggles. A
+        // side gets room only for what reaches further than it already does.
+        let side_inset = |reach: f32, taken: f32| if reach > taken { (reach - taken).ceil() + 1.0 } else { 0.0 };
+        let left_inset = side_inset(titles.reach.0, gutter_content_width + gutter_gap);
+        let right_inset = side_inset(titles.reach.1, render_settings.gate_size);
         let content = div()
             .pt(px(top_inset.ceil()))
+            .pl(px(left_inset))
+            .pr(px(right_inset))
             .flex()
             .flex_row()
             .items_start()

@@ -77,12 +77,14 @@ pub fn boundary_extra(document: &CircuitDocument, settings: &RenderSettings) -> 
 }
 
 /// Place every line between the laid-out `columns`. Titles that would run into
-/// each other are stacked.
+/// each other are stacked, and a title that would cover one of the `obstacles`
+/// (the connector labels) moves above it.
 pub fn line_layouts(
     document: &CircuitDocument,
     settings: &RenderSettings,
     columns: &[ColumnLayout],
     titles: &HashMap<GateId, LabelSize>,
+    obstacles: &[Rect],
 ) -> Vec<LineLayout> {
     let zoom = settings.zoom();
     let extras = boundary_extra(document, settings);
@@ -114,6 +116,7 @@ pub fn line_layouts(
     let tallest = lines.iter().filter_map(size_of).map(|size| size.height).fold(0.0, f32::max);
     // The right edge of the last title on each level.
     let mut levels: Vec<f32> = Vec::new();
+    let mut placed: Vec<Rect> = Vec::new();
     for line in &mut lines {
         let Some(size) = size_of(line) else { continue };
         let left = line.x - size.width / 2.0;
@@ -123,9 +126,19 @@ pub fn line_layouts(
         }
         levels[level] = left + size.width;
         let bottom = line.y_start - CLEARANCE * zoom - level as f32 * (tallest + CLEARANCE * zoom);
-        line.title = Some(Rect { x: left, y: bottom - size.height, width: size.width, height: size.height });
+        let mut title = Rect { x: left, y: bottom - size.height, width: size.width, height: size.height };
+        // Each move is upwards, past one more of them, so this ends.
+        while let Some(below) = obstacles.iter().chain(&placed).find(|other| overlap(&title, other)) {
+            title.y = below.y - CLEARANCE * zoom - title.height;
+        }
+        placed.push(title);
+        line.title = Some(title);
     }
     lines
+}
+
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
 #[cfg(test)]
