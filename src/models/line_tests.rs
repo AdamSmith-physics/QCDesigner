@@ -155,3 +155,48 @@ fn barriers_on_one_boundary_are_one_step() {
     document.add_line(1, slice("not code")).unwrap();
     assert_eq!(document.barrier_steps(), [(2, vec![0, 3, 4])]);
 }
+
+/// H in the first column with `kind` on both sides of it, everything selected.
+fn h_between_lines(columns: usize, kind: LineKind) -> (CircuitDocument, Clipboard) {
+    let mut document = CircuitDocument::new(2, columns).unwrap();
+    let mut ids = vec![document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap()];
+    ids.push(document.add_line(0, kind.clone()).unwrap());
+    ids.push(document.add_line(1, kind).unwrap());
+    let clipboard = Clipboard::capture(&document, &ids).unwrap();
+    (document, clipboard)
+}
+
+#[test]
+fn a_block_starting_with_a_line_duplicates_past_a_closing_line() {
+    let _guard = lock_ids();
+    let kinds = [LineKind::Barrier { first: 0, last: 1 }, LineKind::Slice { title: "s".into(), latex: false }];
+    for kind in kinds {
+        let (document, clipboard) = h_between_lines(8, kind);
+        // Duplicate starts looking right of the selection, paste with nothing
+        // selected at the end of the circuit: both are column 1 here.
+        let pasted = clipboard.paste_in_free_space(&document, 0, 1).unwrap().document;
+        let mut boundaries: Vec<usize> = pasted.lines().map(|line| line.boundary()).collect();
+        boundaries.sort();
+        assert_eq!(boundaries, [0, 1, 2, 3]);
+        assert_eq!(pasted.gates().map(|gate| gate.column()).max(), Some(2));
+    }
+}
+
+#[test]
+fn a_duplicate_with_lines_goes_no_further_than_it_must_and_respects_the_grid_limit() {
+    let _guard = lock_ids();
+    // Without a line at the left edge of the block, the first place still wins.
+    let mut document = CircuitDocument::new(2, 8).unwrap();
+    let gate = document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+    let line = document.add_line(1, LineKind::Barrier { first: 0, last: 1 }).unwrap();
+    let clipboard = Clipboard::capture(&document, &[gate, line]).unwrap();
+    let pasted = clipboard.paste_in_free_space(&document, 0, 1).unwrap().document;
+    assert_eq!(pasted.gates().map(|gate| gate.column()).max(), Some(1));
+
+    let widest = CircuitDocument::MAX_CELLS / 2;
+    let (mut document, clipboard) = h_between_lines(widest, LineKind::Barrier { first: 0, last: 1 });
+    document.place(GateType::SingleQubit, widest - 1, vec![0], "X").unwrap();
+    document.add_line(widest, LineKind::Barrier { first: 0, last: 1 }).unwrap();
+    let refused = clipboard.paste_in_free_space(&document, 0, widest);
+    assert!(matches!(refused, Err(PasteError::TooLarge)));
+}

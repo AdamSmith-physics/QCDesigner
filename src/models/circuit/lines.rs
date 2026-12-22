@@ -32,16 +32,39 @@ impl Circuit {
         }
     }
 
+    /// A barrier over the run of wires free on `boundary` that holds the marked
+    /// cell or the selected gate's top wire, else the first free run. `None`
+    /// when every wire is taken.
+    fn free_barrier(&self, boundary: usize) -> Option<LineKind> {
+        let rows = self.document.rows();
+        let mut free = vec![true; rows];
+        for line in self.document.lines().filter(|line| line.boundary() == boundary) {
+            line.wires(rows).for_each(|wire| free[wire] = false);
+        }
+        let wanted = self.editor.pending().map(|cell| cell.row).or_else(|| self.selected_gate().map(|gate| *gate.span().start()));
+        let first = match wanted.filter(|&wire| free.get(wire) == Some(&true)) {
+            Some(wire) => (0..wire).rev().take_while(|&above| free[above]).last().unwrap_or(wire),
+            None => free.iter().position(|&is_free| is_free)?,
+        };
+        let last = (first..rows).take_while(|&wire| free[wire]).last()?;
+        Some(LineKind::Barrier { first, last })
+    }
+
     /// Why a barrier or slice can't be added now, or `None` when it can.
     pub fn line_unavailable_reason(&self, barrier: bool) -> Option<&'static str> {
         let Some(boundary) = self.new_line_boundary() else { return Some(NO_PLACE) };
-        self.document.check_line(boundary, &self.new_line_kind(barrier), None).err().map(|_| BOUNDARY_TAKEN)
+        let kind = if barrier { self.free_barrier(boundary) } else { Some(self.new_line_kind(false)) };
+        let fits = kind.is_some_and(|kind| self.document.check_line(boundary, &kind, None).is_ok());
+        (!fits).then_some(BOUNDARY_TAKEN)
     }
 
-    /// Add a full-height barrier or an untitled slice and select it.
+    /// Add a barrier over the free wires or an untitled slice, and select it.
     pub fn add_line(&mut self, barrier: bool, cx: &mut App) {
         let Some(boundary) = self.new_line_boundary() else { return };
-        let kind = self.new_line_kind(barrier);
+        let Some(kind) = (if barrier { self.free_barrier(boundary) } else { Some(self.new_line_kind(false)) }) else {
+            self.operand_notice = Some(BOUNDARY_TAKEN.into());
+            return;
+        };
         let before = self.document.clone();
         match self.document.add_line(boundary, kind) {
             Ok(id) => {

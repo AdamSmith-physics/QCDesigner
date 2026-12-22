@@ -121,6 +121,60 @@ fn lines_copy_cut_paste_duplicate_and_delete_with_gates(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn duplicate_and_copy_paste_work_when_lines_open_and_close_the_circuit(cx: &mut gpui::TestAppContext) {
+    let _guard = lock_ids();
+    for barrier in [true, false] {
+        let circuit = fixture(cx);
+        circuit.update(cx, |circuit, cx| {
+            let mut document = CircuitDocument::new(3, 4).unwrap();
+            document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+            let kind = if barrier {
+                LineKind::Barrier { first: 0, last: 2 }
+            } else {
+                LineKind::Slice { title: "t".into(), latex: false }
+            };
+            document.add_line(0, kind.clone()).unwrap();
+            document.add_line(1, kind).unwrap();
+            circuit.replace_document(document, cx);
+            circuit.select_all();
+            one_step(circuit, cx, |c, cx| {
+                c.duplicate_selection(cx).unwrap();
+            });
+            assert_eq!(circuit.document().lines().count(), 4);
+            circuit.undo(cx);
+            circuit.select_all();
+            circuit.copy_selection().unwrap();
+            one_step(circuit, cx, |c, cx| {
+                c.paste_clipboard(cx).unwrap();
+            });
+            assert_eq!((circuit.document().gates().count(), circuit.document().lines().count()), (2, 4));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_new_barrier_takes_the_free_wires_of_a_partly_taken_boundary(cx: &mut gpui::TestAppContext) {
+    let _guard = lock_ids();
+    let circuit = fixture(cx);
+    circuit.update(cx, |circuit, cx| {
+        let mut document = CircuitDocument::new(5, 4).unwrap();
+        document.add_line(1, LineKind::Barrier { first: 2, last: 2 }).unwrap();
+        circuit.replace_document(document, cx);
+        let mut add = |circuit: &mut Circuit, row| {
+            circuit.click_empty_cell(Coordinate { row, column: 0 });
+            circuit.add_line(true, cx);
+            circuit.selected_line().unwrap().wires(5)
+        };
+        // The run holding the marked wire, then the first free run.
+        assert_eq!(add(circuit, 4), 3..=4);
+        assert_eq!(add(circuit, 2), 0..=1);
+        circuit.click_empty_cell(Coordinate { row: 0, column: 0 });
+        assert!(circuit.line_unavailable_reason(true).is_some(), "no wire is free");
+        assert!(circuit.line_unavailable_reason(false).is_some());
+    });
+}
+
+#[gpui::test]
 fn duplicates_and_pastes_land_just_right_of_the_selection(cx: &mut gpui::TestAppContext) {
     let _guard = lock_ids();
     let circuit = fixture(cx);

@@ -51,10 +51,19 @@ Lines are not gates: a separate list in `CircuitDocument` avoids making every ga
 - A boundary `b` lies between columns `b - 1` and `b`; 0 is before the first column. Lines share the gates' ID space, so one selection, clipboard and undo history serve both.
 - A gap that holds a line is at least 12 px (more for thick strokes); other gaps are unchanged. The whole gap is the line's hit area, so it never covers a gate. Barriers have long dashes and slices short ones.
 - Slice titles that would overlap are stacked on higher levels above the circuit, without moving columns. Quantikz places its own titles, so long neighbouring titles can overlap there.
+- A new barrier takes the whole free run of wires on its boundary: the run holding the marked cell or the selected gate's top wire, else the first. It is refused only when no wire is free.
+- A slice title whose LaTeX does not compile shows the error in red above its line, from the line rightwards.
+- Duplicate and paste look one column further when the block holds a line, so a block starting with a line can follow a circuit ending with one.
 - Changing the wire count keeps a full-height barrier full height and trims others. Removing every wire of a barrier is refused with a message.
 - Pasting: lines copied alone go on the boundary after the target column, as a new line does. A full-height barrier stays full height; a partial one moves with the block. A paste that would put two lines on one boundary and wire is refused.
 - Code export: the barriers on one boundary are one `barrier` statement, over the covered wires that have a qubit. On import each source statement gets its own boundary, so statements are never merged; this can leave an empty column between barriers.
 - Import: a barrier whose qubits cannot be read (slices, index sets) is left out with a note, as before. One inside a condition is kept unconditional, with a note. `barrier(label=...)` is noted. `measure_all` now brings the barrier Qiskit puts before it.
 - Quantikz has no barrier. One covering every wire that is ever quantum is written `\slice[style=black]{}`, which our own output's importer reads back as a barrier. A partial barrier is refused, naming the column and wire.
 - Quantikz import of a title mixing text and `$maths$` turns it into one LaTeX formula with `\text{..}`.
+- Barriers over classical-only wires are left out of OpenQASM and Qiskit exports, which have no qubit to name.
 
+### Known limitations
+
+- Each imported barrier statement takes its own boundary, so a source with many barriers can now exceed the grid limit and be refused where it was accepted before. This is accepted.
+- Quantikz draws a Reset's `\lstick` leftwards from its cell without reserving room, so a line just before a Reset runs through its label. The label can already overlap the gate before it without any line. Widening the column needs the label's typeset width, and another command would change what the importer reads, so the export is left as it is.
+- Quantikz places slice titles itself, so long neighbouring titles can overlap there.

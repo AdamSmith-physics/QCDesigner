@@ -670,7 +670,7 @@ impl Render for CircuitView {
                 let gap = render_settings.column_gap + line_extras[line.boundary()];
                 let (y_start, y_end) = line_y_range(&render_settings, &line.wires(num_rows));
                 let title = title_offsets.get(&line.id());
-                top_inset = top_inset.max(-y_start).max(title.map_or(0.0, |&(top, _)| -(y_start + top * zoom)));
+                top_inset = top_inset.max(-y_start).max(title.map_or(0.0, |title| -(y_start + title.top * zoom)));
                 let id = line.id();
                 let selected = circuit.is_selected(id);
                 // `cx` is borrowed by `circuit` here, so these reach the view weakly.
@@ -696,15 +696,20 @@ impl Render for CircuitView {
                 let dashes = dashes(line.is_barrier(), 0.0, y_end - y_start, zoom).into_iter().map(move |(from, to)| {
                     div().absolute().left(px((gap - thickness) / 2.0)).top(px(from)).w(px(thickness)).h(px(to - from)).bg(color)
                 });
-                let title = title.map(|&(top, size)| {
+                let title = title.map(|&lines::SliceTitle { top, size, error }| {
                     let (width, height) = (size.width * zoom, size.height * zoom);
-                    let content = if line.latex() {
+                    // An error starts at its line, so its first words stay in view.
+                    let left = if error { 0.0 } else { (gap - width) / 2.0 };
+                    let content = if error {
+                        div().w_full().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
+                            .child(circuit.latex_label(id).clone().into_any_element())
+                    } else if line.latex() {
                         div().child(circuit.latex_label(id).clone().into_any_element())
                     } else {
                         div().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
                             .line_height(px(height)).whitespace_nowrap().child(line.title().to_string())
                     };
-                    div().id(id.element_id("slice-title")).absolute().left(px((gap - width) / 2.0)).top(px(top * zoom))
+                    div().id(id.element_id("slice-title")).absolute().left(px(left)).top(px(top * zoom))
                         .w(px(width)).h(px(height)).flex().items_center().justify_center()
                         .text_color(color).cursor_pointer().on_click(click()).child(content)
                 });

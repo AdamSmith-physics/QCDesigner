@@ -286,7 +286,8 @@ impl Clipboard {
         row: usize,
         start_column: usize,
     ) -> Result<Pasted, PasteError> {
-        let last_column = document.used_columns().max(start_column);
+        // A block that starts with a line needs one more column when the circuit ends with one.
+        let last_column = document.used_columns().max(start_column) + usize::from(!self.lines.is_empty());
         let mut failure = None;
         // Occupancy is checked against the original first, so only a column that can
         // work costs a document copy.
