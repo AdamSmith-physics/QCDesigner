@@ -32,6 +32,9 @@ pub struct Gate {
     pub(super) connector_label: String,
     /// Measurement whose routed classical result controls this gate.
     pub(super) condition_source: Option<GateId>,
+    /// Controls added to a gate that has its own shape (see
+    /// [`GateType::can_take_controls`]), sorted. Never one of `operands`.
+    pub(super) controls: Vec<usize>,
     /// Wires whose control is open (acts on 0), sorted. Always a subset of
     /// [`Gate::control_wires`].
     pub(super) open_controls: Vec<usize>,
@@ -79,8 +82,22 @@ impl Gate {
 
     pub fn condition_open(&self) -> bool { self.condition_open }
 
-    /// The wires drawn as control dots, in operand order. Both ends of a CZ count.
-    pub fn control_wires(&self) -> &[usize] {
+    /// Controls added to the gate, apart from those that are part of it.
+    pub fn added_controls(&self) -> &[usize] { &self.controls }
+
+    /// The operands and then the added controls: every wire the gate acts on.
+    pub fn wires(&self) -> impl Iterator<Item = usize> + '_ {
+        self.operands.iter().chain(&self.controls).copied()
+    }
+
+    /// The wires drawn as control dots: those that are part of the gate, in
+    /// operand order (both ends of a CZ count), then the added ones.
+    pub fn control_wires(&self) -> Vec<usize> {
+        self.own_controls().iter().chain(&self.controls).copied().collect()
+    }
+
+    /// The controls that are operands.
+    fn own_controls(&self) -> &[usize] {
         let count = match self.operation {
             GateType::CNOT => self.control_count,
             GateType::ControlledPhase => 1,
@@ -99,7 +116,7 @@ impl Gate {
     /// gate's state follows the end; a CNOT's stays with its wire, and follows
     /// a control that moves to another wire.
     pub(super) fn open_controls_after(&self, operands: &[usize], control_count: usize) -> Vec<usize> {
-        let old = self.control_wires();
+        let old = self.own_controls();
         let mut open: Vec<usize> = if self.operation == GateType::CNOT {
             let new = &operands[..control_count.min(operands.len())];
             let added: Vec<usize> = new.iter().copied().filter(|wire| !old.contains(wire)).collect();
@@ -120,6 +137,7 @@ impl Gate {
                 .zip(operands)
                 .filter(|(wire, _)| self.is_open(**wire))
                 .map(|(_, &wire)| wire)
+                .chain(self.controls.iter().copied().filter(|&wire| self.is_open(wire)))
                 .collect()
         };
         open.sort_unstable();
@@ -200,7 +218,17 @@ impl Gate {
         Some((controls, control_count))
     }
 
+    /// Every wire the gate reaches: [`Gate::body_span`] and its added controls.
     pub fn span(&self) -> RangeInclusive<usize> {
+        let body = self.body_span();
+        match (self.controls.first(), self.controls.last()) {
+            (Some(&first), Some(&last)) => (*body.start()).min(first)..=(*body.end()).max(last),
+            _ => body,
+        }
+    }
+
+    /// The wires of the gate's own shape, without any added controls.
+    pub fn body_span(&self) -> RangeInclusive<usize> {
         // CircuitDocument accepts only gates with at least one operand.
         let mut top = *self.operands.iter().min().unwrap();
         let mut bottom = *self.operands.iter().max().unwrap();

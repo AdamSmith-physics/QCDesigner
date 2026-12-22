@@ -15,7 +15,7 @@ mod qasm;
 mod qiskit;
 mod quantikz;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{collections::BTreeMap, fmt};
 

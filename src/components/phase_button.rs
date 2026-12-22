@@ -16,7 +16,7 @@ use crate::utils::constants::gate_button as constants;
 pub fn cz_button(
     render_settings: RenderSettings,
     gate: &Gate,
-    hidden: Option<(f32, f32)>,
+    hidden: Vec<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -43,7 +43,7 @@ pub fn controlled_phase_button(
     render_settings: RenderSettings,
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
-    hidden: Option<(f32, f32)>,
+    hidden: Vec<(f32, f32)>,
     is_selected: bool,
     font_family: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -84,7 +84,7 @@ pub fn controlled_phase_button(
         let width = f32::from(bounds.size.width);
         let mut symbol = controlled_phase_symbol_of_width(&settings, [control, target], width).symbol
             .with_open(&[control], &open);
-        symbol.hidden = hidden;
+        symbol.hidden = hidden.clone();
         paint_cnot(window, bounds.origin, &symbol, constants::BUTTON_FG)
     })
 }

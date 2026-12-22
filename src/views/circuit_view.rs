@@ -442,7 +442,7 @@ impl Render for CircuitView {
         let mut gap_rows = vec![false; num_rows];
         for gate in document.gates() {
             if gate.operation().has_connection_style() && gate.connection_style() == crate::utils::ConnectionStyle::WireBreaks {
-                for row in gate.span() {
+                for row in gate.body_span() {
                     if !gate.operands().contains(&row) { gap_rows[row] = true; }
                 }
             }
@@ -503,15 +503,16 @@ impl Render for CircuitView {
                         let result_style = gate.result_style();
                         let condition_wire = document.condition_wire(gate);
                         let condition_open = gate.condition_open();
-                        let hidden = condition_wire.and_then(|wire| layout::condition_cut(&render_settings, gate, wire));
-                        let gate_span = gate.span();
+                        let hidden = layout::line_cuts(&render_settings, gate, condition_wire);
+                        let gate_span = gate.body_span();
                         let mut open_rings: Vec<(usize, f32)> = gate.open_controls().iter()
                             .map(|&wire| (wire, layout::CNOT_CONTROL_RADIUS_FRAC * render_settings.gate_size))
                             .collect();
                         if let Some(wire) = condition_wire.filter(|_| condition_open) {
                             open_rings.push((wire, layout::condition_radius(&render_settings)));
                         }
-                        let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
+                        let attached = !gate.added_controls().is_empty();
+                        let on_connector_click = (result_wire.or(condition_wire).is_some() || attached).then(|| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             if this.take_click_suppression() {
                                 return;
@@ -556,8 +557,8 @@ impl Render for CircuitView {
                             (Some(dest), _, Some(on_connector_click)) => {
                                 result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
                             }
-                            (_, Some(control), Some(on_connector_click)) => {
-                                feedback_connector_element(&render_settings, element, row * num_cols + col, gate, control, span.clone(), on_connector_click)
+                            (None, condition, Some(on_connector_click)) => {
+                                attachment_element(&render_settings, element, row * num_cols + col, gate, condition, span.clone(), Rc::new(on_connector_click))
                             }
                             _ => element,
                         };
@@ -986,32 +987,34 @@ impl Render for CircuitView {
 }
 
 
-/// Keep the gate in flow so its label determines the column width.
-fn feedback_connector_element(
+type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+/// A gate with what reaches beyond its own shape: added controls and the
+/// classical condition. Keep the gate in flow so its label determines the
+/// column width.
+fn attachment_element(
     settings: &crate::models::RenderSettings,
     gate: AnyElement,
     id: usize,
     gate_model: &crate::models::Gate,
-    control: usize,
+    condition_wire: Option<usize>,
     span: std::ops::RangeInclusive<usize>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_click: Rc<ClickHandler>,
 ) -> AnyElement {
     let pitch = layout::row_pitch(settings);
     let size = settings.gate_size;
-    let gate_top = (gate_model.span().start() - span.start()) as f32 * pitch;
-    let connector = layout::condition_connector(settings, gate_model, size / 2.0, *span.start(), control);
-    let hit = connector.hit_bounds;
-    let rail = |rail: layout::Rect| div().absolute()
-        .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
-        .w(px(rail.width)).h(px(rail.height)).bg(BUTTON_FG);
-
-    div().relative().flex_none().flex().flex_col()
-        .h(px(layout::span_height(settings, span.count())))
-        .pt(px(gate_top))
-        .child(gate)
-        .child(div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
+    let gate_top = (gate_model.body_span().start() - span.start()) as f32 * pitch;
+    let condition = condition_wire.map(|wire| {
+        let connector = layout::condition_connector(settings, gate_model, size / 2.0, *span.start(), wire);
+        let hit = connector.hit_bounds;
+        let rail = |rail: layout::Rect| div().absolute()
+            .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
+            .w(px(rail.width)).h(px(rail.height)).bg(BUTTON_FG);
+        let on_click = on_click.clone();
+        div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
             .child(div().id(("measurement-condition", id)).relative()
-                .w(px(hit.width)).h(px(hit.height)).cursor_pointer().on_click(on_click)
+                .w(px(hit.width)).h(px(hit.height)).cursor_pointer()
+                .on_click(move |event, window, cx| on_click(event, window, cx))
                 .children(connector.rails.into_iter().flatten().map(rail))
                 .child(div().absolute()
                     .left(px(connector.control.x - connector.radius - hit.x))
@@ -1021,7 +1024,43 @@ fn feedback_connector_element(
                         None => dot.bg(BUTTON_FG),
                         // Only a border, so nothing is painted inside the ring.
                         Some(stroke) => dot.border(px(stroke)).border_color(BUTTON_FG),
-                    }))))
+                    })))
+    });
+    // Painted like a CNOT's controls, so they snap to the wires in the same way.
+    let controls: Vec<AnyElement> = layout::control_geometries(settings, gate_model, size / 2.0, *span.start(), condition_wire)
+        .into_iter()
+        .enumerate()
+        .map(|(part, geometry)| {
+            let bounds = geometry.bounds;
+            let width = (2.0 * layout::CNOT_CONTROL_RADIUS_FRAC * size).max(settings.line_thickness).max(6.0);
+            let on_click = on_click.clone();
+            let symbol = canvas(
+                |_bounds, _window, _cx| {},
+                move |area, _state, window, _cx| {
+                    let centre = area.origin.x + area.size.width / 2.0;
+                    let origin = point(centre - px(size / 2.0), area.origin.y - px(bounds.y));
+                    crate::components::paint_cnot(window, origin, &geometry, BUTTON_FG);
+                },
+            ).absolute().top_0().left_0().right_0().bottom_0();
+            div().absolute().top(px(bounds.y)).left(px(0.0)).w_full().flex().justify_center()
+                .child(div().id(("added-control", id * 3 + part)).relative()
+                    .w(px(width)).h(px(bounds.height)).cursor_pointer()
+                    .on_click(move |event, window, cx| on_click(event, window, cx))
+                    .child(symbol))
+                .into_any_element()
+        })
+        .collect();
+    // A box covers the end of its control line; a symbol's line is drawn over
+    // it, so a crossing SWAP's blanking does not cut it.
+    let (under, over) = if gate_model.operation().is_symbol() { (Vec::new(), controls) } else { (controls, Vec::new()) };
+
+    div().relative().flex_none().flex().flex_col()
+        .h(px(layout::span_height(settings, span.count())))
+        .pt(px(gate_top))
+        .children(under)
+        .child(gate)
+        .children(over)
+        .children(condition)
         .into_any_element()
 }
 
@@ -1246,6 +1285,38 @@ mod tests {
         for zoom in [0.25, 2.0] {
             view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
             cx.run_until_parked();
+        }
+    }
+
+    /// The canvas and the settings panel draw added controls on every kind of
+    /// gate. A smoke test: pixels are not inspected.
+    #[gpui::test]
+    fn controlled_gates_draw_on_the_canvas_and_in_the_settings_panel(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        for (_, document) in crate::controls_tests::galleries() {
+            circuit.update(cx, |circuit, cx| {
+                circuit.replace_document(document, cx);
+                cx.notify();
+            });
+            settle(&view, cx);
+        }
+        let model = circuit.clone();
+        let (_settings, cx) = cx.add_window_view(|window, cx| crate::views::GateSettingsView::new(model, window, cx));
+        for (_, document) in crate::controls_tests::galleries() {
+            let ids: Vec<_> = document.gates().map(|gate| gate.id()).collect();
+            circuit.update(cx, |circuit, cx| {
+                circuit.replace_document(document, cx);
+                cx.notify();
+            });
+            for id in ids {
+                circuit.update(cx, |circuit, cx| {
+                    circuit.select_gate(id);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
         }
     }
 

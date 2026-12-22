@@ -89,6 +89,12 @@ pub enum PlacementError {
     /// A crossing SWAP has no line at a classical wire between its wires.
     CrossingSwapCondition,
     UsedMeasurementResult,
+    /// An added control is on a wire the gate already acts on.
+    ControlOnOperand,
+    /// The gate's box would cover an added control's wire.
+    CoveredControlWire,
+    /// A crossing SWAP has no line at a control's wire between its wires.
+    CrossingSwapControl,
 }
 
 /// Longest circuit name, in characters. Longer names are cut when set and rejected on load.
@@ -262,7 +268,7 @@ impl CircuitDocument {
         for gate in &self.gates {
             let reset = *gate.operation() == GateType::Reset;
             let own = reset.then_some(gate.id());
-            for &wire in gate.operands() {
+            for wire in gate.wires() {
                 match self.wire_state_ignoring(wire, gate.column(), own) {
                     WireState::Quantum => {}
                     WireState::Inactive if reset => {}
@@ -480,6 +486,7 @@ impl CircuitDocument {
             result_style: ResultStyle::default(),
             condition_source: None,
             connector_label: String::new(),
+            controls: Vec::new(),
             open_controls: Vec::new(),
             condition_open: false,
         };
@@ -518,7 +525,9 @@ impl CircuitDocument {
     /// Why SWAP `id` cannot be drawn in `style`, if it cannot.
     pub(crate) fn swap_style_blocker(&self, id: GateId, style: SwapStyle) -> Option<PlacementError> {
         let gate = self.gate(id).filter(|gate| *gate.operation() == GateType::Swap)?;
-        Self::condition_obstruction(gate.operation(), gate.operands(), style, self.condition_wire(gate)?)
+        gate.added_controls().iter()
+            .find_map(|&wire| Self::control_obstruction(gate.operation(), gate.operands(), style, wire))
+            .or_else(|| Self::condition_obstruction(gate.operation(), gate.operands(), style, self.condition_wire(gate)?))
     }
 
     /// Set a SWAP's display style. Ignored for other gates, and when the style
@@ -588,7 +597,7 @@ impl CircuitDocument {
 
     /// Why `wire` cannot be switched to `enabled` (classical or not), if it cannot.
     pub(crate) fn wire_classical_blocker(&self, wire: usize, enabled: bool) -> Option<&'static str> {
-        if enabled && self.gates.iter().any(|gate| gate.operands().contains(&wire)) {
+        if enabled && self.gates.iter().any(|gate| gate.wires().any(|used| used == wire)) {
             return Some("Remove the gates on this wire first.");
         }
         // Only a routed result that loses its classical state counts; a meter's
@@ -699,7 +708,7 @@ impl CircuitDocument {
             return Err(PlacementError::InvalidConditionSource);
         }
         let wire = source.result_wire().ok_or(PlacementError::InvalidConditionSource)?;
-        for &operand in target.operands() {
+        for operand in target.wires() {
             match self.wire_state(operand, target.column()) {
                 WireState::Quantum => {}
                 WireState::Classical => return Err(PlacementError::ClassicalWire),
@@ -708,6 +717,9 @@ impl CircuitDocument {
         }
         if let Some(error) = Self::condition_obstruction(target.operation(), target.operands(), target.swap_style(), wire) {
             return Err(error);
+        }
+        if target.added_controls().contains(&wire) {
+            return Err(PlacementError::Occupied);
         }
         let span = target.span();
         self.check_span(target.column(), wire.min(*span.start())..=wire.max(*span.end()), Some(target.id()))
@@ -747,6 +759,84 @@ impl CircuitDocument {
         Ok(())
     }
 
+    /// Why a gate on `operands` cannot have an added control on `wire`, if it
+    /// cannot. A wire between the gate's own wires needs the line that joins them.
+    fn control_obstruction(operation: &GateType, operands: &[usize], swap_style: SwapStyle, wire: usize) -> Option<PlacementError> {
+        if operands.contains(&wire) {
+            return Some(PlacementError::ControlOnOperand);
+        }
+        let between = (*operands.iter().min()?..=*operands.iter().max()?).contains(&wire);
+        match operation {
+            _ if !between => None,
+            GateType::CZ | GateType::ControlledPhase => None,
+            GateType::Swap => (swap_style == SwapStyle::Crossing).then_some(PlacementError::CrossingSwapControl),
+            _ => Some(PlacementError::CoveredControlWire),
+        }
+    }
+
+    /// Whether `gate`, moved to `operands`, can have `controls`: each on its own
+    /// quantum wire, drawable, and with room for the whole span.
+    fn check_controls_on(&self, gate: &Gate, operands: &[usize], controls: &[usize]) -> Result<(), PlacementError> {
+        if controls.is_empty() {
+            return Ok(());
+        }
+        if !gate.operation().can_take_controls() {
+            return Err(PlacementError::WrongOperandCount);
+        }
+        let mut seen = HashSet::with_capacity(controls.len());
+        for &wire in controls {
+            if wire >= self.rows {
+                return Err(PlacementError::OutsideGrid);
+            }
+            if !seen.insert(wire) {
+                return Err(PlacementError::RepeatedOperand);
+            }
+            if let Some(error) = Self::control_obstruction(gate.operation(), operands, gate.swap_style(), wire) {
+                return Err(error);
+            }
+            match self.wire_state(wire, gate.column()) {
+                WireState::Quantum => {}
+                WireState::Classical => return Err(PlacementError::ClassicalWire),
+                WireState::Inactive => return Err(PlacementError::InactiveWire),
+            }
+        }
+        let wires = || operands.iter().chain(controls).copied().chain(self.condition_wire(gate));
+        let top = wires().min().ok_or(PlacementError::WrongOperandCount)?;
+        let bottom = wires().max().ok_or(PlacementError::WrongOperandCount)?;
+        if self.condition_wire(gate).is_some_and(|wire| controls.contains(&wire)) {
+            return Err(PlacementError::Occupied);
+        }
+        self.check_span(gate.column(), top..=bottom, Some(gate.id()))
+    }
+
+    /// Validate a change of a gate's added controls without making it.
+    pub(crate) fn check_controls(&self, id: GateId, controls: &[usize]) -> Result<(), PlacementError> {
+        let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
+        self.check_controls_on(gate, gate.operands(), controls)
+    }
+
+    /// Replace a gate's added controls. A control that stays on its wire keeps
+    /// its open state, and so does a single one moved to another wire. A
+    /// rejected change leaves the gate unchanged.
+    pub(crate) fn set_controls(&mut self, id: GateId, mut controls: Vec<usize>) -> Result<(), PlacementError> {
+        self.check_controls(id, &controls)?;
+        controls.sort_unstable();
+        let gate = self.gate_mut(id).unwrap();
+        let removed: Vec<usize> = gate.controls.iter().copied().filter(|wire| !controls.contains(wire)).collect();
+        let added: Vec<usize> = controls.iter().copied().filter(|wire| !gate.controls.contains(wire)).collect();
+        for &wire in &removed {
+            if let Ok(position) = gate.open_controls.binary_search(&wire) {
+                gate.open_controls.remove(position);
+                if let ([_], [to]) = (removed.as_slice(), added.as_slice()) {
+                    gate.open_controls.push(*to);
+                    gate.open_controls.sort_unstable();
+                }
+            }
+        }
+        gate.controls = controls;
+        Ok(())
+    }
+
     /// Make the control of gate `id` on `wire` open or filled. Returns false
     /// and changes nothing when there is no control there or it already is.
     pub(crate) fn set_control_open(&mut self, id: GateId, wire: usize, open: bool) -> bool {
@@ -783,6 +873,7 @@ impl CircuitDocument {
     ) -> Result<(), PlacementError> {
         let gate = self.gate(id).ok_or(PlacementError::UnknownGate)?;
         self.validate(gate.operation(), gate.column, operands, control_count, Some(id))?;
+        self.check_controls_on(gate, operands, gate.added_controls())?;
         // Moving a gate may leave later gates, Resets or routed results on the wrong kind of wire.
         let mut moved = self.clone();
         moved.gate_mut(id).unwrap().operands = operands.to_vec();
@@ -800,6 +891,8 @@ impl CircuitDocument {
                     return Err(error);
                 }
             }
+            let top = gate.added_controls().iter().copied().fold(top, usize::min);
+            let bottom = gate.added_controls().iter().copied().fold(bottom, usize::max);
             self.check_span(gate.column(), top..=bottom, Some(id))?;
         }
         Ok(())
