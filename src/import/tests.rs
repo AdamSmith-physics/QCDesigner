@@ -582,7 +582,8 @@ fn a_hand_written_quantikz_figure_in_a_document() {
     );
     let labels: Vec<_> = imported.document.wire_labels().iter().map(|l| (l.text.as_str(), l.render_latex)).collect();
     assert_eq!(labels, [(r"\ket{0}", true), (r"\ket{0}", true), ("Bob", false)]);
-    assert!(imported.notes.iter().any(|note| note.contains("\\rstick")), "{:?}", imported.notes);
+    let ends: Vec<_> = imported.document.span_labels().iter().map(|l| (l.side, l.first, l.last, l.text.as_str())).collect();
+    assert_eq!(ends, [(crate::models::LabelSide::Right, 1, 1, "out")]);
 }
 
 #[test]
@@ -719,6 +720,8 @@ fn carried(document: &CircuitDocument) -> (Vec<(String, bool)>, Vec<String>) {
             (format!("{}|{}", label.text, label.render_latex && !label.text.is_empty()), label.classical)
         })
         .collect();
+    let spans = document.span_labels().iter().map(|label| format!("{label:?}"));
+    gates.extend(spans);
     (wires, gates)
 }
 
@@ -1835,4 +1838,112 @@ fn priority_notes_that_do_not_fit_are_reported() {
     let imported = ok(&format!("OPENQASM 2.0;\ninclude \"qelib1.inc\";\n{definitions}qreg q[1];\nh q[0];\n"), Format::OpenQasm);
     assert_eq!(imported.notes.len(), 9, "{:?}", imported.notes);
     assert_eq!(imported.notes.last().map(String::as_str), Some("More remarks were left out."));
+}
+
+#[test]
+fn right_hand_labels_and_braces_survive_quantikz() {
+    use crate::models::{LabelSide::{Left, Right}, WireLabel};
+    let mut d = CircuitDocument::new(6, 5).unwrap();
+    d.set_wire_classical(5, true);
+    d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+    let ended = d.place(GateType::Measurement, 1, vec![3], "M").unwrap();
+    d.set_meter_output(ended, MeterOutput::End);
+    d.set_wire_label(2, WireLabel { text: "plain".into(), render_latex: false, classical: false });
+    d.set_end_label(Left, 0, 1, r"|\beta\rangle", true, None).unwrap();
+    d.set_end_label(Left, 3, 5, "a & b", false, None).unwrap();
+    d.set_end_label(Right, 0, 0, "q_0", true, None).unwrap();
+    d.set_end_label(Right, 1, 2, "pair_1", false, None).unwrap();
+    d.set_end_label(Right, 3, 3, "gone", false, None).unwrap();
+    d.set_end_label(Right, 4, 5, r"\psi", true, None).unwrap();
+    round_trip("ends", &d);
+    // Labels alone, with no gates.
+    let mut bare = CircuitDocument::new(2, 3).unwrap();
+    bare.set_end_label(Left, 0, 1, "in", false, None).unwrap();
+    bare.set_end_label(Right, 0, 1, "out", false, None).unwrap();
+    round_trip("bare", &bare);
+}
+
+#[test]
+fn hand_written_end_labels_are_read_or_refused_and_never_dropped_silently() {
+    use crate::models::LabelSide::{Left, Right};
+    let spans = |imported: &Imported| -> Vec<_> {
+        imported.document.span_labels().iter().map(|l| (l.side, l.first, l.last, l.text.clone(), l.render_latex)).collect()
+    };
+    let read = ok("\\begin{quantikz}\n\\lstick[wires=2]{in} & \\gate{H} & \\rstick{$x$}\\\\\n & \\gate{X} & \\qw \\rstick[1]{y} &\n\\end{quantikz}", Format::Quantikz);
+    assert_eq!(spans(&read), [(Left, 0, 1, "in".into(), false), (Right, 0, 0, "x".into(), true), (Right, 1, 1, "y".into(), false)]);
+    assert!(read.notes.is_empty(), "{:?}", read.notes);
+
+    for brackets in ["none", "left", "right"] {
+        let noted = ok(&format!("\\begin{{quantikz}}\n\\gate{{H}} & \\rstick[2,brackets={brackets}]{{o}}\\\\\n & \n\\end{{quantikz}}"), Format::Quantikz);
+        assert_eq!(spans(&noted), [(Right, 0, 1, "o".into(), false)]);
+        assert!(has_note(&noted.notes, "brackets="), "{:?}", noted.notes);
+        assert!(!has_note(&noted.notes, "Styling"), "{:?}", noted.notes);
+    }
+    let default = ok("\\begin{quantikz}\n\\gate{H} & \\rstick[2,brackets=both]{o}\\\\\n & \n\\end{quantikz}", Format::Quantikz);
+    assert!(default.notes.is_empty(), "{:?}", default.notes);
+
+    let middle = ok("\\begin{quantikz}\n\\gate{H} & \\rstick{m} & \\gate{H}\n\\end{quantikz}", Format::Quantikz);
+    assert!(spans(&middle).is_empty());
+    assert!(has_note(&middle.notes, "middle of the circuit"), "{:?}", middle.notes);
+    let empty = ok("\\begin{quantikz}\n\\lstick[2]{} & \\gate{H}\\\\\n & \n\\end{quantikz}", Format::Quantikz);
+    assert!(has_note(&empty.notes, "no label text"), "{:?}", empty.notes);
+
+    for (body, line, about) in [
+        ("\\gate{H} & \\rstick[2]{a} & \\gate{H}\\\\\n & &", 2, "middle of the circuit"),
+        ("\\gate{H} & \\rstick[2]{a} \\\\\n & & \\gate{H}", 2, "middle of the circuit"),
+        ("\\gate{H} & \\lstick[2]{a} \\\\\n &", 2, "middle of the circuit"),
+        ("\\gate{H} & \\rstick[3]{a}\\\\\n &", 2, "past the last wire"),
+        ("\\lstick[3]{a} & \\gate{H}\\\\\n &", 2, "past the last wire"),
+        ("\\lstick[2]{a} & \\gate{H}\\\\\n\\lstick{b} &", 2, "same wire end"),
+        ("\\gate{H} & \\rstick[2]{a}\\\\\n & \\rstick{b}", 3, "same wire end"),
+        ("\\gate{H} & \\rstick{a}\\rstick{b}", 2, "share one cell"),
+    ] {
+        let found = error(&format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}"), Format::Quantikz);
+        let text = found.to_string();
+        assert!(text.contains(about) && text.contains(&format!("{line}")), "{body}: {text}");
+    }
+}
+
+#[test]
+fn end_labels_crossed_or_covered_from_another_row_are_in_mid_circuit() {
+    let quantikz = |body: &str| format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}");
+    // A single label is noted as ignored.
+    for body in [
+        "\\gate{H} & & \\gate[2]{U} & \\\\\n\\gate{H} & \\rstick{mid} & &",
+        "\\gate{H} & & \\ctrl{1} & \\\\\n\\gate{H} & \\rstick{mid} & \\targ{} &",
+        "& & \\ctrl{2} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n & & \\targ{} &",
+        "& & \\swap{2} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n & & \\targX{} &",
+        "& \\ctrl{2} & \\\\\n\\gate{H} & \\rstick{mid} & \\\\\n & \\targ{} &",
+        "& & \\meter{}\\wire[d][2]{c} & \\\\\n\\gate{H} & \\rstick{mid} & & \\\\\n\\setwiretype{c} & & &",
+    ] {
+        let read = ok(&quantikz(body), Format::Quantikz);
+        assert!(read.document.span_labels().is_empty(), "{body}");
+        assert!(has_note(&read.notes, "middle of the circuit"), "{body}: {:?}", read.notes);
+    }
+    // A label on several wires is refused.
+    for body in [
+        "\\gate{H} & & \\gate[3]{U} & \\\\\n\\gate{H} & \\rstick[2]{mid} & & \\\\\n & & &",
+        "& & \\ctrl{3} & \\\\\n & \\rstick[2]{mid} & & \\\\\n & & & \\\\\n & & \\targ{} &",
+        "\\gate{H} & \\lstick[2]{mid} & \\\\\n & & \\gate{H}",
+    ] {
+        let found = error(&quantikz(body), Format::Quantikz).to_string();
+        assert!(found.contains("middle of the circuit"), "{body}: {found}");
+    }
+    // A line crossing in the label's own column leaves it at the end when no
+    // labelled row goes on.
+    for (body, labels) in [
+        ("\\lstick{a} & \\ctrl{2}\\rstick{x} \\\\\n\\lstick{b} & \\rstick{y} \\\\\n\\lstick{c} & \\targ{}\\rstick{z}", 3),
+        ("\\lstick{a} & \\gate{H} & \\ctrl{3}\\rstick{x} \\\\\n\\lstick{b} & \\gate{H} & \\rstick[2]{pair} \\\\\n\\lstick{c} & \\gate{H} & \\\\\n\\lstick{d} & & \\targ{}\\rstick{z}", 3),
+    ] {
+        let read = ok(&quantikz(body), Format::Quantikz);
+        assert_eq!(read.document.span_labels().len(), labels, "{body}: {:?}", read.notes);
+        assert!(!has_note(&read.notes, "middle of the circuit"), "{body}: {:?}", read.notes);
+    }
+    // A brace in the first column under a line from above is kept, as a single
+    // \lstick there is.
+    let read = ok(&quantikz("\\ctrl{3} & \\gate{H} & \\\\\n\\lstick[2]{pair} & \\gate{H} & \\\\\n & \\gate{H} & \\\\\n\\targ{} & &"), Format::Quantikz);
+    assert_eq!(read.document.span_labels().len(), 1);
+    // Lines and boxes before a label, or ending beside it, leave it at the end.
+    let read = ok(&quantikz("\\gate[2]{U} & \\ctrl{1} & \\rstick[2]{out}\\\\\n & \\targ{} &"), Format::Quantikz);
+    assert_eq!(read.document.span_labels().len(), 1);
 }

@@ -119,10 +119,10 @@ impl RootView {
 
         let settings_for_wire_edit = circuit_settings_view.clone();
         cx.observe_in(&circuit_view, window, move |this, view, window, cx| {
-            let wire = view.update(cx, |view, _| view.take_wire_edit_request());
-            let Some(wire) = wire else { return; };
+            let request = view.update(cx, |view, _| view.take_wire_edit_request());
+            let Some((side, wire)) = request else { return; };
             this.active_tab_ix = 1;
-            settings_for_wire_edit.update(cx, |settings, cx| settings.select_wire_for_edit(wire, window, cx));
+            settings_for_wire_edit.update(cx, |settings, cx| settings.select_wire_for_edit(side, wire, window, cx));
             settings_for_wire_edit.update(cx, |settings, cx| settings.request_wire_label_focus(cx));
             cx.notify();
         }).detach();

@@ -6,6 +6,7 @@ use gpui_kit::component::{Disableable, Selectable};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::searchable_list::{SearchableGroup, SearchableListDelegate, SearchableListItem, SearchableVec};
 use gpui_kit::prelude::FluentBuilder;
+use crate::models::LabelSide;
 use crate::{fonts, models::Circuit};
 use crate::utils::dimensions;
 
@@ -131,6 +132,16 @@ fn math_font_choices(saved: &str) -> (Vec<FontChoice>, String) {
     (choices, fonts::math_font(saved).family.to_string())
 }
 
+/// What the label input was last filled from.
+#[derive(Clone, PartialEq)]
+struct LabelTarget {
+    side: LabelSide,
+    first: usize,
+    last: usize,
+    text: String,
+    latex: bool,
+}
+
 /// View for editing global circuit properties (row count, etc.).
 pub struct CircuitSettingsView {
     // Models
@@ -149,9 +160,15 @@ pub struct CircuitSettingsView {
     math_font_select: Entity<SelectState<SearchableVec<FontChoice>>>,
     /// Families for the text font chooser, read once when the view is built.
     font_families: fonts::ChooserFamilies,
+    /// The side of the wires whose labels the panel edits.
+    label_side: LabelSide,
     selected_wire: usize,
+    /// The wires of the label being edited: several make a brace.
+    label_wires: (usize, usize),
+    /// Why the range could not be changed, until the next selection.
+    range_notice: Option<String>,
     wire_latex: bool,
-    wire_synced: Option<(usize, String, bool)>,
+    wire_synced: Option<LabelTarget>,
     /// Set by a wire-label click; consumed by the next render of this view,
     /// which only runs once the view is mounted in the visible tab.
     pending_wire_focus: bool,
@@ -277,9 +294,12 @@ impl CircuitSettingsView {
             text_font_select,
             math_font_select,
             font_families,
+            label_side: LabelSide::Left,
             selected_wire: 0,
+            label_wires: (0, 0),
+            range_notice: None,
             wire_latex: initial_wire_label.render_latex,
-            wire_synced: Some((0, initial_wire_label.text, initial_wire_label.render_latex)),
+            wire_synced: Some(LabelTarget { side: LabelSide::Left, first: 0, last: 0, text: initial_wire_label.text, latex: initial_wire_label.render_latex }),
             pending_wire_focus: false,
             _subscriptions: _subscriptions,
         }
@@ -299,6 +319,7 @@ impl CircuitSettingsView {
         }
         self.sync_text_font(window, cx);
         self.sync_math_font(window, cx);
+        self.range_notice = None;
     }
 
     /// Shows the document's math font, which undo, redo and opening a project can change.
@@ -377,9 +398,51 @@ impl CircuitSettingsView {
         });
     }
 
-    pub(crate) fn select_wire_for_edit(&mut self, wire: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_wire_for_edit(&mut self, side: LabelSide, wire: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_wire_label(window, cx);
+        self.label_side = side;
         self.selected_wire = wire;
+        self.label_wires = (wire, wire);
+        self.range_notice = None;
+        self.update_wire_label(window, cx);
+        cx.notify();
+    }
+
+    /// Take `first..=last` as the label's wires, keeping the chosen wire in them.
+    fn set_range(&mut self, first: usize, last: usize) {
+        self.label_wires = (first, last);
+        self.selected_wire = self.selected_wire.clamp(first, last);
+    }
+
+    /// Stretch or shrink the label being edited to end at `last`. An existing
+    /// label changes at once; otherwise this chooses where the next one goes.
+    fn set_last_wire(&mut self, last: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_wire_label(window, cx);
+        self.range_notice = None;
+        let side = self.label_side;
+        let (first, old_last) = self.label_wires;
+        let document = self.circuit.read(cx).document();
+        if last < first || last >= document.rows() || last == old_last {
+            return;
+        }
+        match document.end_label(side, first).filter(|label| label.first == first && label.last == old_last) {
+            Some(label) => {
+                let result = self.circuit.update(cx, |circuit, cx| {
+                    let result = circuit.set_end_label(side, first, last, &label.text, label.render_latex, Some(first));
+                    circuit.commit_edit();
+                    cx.notify();
+                    result
+                });
+                match result {
+                    Ok(()) => self.set_range(first, last),
+                    Err(reason) => self.range_notice = Some(reason),
+                }
+            }
+            None => match document.end_label_blocker(side, first, last, None) {
+                Some(reason) => self.range_notice = Some(reason),
+                None => self.set_range(first, last),
+            },
+        }
         self.update_wire_label(window, cx);
         cx.notify();
     }
@@ -390,21 +453,32 @@ impl CircuitSettingsView {
     }
 
     pub(crate) fn commit_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((wire, baseline_text, baseline_latex)) = self.wire_synced.clone() else { return };
+        let Some(baseline) = self.wire_synced.clone() else { return };
         let text = self.wire_label_input.read(cx).value().to_string();
         let render_latex = self.wire_latex;
-        if text == baseline_text && render_latex == baseline_latex { return; }
-        let model_label = self.circuit.read(cx).document().wire_label(wire).cloned();
-        if model_label.as_ref().is_none_or(|label| label.text != baseline_text || label.render_latex != baseline_latex) {
+        if text == baseline.text && render_latex == baseline.latex { return; }
+        let LabelTarget { side, first, last, .. } = baseline;
+        let document = self.circuit.read(cx).document();
+        let model = document.end_label(side, first);
+        let unchanged = match &model {
+            Some(label) => label.first == first && label.last == last && label.text == baseline.text && label.render_latex == baseline.latex,
+            None => baseline.text.is_empty() && document.end_label_blocker(side, first, last, None).is_none(),
+        };
+        if !unchanged {
             self.update_wire_label(window, cx);
             return;
         }
-        self.circuit.update(cx, |circuit, cx| {
-            circuit.set_wire_label(wire, text.clone(), render_latex);
+        let replacing = model.map(|label| label.first);
+        let result = self.circuit.update(cx, |circuit, cx| {
+            let result = circuit.set_end_label(side, first, last, &text, render_latex, replacing);
             circuit.commit_edit();
             cx.notify();
+            result
         });
-        self.wire_synced = Some((wire, text, render_latex));
+        match result {
+            Ok(()) => self.wire_synced = Some(LabelTarget { side, first, last, text, latex: render_latex }),
+            Err(reason) => self.range_notice = Some(reason),
+        }
     }
 
     fn on_wire_label_event(&mut self, state: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,15 +490,52 @@ impl CircuitSettingsView {
     }
 
     fn update_wire_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.circuit.read(cx).document().rows();
+        let document = self.circuit.read(cx).document();
+        let rows = document.rows();
         if rows == 0 { return; }
+        let side = self.label_side;
         self.selected_wire = self.selected_wire.min(rows - 1);
-        let label = self.circuit.read(cx).document().wire_label(self.selected_wire).cloned().unwrap_or_default();
-        let next = (self.selected_wire, label.text, label.render_latex);
+        // A label over the chosen wire sets the range; a range that another
+        // label has since moved into falls back to the one wire.
+        let existing = document.end_label(side, self.selected_wire);
+        let (first, last) = self.label_wires;
+        let last = last.min(rows - 1);
+        let mut existing = existing;
+        // A label that has shrunk (by undo) from under the chosen wire keeps the panel.
+        if existing.is_none() && (first..=last).contains(&self.selected_wire)
+            && self.wire_synced.as_ref().is_some_and(|target| (target.side, target.first) == (side, first) && !target.text.is_empty())
+        {
+            existing = document.end_label(side, first).filter(|label| label.first == first);
+            if let Some(label) = &existing {
+                self.selected_wire = self.selected_wire.min(label.last);
+            }
+        }
+        self.label_wires = match &existing {
+            Some(label) => (label.first, label.last),
+            None if (first..=last).contains(&self.selected_wire) && document.end_label_blocker(side, first, last, None).is_none() => (first, last),
+            None => (self.selected_wire, self.selected_wire),
+        };
+        let (first, last) = self.label_wires;
+        let (text, latex) = match existing {
+            Some(label) => (label.text, label.render_latex),
+            None => {
+                // With no label yet, the LaTeX choice stays with the range's first
+                // wire as the range changes. A wire alone keeps its own.
+                let synced = self.wire_synced.as_ref()
+                    .filter(|target| (target.side, target.first) == (side, first) && target.text.is_empty());
+                let alone = side == LabelSide::Left && first == last;
+                let latex = match synced {
+                    Some(target) if !(alone && target.last == first) => self.wire_latex,
+                    _ => alone && document.wire_label(first).is_some_and(|plain| plain.render_latex),
+                };
+                (String::new(), latex)
+            }
+        };
+        let next = LabelTarget { side, first, last, text, latex };
         if self.wire_synced.as_ref() == Some(&next) { return; }
         self.wire_synced = Some(next.clone());
-        self.wire_latex = next.2;
-        self.wire_label_input.update(cx, |input, cx| input.set_value(next.1, window, cx));
+        self.wire_latex = next.latex;
+        self.wire_label_input.update(cx, |input, cx| input.set_value(next.text, window, cx));
     }
 
     /// Reacts to text changes and Enter key in the row-count input.
@@ -582,6 +693,12 @@ impl Render for CircuitSettingsView {
         let notice = self.circuit.read(cx).resize_notice().cloned();
         let classical = self.circuit.read(cx).document().wire_label(self.selected_wire).is_some_and(|label| label.classical);
         let classical_blocker = self.circuit.read(cx).wire_classical_disabled_reason(self.selected_wire, !classical);
+        let rows = self.circuit.read(cx).document().rows();
+        let side = self.label_side;
+        let (first, last) = self.label_wires;
+        let range = if first == last { format!("Wire {first}") } else { format!("Wires {first} to {last} (brace)") };
+        let range_note = self.range_notice.clone();
+        let classical_name = if first == last { "Classical wire".to_string() } else { format!("Classical wire {}", self.selected_wire) };
         let text_font = render_settings_font(self.circuit.read(cx));
         let font_notice = fonts::fallback_notice(&text_font, fonts::available(&text_font, &cx.text_system()));
         let math_font = self.circuit.read(cx).document().math_font().to_string();
@@ -610,12 +727,29 @@ impl Render for CircuitSettingsView {
             }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().child("Wire labels"))
-            .child(div().id("wire-label-grid").w_full().min_w_0().flex().flex_wrap().gap_0p5().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
-                Button::new(("wire-label", wire)).small().compact().outline().w(px(26.)).h(px(22.)).flex_none().label(wire.to_string()).selected(wire == self.selected_wire).on_click(cx.listener(move |this, _, window, cx| { this.commit_wire_label(window, cx); this.selected_wire = wire; this.update_wire_label(window, cx); cx.notify(); }))
+            .child(h_flex().w_full().gap_1().children([(LabelSide::Left, "Left"), (LabelSide::Right, "Right")].map(|(choice, name)| {
+                Button::new(("label-side", choice as usize)).small().compact().outline().label(name).selected(side == choice)
+                    .on_click(cx.listener(move |this, _, window, cx| { this.select_wire_for_edit(choice, this.selected_wire, window, cx); }))
             })))
+            .child(div().id("wire-label-grid").w_full().min_w_0().flex().flex_wrap().gap_0p5().children((0..self.circuit.read(cx).document().rows()).map(|wire| {
+                Button::new(("wire-label", wire)).small().compact().outline().w(px(26.)).h(px(22.)).flex_none().label(wire.to_string()).selected((first..=last).contains(&wire)).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // Shift-click stretches the range to the clicked wire.
+                    if event.modifiers().shift && wire > this.label_wires.0 {
+                        this.set_last_wire(wire, window, cx);
+                    } else {
+                        this.select_wire_for_edit(this.label_side, wire, window, cx);
+                    }
+                }))
+            })))
+            .child(h_flex().w_full().justify_between().items_center().child(range).child(h_flex().gap_1()
+                .child(Button::new("label-range-shrink").small().compact().outline().w(px(26.)).label("\u{2212}").disabled(last == first)
+                    .on_click(cx.listener(|this, _, window, cx| { this.set_last_wire(this.label_wires.1.saturating_sub(1), window, cx); })))
+                .child(Button::new("label-range-grow").small().compact().outline().w(px(26.)).label("+").disabled(last + 1 >= rows)
+                    .on_click(cx.listener(|this, _, window, cx| { this.set_last_wire(this.label_wires.1 + 1, window, cx); })))))
+            .children(range_note.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
             .child(h_flex().w_full().child(Input::new(&self.wire_label_input).cleanable(true)))
             .child(h_flex().w_full().justify_between().items_center().child("Render as LaTeX").child(Switch::new("wire-render-latex").small().checked(self.wire_latex).on_click(cx.listener(|this, checked: &bool, window, cx| { this.wire_latex = *checked; this.commit_wire_label(window, cx); this.update_wire_label(window, cx); cx.notify(); }))))
-            .child(h_flex().w_full().justify_between().items_center().child("Classical wire").child(Switch::new("wire-classical").small().checked(classical).disabled(classical_blocker.is_some()).when_some(classical_blocker.clone(), |switch, reason| switch.tooltip(reason)).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
+            .child(h_flex().w_full().justify_between().items_center().child(classical_name).child(Switch::new("wire-classical").small().checked(classical).disabled(classical_blocker.is_some()).when_some(classical_blocker.clone(), |switch, reason| switch.tooltip(reason)).on_click(cx.listener(|this, checked: &bool, _, cx| { let wire = this.selected_wire; let enabled = *checked; this.circuit.update(cx, |c, cx| { c.set_wire_classical(wire, enabled); cx.notify(); }); }))))
             .children(classical_blocker.map(|reason| div().w_full().text_sm().text_color(cx.theme().muted_foreground).child(reason)))
             .child(Separator::horizontal().w_full().pt_2())
             .child(h_flex().w_full().justify_start().child("Text font"))
@@ -744,5 +878,133 @@ mod tests {
         let (choices, selected) = math_font_choices("Cambria Math");
         assert_eq!(selected, fonts::DEFAULT_MATH_FAMILY);
         assert_eq!(choices.len(), fonts::math_fonts().len(), "no extra not-installed item");
+    }
+
+    #[gpui::test]
+    fn the_panel_adds_resizes_and_removes_braces_on_either_side(cx: &mut gpui::TestAppContext) {
+        use crate::models::{Circuit, LabelSide::{Left, Right}};
+        use gpui::AppContext as _;
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let circuit = cx.new(|_| Circuit::default());
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitSettingsView::new(circuit.clone(), window, cx));
+        circuit.update(cx, |circuit, cx| { circuit.set_rows(4); cx.notify(); });
+        let spans = |cx: &mut gpui::VisualTestContext| -> Vec<_> {
+            circuit.read_with(cx, |circuit, _| circuit.document().span_labels().iter().map(|l| (l.side, l.first, l.last, l.text.clone(), l.render_latex)).collect())
+        };
+        let type_text = |cx: &mut gpui::VisualTestContext, text: &str| {
+            view.update_in(cx, |view, window, cx| {
+                view.wire_label_input.update(cx, |input, cx| input.set_value(text.to_string(), window, cx));
+                view.commit_wire_label(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        // Choose wires 1 to 2 on the right, ask for LaTeX, then type.
+        view.update_in(cx, |view, window, cx| {
+            view.select_wire_for_edit(Right, 1, window, cx);
+            view.set_last_wire(2, window, cx);
+            view.wire_latex = true;
+            view.commit_wire_label(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.wire_latex && view.label_wires == (1, 2)));
+        type_text(cx, "out");
+        assert_eq!(spans(cx), [(Right, 1, 2, "out".to_string(), true)]);
+        // Clicking any wire of the brace opens the whole of it.
+        view.update_in(cx, |view, window, cx| view.select_wire_for_edit(Right, 2, window, cx));
+        assert!(view.read_with(cx, |view, cx| view.label_wires == (1, 2) && view.wire_label_input.read(cx).value() == "out"));
+        view.update_in(cx, |view, window, cx| view.set_last_wire(3, window, cx));
+        assert_eq!(spans(cx), [(Right, 1, 3, "out".to_string(), true)]);
+        view.update_in(cx, |view, window, cx| view.set_last_wire(1, window, cx));
+        assert_eq!(spans(cx), [(Right, 1, 1, "out".to_string(), true)]);
+        // The range cannot take in another label.
+        view.update_in(cx, |view, window, cx| {
+            view.select_wire_for_edit(Right, 0, window, cx);
+            view.set_last_wire(2, window, cx);
+        });
+        assert!(view.read_with(cx, |view, _| view.label_wires == (0, 0) && view.range_notice.as_ref().is_some_and(|reason| reason.contains("Wire 1"))));
+        assert_eq!(spans(cx).len(), 1);
+        cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        // Emptying the text removes the label.
+        view.update_in(cx, |view, window, cx| view.select_wire_for_edit(Right, 1, window, cx));
+        type_text(cx, "");
+        assert!(spans(cx).is_empty());
+        // A plain left label stretched into a brace keeps its text, and undoes in one step.
+        view.update_in(cx, |view, window, cx| view.select_wire_for_edit(Left, 0, window, cx));
+        type_text(cx, "reg");
+        view.update_in(cx, |view, window, cx| view.set_last_wire(1, window, cx));
+        cx.run_until_parked();
+        assert_eq!(spans(cx), [(Left, 0, 1, "reg".to_string(), false)]);
+        circuit.update(cx, |circuit, cx| { circuit.undo(cx); cx.notify(); });
+        cx.run_until_parked();
+        assert!(spans(cx).is_empty());
+        assert!(view.read_with(cx, |view, cx| view.label_wires == (0, 0) && view.wire_label_input.read(cx).value() == "reg"));
+    }
+
+    #[gpui::test]
+    fn the_panel_follows_a_shrunk_brace_keeps_latex_and_explains_refusals(cx: &mut gpui::TestAppContext) {
+        use crate::models::{Circuit, LabelSide::{Left, Right}};
+        use gpui::AppContext as _;
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let circuit = cx.new(|_| Circuit::default());
+        let (view, cx) = cx.add_window_view(|window, cx| super::CircuitSettingsView::new(circuit.clone(), window, cx));
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_rows(4);
+            circuit.set_end_label(Right, 0, 2, "out", false, None).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| {
+            (view.selected_wire, view.label_wires, view.wire_label_input.read(cx).value().to_string())
+        });
+        // Shrinking a brace with its last wire chosen stays on the brace.
+        view.update_in(cx, |view, window, cx| {
+            view.select_wire_for_edit(Right, 2, window, cx);
+            view.selected_wire = 2;
+            view.set_last_wire(1, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(state(cx), (1, (0, 1), "out".to_string()));
+        view.update_in(cx, |view, window, cx| view.set_last_wire(0, window, cx));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, (0, 0), "out".to_string()));
+        // So does undoing a stretch.
+        view.update_in(cx, |view, window, cx| {
+            view.set_last_wire(2, window, cx);
+            view.selected_wire = 2;
+        });
+        cx.run_until_parked();
+        circuit.update(cx, |circuit, cx| { circuit.undo(cx); cx.notify(); });
+        cx.run_until_parked();
+        assert_eq!(state(cx), (0, (0, 0), "out".to_string()));
+        // Shrinking a range with no label yet keeps it shrunk.
+        view.update_in(cx, |view, window, cx| {
+            view.select_wire_for_edit(Left, 1, window, cx);
+            view.set_last_wire(3, window, cx);
+            view.selected_wire = 3;
+            view.set_last_wire(2, window, cx);
+        });
+        assert_eq!(state(cx), (2, (1, 2), String::new()));
+        // "Render as LaTeX" chosen before any text stays through + and -.
+        view.update_in(cx, |view, window, cx| {
+            view.select_wire_for_edit(Left, 0, window, cx);
+            view.wire_latex = true;
+            view.commit_wire_label(window, cx);
+        });
+        cx.run_until_parked();
+        for last in [1, 2, 0, 1] {
+            view.update_in(cx, |view, window, cx| view.set_last_wire(last, window, cx));
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |view, _| view.wire_latex), "range to {last}");
+        }
+        // A refusal is explained only once it has been tried.
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_end_label(Left, 3, 3, "a", false, None).unwrap();
+            cx.notify();
+        });
+        view.update_in(cx, |view, window, cx| view.select_wire_for_edit(Left, 2, window, cx));
+        assert!(view.read_with(cx, |view, _| view.range_notice.is_none()));
+        view.update_in(cx, |view, window, cx| view.set_last_wire(3, window, cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.range_notice.as_ref().is_some_and(|reason| reason.contains("Wire 3"))));
     }
 }

@@ -285,11 +285,11 @@ fn project_files_keep_controls_from_version_16() {
     let _guard = lock_ids();
     for (name, document) in galleries() {
         let json = serde_json::to_string(&Project::capture(&document)).unwrap();
-        assert!(json.contains("\"version\":17"), "{name}");
+        assert!(json.contains("\"version\":18"), "{name}");
         let loaded = serde_json::from_str::<Project>(&json).unwrap().into_document().unwrap();
         assert_eq!(meaning(&loaded), meaning(&document), "{name}");
         assert_eq!(serde_json::to_string(&Project::capture(&loaded)).unwrap(), json, "{name}");
-        let old = json.replace("\"version\":17", "\"version\":15");
+        let old = json.replace("\"version\":18", "\"version\":15");
         let error = serde_json::from_str::<Project>(&old).unwrap().into_document().unwrap_err();
         assert!(error.to_string().contains("needs project version 16"), "{name}: {error}");
     }

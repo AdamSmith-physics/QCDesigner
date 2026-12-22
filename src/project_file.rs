@@ -41,7 +41,9 @@ const CONDITION_ANY_GATE_VERSION: u32 = 15;
 const CONTROLS_VERSION: u32 = 16;
 /// Barriers and slices. Version 17 adds `lines`.
 const LINE_VERSION: u32 = 17;
-const VERSION: u32 = LINE_VERSION;
+/// Right-hand wire labels and braces. Version 18 adds `span_labels`.
+const SPAN_LABEL_VERSION: u32 = 18;
+const VERSION: u32 = SPAN_LABEL_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -63,6 +65,9 @@ pub(crate) struct Project {
     gates: Vec<ProjectGate>,
     #[serde(default)]
     wire_labels: Vec<crate::models::WireLabel>,
+    /// Right-hand labels and braces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    span_labels: Vec<crate::models::SpanLabel>,
     /// Barriers and slices. Omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<ProjectLine>,
@@ -148,6 +153,7 @@ impl Project {
             text_font: document.text_font().to_string(),
             math_font: document.math_font().to_string(),
             wire_labels: document.wire_labels().to_vec(),
+            span_labels: document.span_labels().to_vec(),
             lines: document
                 .lines()
                 .map(|line| match line.kind().clone() {
@@ -413,6 +419,15 @@ impl Project {
             ensure!(document.load_wire_labels(self.wire_labels), "Wire label count must match the number of wires");
         }
         if self.version < CLASSICAL_VERSION { for wire in 0..document.rows() { document.set_wire_classical(wire, false); } }
+        ensure!(self.span_labels.is_empty() || self.version >= SPAN_LABEL_VERSION, "span_labels need project version {SPAN_LABEL_VERSION}");
+        for (index, label) in self.span_labels.iter().enumerate() {
+            let number = index + 1;
+            ensure!(!label.text.trim().is_empty(), "Invalid span label {number}: it has no text");
+            ensure!(label.side == crate::models::LabelSide::Right || label.first < label.last,
+                "Invalid span label {number}: a left-hand brace needs two wires");
+            document.set_end_label(label.side, label.first, label.last, &label.text, label.render_latex, None)
+                .map_err(|reason| anyhow::anyhow!("Invalid span label {number}: {reason}"))?;
+        }
         // Routing is checked as an edit: destinations must be classical in their column.
         document.set_lenient(false);
         // Added controls and routes go in only once every gate is placed, so the
@@ -1683,5 +1698,45 @@ mod tests {
         old["version"] = serde_json::json!(14);
         let error = Project::from_bytes(&serde_json::to_vec(&old).unwrap()).unwrap_err();
         assert!(format!("{error:#}").contains("needs project version 15"), "{error:#}");
+    }
+
+    #[test]
+    fn span_labels_round_trip_from_version_eighteen() {
+        let _guard = lock_ids();
+        use crate::models::LabelSide;
+        let mut document = CircuitDocument::new(3, 3).unwrap();
+        document.set_end_label(LabelSide::Left, 0, 1, "in", false, None).unwrap();
+        document.set_end_label(LabelSide::Right, 1, 2, r"\psi", true, None).unwrap();
+        document.set_end_label(LabelSide::Right, 0, 0, "out", false, None).unwrap();
+        let project = Project::capture(&document);
+        let stored = serde_json::to_value(&project).unwrap();
+        assert_eq!(stored["version"], 18);
+        let read = |value: &serde_json::Value| Project::from_bytes(&serde_json::to_vec(value).unwrap());
+        assert_eq!(Project::capture(&read(&stored).unwrap()), project);
+
+        let mut early = stored.clone();
+        early["version"] = serde_json::json!(CONDITION_ANY_GATE_VERSION);
+        let error = read(&early).unwrap_err();
+        assert!(error.to_string().contains("need project version 18"), "{error:#}");
+
+        // Without these labels nothing is written, and older files load unchanged.
+        let mut plain = serde_json::to_value(Project::capture(&CircuitDocument::default())).unwrap();
+        assert!(plain.get("span_labels").is_none());
+        plain["version"] = serde_json::json!(CONDITION_ANY_GATE_VERSION);
+        assert!(read(&plain).unwrap().span_labels().is_empty());
+
+        for (field, value) in [("last", serde_json::json!(3)), ("first", serde_json::json!(2)), ("text", serde_json::json!(" "))] {
+            let mut damaged = stored.clone();
+            damaged["span_labels"][0][field] = value;
+            assert!(read(&damaged).unwrap_err().to_string().contains("Invalid span label"), "{field}");
+        }
+        // Two labels on one wire end, and a brace over a plain label.
+        let mut twice = stored.clone();
+        let copy = twice["span_labels"][0].clone();
+        twice["span_labels"].as_array_mut().unwrap().push(copy);
+        assert!(read(&twice).unwrap_err().to_string().contains("already has"));
+        let mut over = stored;
+        over["wire_labels"][0]["text"] = serde_json::json!("q");
+        assert!(read(&over).unwrap_err().to_string().contains("already has"));
     }
 }

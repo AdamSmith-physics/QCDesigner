@@ -123,7 +123,7 @@ mod tests {
 
     use super::*;
     use core::prelude::v1::test;
-    use crate::models::{CircuitDocument, LineKind, test_support::lock_ids};
+    use crate::models::{CircuitDocument, LabelSide, LineKind, test_support::lock_ids};
     use crate::utils::GateType;
 
     fn draw(cx: &mut VisualTestContext) {
@@ -226,6 +226,57 @@ mod tests {
             cx.notify();
         });
         draw(cx);
+    }
+
+    /// The first and last lines keep their clicks beside the braces,
+    /// labels and wire-end toggles.
+    #[::gpui::test]
+    fn outermost_lines_beside_end_labels_and_toggles(cx: &mut ::gpui::TestAppContext) {
+        let _guard = lock_ids();
+        cx.update(|cx| gpui_kit::component::init(cx));
+        let circuit = cx.new(|_| Circuit::default());
+        let (view, cx) = cx.add_window_view(|window, cx| CircuitView::new(circuit.clone(), window, cx));
+        let mut document = CircuitDocument::new(3, 6).unwrap();
+        document.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let first = document.add_line(0, LineKind::Barrier { first: 0, last: 2 }).unwrap();
+        let last = document.add_line(6, LineKind::Slice { title: "a rather long title".into(), latex: false }).unwrap();
+        document.set_end_label(LabelSide::Left, 0, 1, "in", false, None).unwrap();
+        document.set_end_label(LabelSide::Right, 0, 1, "out", false, None).unwrap();
+        circuit.update(cx, |circuit, cx| {
+            circuit.replace_document(document, cx);
+            cx.notify();
+        });
+        draw(cx);
+        let geometry = view.read_with(cx, |view, _| view.grid_geometry.borrow().clone());
+        let (start, end) = (geometry.columns[0].0, geometry.columns[5].1);
+        // The canvas keeps free columns after the last line.
+        let wires_end = geometry.columns[7].1 + 8.0;
+        assert_eq!(geometry.columns.len(), 8);
+        let y = |row: usize| geometry.top + row as f32 * geometry.pitch + geometry.cell / 2.0;
+        let click = |x: f32, y: f32, cx: &mut VisualTestContext| {
+            circuit.update(cx, |circuit, cx| {
+                circuit.clear_selection();
+                cx.notify();
+            });
+            view.update(cx, |view, _| view.wire_edit_request = None);
+            draw(cx);
+            cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+            draw(cx);
+            let line = circuit.read_with(cx, |circuit, _| circuit.selected_line().map(|line| line.id()));
+            (line, view.read_with(cx, |view, _| view.wire_edit_request))
+        };
+        for x in [start - 11.0, start - 6.0, start - 1.0] {
+            assert_eq!(click(x, y(1), cx), (Some(first), None), "at {x}");
+        }
+        for x in [end + 1.0, end + 6.0, end + 11.0] {
+            assert_eq!(click(x, y(1), cx), (Some(last), None), "at {x}");
+        }
+        // Past the wires: the wire-end toggle, then the brace and its label.
+        assert_eq!(click(wires_end + geometry.cell / 2.0, y(2), cx), (None, None));
+        assert!(circuit.read_with(cx, |circuit, _| circuit.document().is_classical_wire(2)));
+        assert_eq!(click(wires_end + geometry.cell + 4.0, y(1), cx), (None, Some((LabelSide::Right, 0))));
+        // Left of the first line: the brace.
+        assert_eq!(click(start - 8.0 - 12.0 - 4.0, y(1), cx), (None, Some((LabelSide::Left, 0))));
     }
 
     /// Titles that stick out sideways are inside the content, so it can be

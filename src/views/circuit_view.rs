@@ -7,6 +7,8 @@ use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::layout_lines::{boundary_extra, dashes, line_y_range};
 use crate::models::{Circuit, GridGeometry, PixelRect};
+use crate::end_labels::{self, LabelKey};
+use crate::models::LabelSide;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, ring_cut, swap_button };
 
@@ -100,8 +102,8 @@ pub struct CircuitView {
     document_generation: u64,
     label_style: TextStyle,
     /// Per wire: the LaTeX source, its math font family and the compiled label.
-    wire_math_labels: HashMap<usize, (String, String, Entity<LatexLabel>)>,
-    wire_edit_request: Option<usize>,
+    wire_math_labels: HashMap<LabelKey, (String, String, Entity<LatexLabel>)>,
+    wire_edit_request: Option<(LabelSide, usize)>,
     /// View scale of the editor canvas. Not saved, not undoable, never used by exports.
     zoom: f32,
     /// The hand tool: dragging the canvas pans it instead of editing.
@@ -354,7 +356,7 @@ impl CircuitView {
         }
     }
 
-    pub(crate) fn take_wire_edit_request(&mut self) -> Option<usize> {
+    pub(crate) fn take_wire_edit_request(&mut self) -> Option<(LabelSide, usize)> {
         self.wire_edit_request.take()
     }
 
@@ -385,10 +387,16 @@ impl Render for CircuitView {
 
         let wire_labels = self.circuit.read(cx).document().wire_labels().to_vec();
         let math_font = self.circuit.read(cx).document().math_font().to_string();
-        for (wire, label) in wire_labels.iter().enumerate() {
-            if !label.render_latex || label.text.is_empty() { continue; }
-            if self.wire_math_labels.get(&wire).is_some_and(|(source, family, _)| source == &label.text && family == &math_font) { continue; }
-            let source = label.text.clone();
+        let math_sources: HashMap<LabelKey, String> = wire_labels.iter().enumerate()
+            .filter(|(_, label)| label.render_latex && !label.text.is_empty())
+            .map(|(wire, label)| (LabelKey::Wire(wire), label.text.clone()))
+            .chain(self.circuit.read(cx).document().span_labels().iter().enumerate()
+                .filter(|(_, label)| label.render_latex)
+                .map(|(index, label)| (LabelKey::Span(index), label.text.clone())))
+            .collect();
+        for (&wire, source) in &math_sources {
+            if self.wire_math_labels.get(&wire).is_some_and(|(old, family, _)| old == source && family == &math_font) { continue; }
+            let source = source.clone();
             if let Some((_, _, entity)) = self.wire_math_labels.get(&wire) {
                 entity.update(cx, |math, cx| math.set_source(source.clone(), WIRE_LABEL_FONT_SIZE, math_font.clone(), cx));
                 self.wire_math_labels.insert(wire, (source, math_font.clone(), entity.clone()));
@@ -397,7 +405,7 @@ impl Render for CircuitView {
                 self.wire_math_labels.insert(wire, (source, math_font.clone(), entity));
             }
         }
-        self.wire_math_labels.retain(|wire, _| wire_labels.get(*wire).is_some_and(|label| label.render_latex && !label.text.is_empty()));
+        self.wire_math_labels.retain(|wire, _| math_sources.contains_key(wire));
         // The compiled labels are vector SVGs: scale their display size, don't recompile.
         let zoom = self.zoom;
         for label in self.circuit.read(cx).latex_labels() {
@@ -823,29 +831,115 @@ impl Render for CircuitView {
         let mut label_width: f32 = 0.0;
         for (wire, label) in wire_labels.iter().enumerate().filter(|(_, label)| !label.text.is_empty()) {
             let width = if label.render_latex {
-                self.wire_math_labels.get(&wire).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
+                self.wire_math_labels.get(&LabelKey::Wire(wire)).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
             } else {
                 let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
                 shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
             }.unwrap_or(0.0);
             label_width = label_width.max(width);
         }
-        let gutter_content_width = label_width.max(18.0 * zoom);
-        let gutter_gap = if label_width > 0.0 { 8.0 * zoom } else { 0.0 };
+        // Right-hand labels and braces, with the measured width of each label.
+        let span_widths: Vec<(&crate::models::SpanLabel, f32)> = document.span_labels().iter().enumerate().map(|(index, label)| {
+            let width = if label.render_latex {
+                self.wire_math_labels.get(&LabelKey::Span(index)).and_then(|(_, _, entity)| entity.read(cx).compiled_svg().ok()).map(|(_, width, _)| width * zoom)
+            } else {
+                let shaped = window.text_system().shape_text(label.text.clone().into(), px(wire_label_font_size), &[self.label_style.to_run(label.text.len())], None, None).ok();
+                shaped.and_then(|lines| lines.iter().map(|line| f32::from(line.unwrapped_layout.width)).reduce(f32::max))
+            }.unwrap_or(0.0).ceil();
+            (label, width)
+        }).collect();
+        // The room a side's braces and labels take beyond the wires.
+        let span_room = |side: LabelSide| span_widths.iter().filter(|(label, _)| label.side == side).map(|(label, width)| {
+            width + if label.is_braced() { end_labels::brace_label_offset(&render_settings) } else { end_labels::LABEL_GAP * zoom }
+        }).reduce(f32::max);
+        let left_room = span_room(LabelSide::Left);
+        let right_room = span_room(LabelSide::Right);
+        let gutter_gap = if label_width > 0.0 || left_room.is_some() { 8.0 * zoom } else { 0.0 };
+        let gutter_content_width = label_width.max(18.0 * zoom).max(left_room.map_or(0.0, |room| room - gutter_gap));
+        let gutter_width = gutter_content_width + gutter_gap;
+        let span_elements = |side: LabelSide, gutter_width: f32, cx: &Context<Self>| -> Vec<AnyElement> {
+            span_widths.iter().enumerate().filter(|(_, (label, _))| label.side == side).map(|(index, &(label, width))| {
+                let pitch = layout::row_pitch(&render_settings);
+                let first_y = label.first as f32 * pitch + render_settings.gate_size / 2.0;
+                let last_y = label.last as f32 * pitch + render_settings.gate_size / 2.0;
+                // The wires' ends are at the gutter's near edge; on the right the
+                // end toggles stand between them and the gutter.
+                let wire_x = match side { LabelSide::Left => gutter_width, LabelSide::Right => 0.0 };
+                let brace = label.is_braced().then(|| end_labels::brace(&render_settings, side, wire_x, first_y, last_y));
+                let offset = if brace.is_some() { end_labels::brace_label_offset(&render_settings) } else { end_labels::LABEL_GAP * zoom };
+                let centre = (first_y + last_y) / 2.0;
+                let (mut top, mut bottom) = (first_y - render_settings.gate_size / 2.0, last_y + render_settings.gate_size / 2.0);
+                if let Some(brace) = &brace {
+                    top = top.min(brace.bounds.y);
+                    bottom = bottom.max(brace.bounds.y + brace.bounds.height);
+                }
+                let left = match side { LabelSide::Left => wire_x - offset - width, LabelSide::Right => wire_x };
+                let hit_width = width + offset;
+                // Centred on the range; a plain label's row and a brace are both
+                // symmetric about it.
+                let text = if label.render_latex {
+                    self.wire_math_labels.get(&LabelKey::Span(index)).map(|(_, _, math)| math.clone().into_any_element())
+                } else {
+                    Some(div().whitespace_nowrap().text_size(px(wire_label_font_size)).font_family(figure_family.clone())
+                        .child(label.text.clone()).into_any_element())
+                };
+                let text_left = match side { LabelSide::Left => 0.0, LabelSide::Right => offset };
+                let text_box = div().absolute().left(px(text_left)).top(px(centre - top - render_settings.gate_size / 2.0))
+                    .w(px(width)).h(px(render_settings.gate_size)).flex().items_center()
+                    .map(|text_box| match side { LabelSide::Left => text_box.justify_end(), LabelSide::Right => text_box.justify_start() })
+                    .children(text);
+                let stroke = render_settings.line_thickness;
+                let brace = brace.map(|brace| {
+                    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                        let at = |p: layout::Point| point(bounds.origin.x + px(p.x - left), bounds.origin.y + px(p.y - top));
+                        let mut path = PathBuilder::stroke(px(stroke));
+                        path.move_to(at(brace.start));
+                        for segment in brace.segments {
+                            match segment {
+                                end_labels::BraceSegment::Line(to) => path.line_to(at(to)),
+                                end_labels::BraceSegment::Curve { control, to } => path.curve_to(at(to), at(control)),
+                            }
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, black());
+                        }
+                    }).absolute().left(px(0.0)).top(px(0.0)).w(px(hit_width)).h(px(bottom - top))
+                });
+                let wire = label.first;
+                let on_edit = cx.listener(move |this: &mut CircuitView, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.take_click_suppression() {
+                        return;
+                    }
+                    this.wire_edit_request = Some((side, wire));
+                    cx.notify();
+                });
+                div().id(("span-label", index)).absolute().left(px(left)).top(px(top))
+                    .w(px(hit_width)).h(px(bottom - top)).cursor_pointer().on_click(on_edit)
+                    .children(brace).child(text_box).into_any_element()
+            }).collect()
+        };
+        let left_spans = span_elements(LabelSide::Left, gutter_width, cx);
+        // Only when there is something to show: past the end toggles.
+        let right_gutter = right_room.map(|room| {
+            div().relative().flex_none().w(px(room))
+                .h(px(layout::span_height(&render_settings, num_rows)))
+                .children(span_elements(LabelSide::Right, room, cx))
+        });
         let wire_label_rows = wire_labels.iter().enumerate().map(|(wire, label)| {
             let on_edit = cx.listener(move |this, _, _, cx| {
                 if this.take_click_suppression() {
                     cx.stop_propagation();
                     return;
                 }
-                this.wire_edit_request = Some(wire);
+                this.wire_edit_request = Some((LabelSide::Left, wire));
                 cx.notify();
                 cx.stop_propagation();
             });
             let label_content = if label.text.is_empty() {
                 div().w_full().h(px(render_settings.gate_size))
             } else if label.render_latex {
-                if let Some((_, _, math)) = self.wire_math_labels.get(&wire) {
+                if let Some((_, _, math)) = self.wire_math_labels.get(&LabelKey::Wire(wire)) {
                     div().w_full().h(px(render_settings.gate_size)).flex().items_center().justify_end().child(math.clone().into_any_element())
                 } else {
                     div().w_full().h(px(render_settings.gate_size))
@@ -857,7 +951,7 @@ impl Render for CircuitView {
             // A plain div: no button background or border, so nothing is drawn
             // over the wires. Its click stops propagation so the background
             // deselect handler does not also fire.
-            let empty = label.text.is_empty();
+            let empty = label.text.trim().is_empty() && document.span_label_at(LabelSide::Left, wire).is_none();
             let mut row = div().id(("wire-label-row", wire)).group("wire-label-row").relative()
                 .w(px(gutter_content_width)).h(px(render_settings.gate_size)).flex().items_center().justify_end()
                 .cursor_pointer().on_click(on_edit).child(label_content);
@@ -868,8 +962,8 @@ impl Render for CircuitView {
             }
             row
         });
-        let wire_label_gutter = div().flex().flex_col().gap(px(render_settings.row_gap))
-            .w(px(gutter_content_width + gutter_gap)).pr(px(gutter_gap)).children(wire_label_rows);
+        let wire_label_gutter = div().relative().flex().flex_col().gap(px(render_settings.row_gap))
+            .w(px(gutter_width)).pr(px(gutter_gap)).children(wire_label_rows).children(left_spans);
         // One toggle just past the right end of each wire. It is a sibling of the grid, not a
         // grid column, so the wires still end where they did and the exports are unaffected.
         let end_toggles = (0..num_rows).map(|wire| {
@@ -923,11 +1017,11 @@ impl Render for CircuitView {
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
-        // Slice titles may also reach past the gutter or the wire-end toggles. A
+        // Slice titles may also reach past the gutter, or the wire-end toggles and labels. A
         // side gets room only for what reaches further than it already does.
         let side_inset = |reach: f32, taken: f32| if reach > taken { (reach - taken).ceil() + 1.0 } else { 0.0 };
-        let left_inset = side_inset(titles.reach.0, gutter_content_width + gutter_gap);
-        let right_inset = side_inset(titles.reach.1, render_settings.gate_size);
+        let left_inset = side_inset(titles.reach.0, gutter_width);
+        let right_inset = side_inset(titles.reach.1, render_settings.gate_size + right_room.unwrap_or(0.0));
         let content = div()
             .pt(px(top_inset.ceil()))
             .pl(px(left_inset))
@@ -938,7 +1032,8 @@ impl Render for CircuitView {
             .text_color(BUTTON_FG)
             .child(wire_label_gutter)
             .child(circuit_grid)
-            .child(end_toggle_column);
+            .child(end_toggle_column)
+            .children(right_gutter);
     
         #[cfg(test)]
         let content = {
@@ -1271,6 +1366,48 @@ mod tests {
         let circuit = cx.new(|_| crate::models::Circuit::default());
         let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
         (circuit, view, cx)
+    }
+
+    /// Braces and right-hand labels are drawn on the canvas, count towards the
+    /// content that is centred and fitted, and open the panel when clicked.
+    /// Pixels are not inspected.
+    #[gpui::test]
+    fn braces_widen_the_canvas_content_and_can_be_clicked(cx: &mut gpui::TestAppContext) {
+        use crate::models::LabelSide::{Left, Right};
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        circuit.update(cx, |circuit, cx| { circuit.set_rows(3); cx.notify(); });
+        let bare = settle(&view, cx);
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_end_label(Right, 0, 2, "the output", false, None).unwrap();
+            cx.notify();
+        });
+        let right = settle(&view, cx);
+        assert!(right.size.width > bare.size.width, "{right:?} {bare:?}");
+        assert_eq!(right.size.height, bare.size.height);
+        circuit.update(cx, |circuit, cx| {
+            circuit.set_end_label(Left, 0, 1, r"|\psi\rangle", true, None).unwrap();
+            circuit.set_end_label(Right, 0, 2, "", false, Some(0)).unwrap();
+            circuit.set_end_label(Right, 1, 1, "x", false, None).unwrap();
+            cx.notify();
+        });
+        let both = settle(&view, cx);
+        assert!(both.size.width > bare.size.width, "{both:?} {bare:?}");
+        let canvas = view.read_with(cx, |view, _| view.scroll_handle.bounds());
+        let (left_margin, right_margin) = (both.left() - canvas.left(), canvas.right() - both.right());
+        assert!((left_margin - right_margin).abs() <= gpui::px(2.0), "centred: {left_margin:?} {right_margin:?}");
+        // The right-hand label is at the far end of the content, the brace at the near one.
+        for (x, y, side, wire) in [(both.right() - gpui::px(3.0), 1.5, Right, 1), (both.left() + gpui::px(3.0), 1.0, Left, 0)] {
+            let pitch = circuit.read_with(cx, |circuit, _| crate::layout::row_pitch(&circuit.document().render_settings));
+            let size = circuit.read_with(cx, |circuit, _| circuit.document().render_settings.gate_size);
+            let y = both.top() + gpui::px(if side == Right { pitch + size / 2.0 } else { pitch * (y - 0.5) + size / 2.0 });
+            cx.simulate_click(gpui::point(x, y), gpui::Modifiers::default());
+            assert_eq!(view.update(cx, |view, _| view.take_wire_edit_request()), Some((side, wire)));
+        }
+        for zoom in [0.5_f32, 2.0] {
+            view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
+            settle(&view, cx);
+        }
     }
 
     /// The canvas and the settings panel draw every kind of open control, with

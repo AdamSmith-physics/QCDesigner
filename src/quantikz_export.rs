@@ -46,7 +46,7 @@ use std::fmt;
 use std::collections::BTreeMap;
 
 use crate::{
-    models::{CircuitDocument, Gate, LifetimeEvent},
+    models::{LabelSide, CircuitDocument, Gate, LifetimeEvent},
     utils::{ConnectionStyle, GateType, SwapStyle, WireState},
 };
 
@@ -313,14 +313,20 @@ fn bare_control(gate: &Gate, wire: usize) -> String {
 
 /// An `\lstick` for `text`, or nothing when it is blank.
 fn lstick(text: &str, latex: bool) -> String {
+    stick("lstick", 1, text, latex)
+}
+
+/// An `\lstick` or `\rstick` over `wires` wires, or nothing when `text` is blank.
+fn stick(command: &str, wires: usize, text: &str, latex: bool) -> String {
     let label = label_math(text, latex);
+    let span = if wires > 1 { format!("[{wires}]") } else { String::new() };
     if label.is_empty() {
         String::new()
     } else if latex {
-        // `\lstick` starts in text mode; keep user-supplied LaTeX in math mode.
-        format!(r"\lstick{{\ensuremath{{{label}}}}}")
+        // Sticks start in text mode; keep user-supplied LaTeX in math mode.
+        format!(r"\{command}{span}{{\ensuremath{{{label}}}}}")
     } else {
-        format!(r"\lstick{{{label}}}")
+        format!(r"\{command}{span}{{{label}}}")
     }
 }
 
@@ -525,6 +531,15 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         }
         let label = document.wire_label(wire).map(|l| lstick(&l.text, l.render_latex)).unwrap_or_default();
         row[0] = Some(label);
+    }
+    // Right-hand labels go in the closing cell, after any wire type change.
+    for label in document.span_labels() {
+        let (command, column) = match label.side {
+            LabelSide::Left => ("lstick", 0),
+            LabelSide::Right => ("rstick", columns + 1),
+        };
+        let text = stick(command, label.last - label.first + 1, &label.text, label.render_latex);
+        cells[label.first][column].get_or_insert_with(String::new).push_str(&text);
     }
 
     // A slice draws after its cell's column; column 0 is before the first gate.
@@ -1094,5 +1109,35 @@ mod tests {
         for wanted in [r"\octrl{1}", r"\octrl{-2}", r"\octrl{2}", r"\ocontrol{}", r"\octrl[vertical wire=c]{-3}", r"\ctrl[vertical wire=c]{-2}"] {
             assert!(out.contains(wanted), "missing {wanted} in {out}");
         }
+    }
+
+    #[test]
+    fn right_hand_labels_and_braces() {
+        let _guard = lock_ids();
+        let mut d = doc(5, 1);
+        d.set_wire_classical(4, true);
+        d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+        let ended = d.place(GateType::Measurement, 0, vec![3], "").unwrap();
+        d.set_meter_output(ended, crate::utils::MeterOutput::End);
+        d.set_end_label(LabelSide::Left, 0, 2, "in", false, None).unwrap();
+        d.set_end_label(LabelSide::Right, 0, 1, r"|\psi\rangle", true, None).unwrap();
+        d.set_end_label(LabelSide::Right, 2, 2, "q_2", false, None).unwrap();
+        d.set_end_label(LabelSide::Right, 3, 4, "out", false, None).unwrap();
+        let b = body(&export_quantikz(&d).unwrap());
+        assert_eq!(b[0][0], r"\lstick[3]{\text{in}}");
+        assert_eq!(b[1][0], "");
+        assert_eq!(b[0][2], r"\rstick[2]{\ensuremath{|\psi\rangle}}");
+        assert_eq!(b[2][2], r"\rstick{\text{q\_2}}");
+        assert_eq!(b[3][2], r"\setwiretype{n}\rstick[2]{\text{out}}");
+
+        let Some(pdflatex) = crate::test_circuits::find_pdflatex() else { return };
+        let source = export_quantikz(&d).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tex = format!("\\documentclass{{article}}\n\\usepackage{{tikz}}\\usetikzlibrary{{quantikz2}}\\usepackage{{amsmath}}\n\\begin{{document}}\n{source}\\end{{document}}\n");
+        std::fs::write(dir.path().join("ends.tex"), tex).unwrap();
+        let output = std::process::Command::new(pdflatex)
+            .args(["-interaction=nonstopmode", "-halt-on-error", "ends.tex"])
+            .current_dir(dir.path()).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     }
 }

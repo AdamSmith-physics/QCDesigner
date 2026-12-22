@@ -63,18 +63,18 @@ fn a_project_keeps_controls_and_lines_and_each_needs_its_version() {
     let _guard = lock_ids();
     let document = drawing(true);
     let saved = json(&document);
-    assert!(saved.contains("\"version\":17"));
+    assert!(saved.contains("\"version\":18"));
     let loaded = load(&saved).unwrap();
     assert_eq!((describe(&loaded), lines(&loaded)), (describe(&document), lines(&document)));
     assert_eq!(json(&loaded), saved);
-    let error = load(&saved.replace("\"version\":17", "\"version\":16")).unwrap_err();
+    let error = load(&saved.replace("\"version\":18", "\"version\":16")).unwrap_err();
     assert!(error.to_string().contains("lines need project version 17"), "{error}");
     // Version 16 has controls and no lines.
     let mut without = document.clone();
     for id in document.lines().map(|line| line.id()) {
         without.remove_line(id);
     }
-    let old = json(&without).replace("\"version\":17", "\"version\":16");
+    let old = json(&without).replace("\"version\":18", "\"version\":16");
     assert_eq!(describe(&load(&old).unwrap()), describe(&document));
 }
 

@@ -29,6 +29,7 @@ use anyhow::Result;
 use gpui_kit::{App, TextStyle, Window};
 
 use crate::{
+    end_labels::LabelKey,
     layout::{CONNECTOR_LABEL_FONT_SIZE, ControlDot, ControlledPhaseGeometry, CnotGeometry, FeedbackConnector, GateShape, Rect, SWAP_ERASE_MARGIN},
     models::{Circuit, CircuitDocument, Gate},
     quantikz_export::escape_text,
@@ -314,6 +315,29 @@ impl Writer {
         self.line(format!("\\node[{style}{align}] at {} {{{}}};", at(x, y), content.text));
     }
 
+    fn brace(&mut self, brace: &crate::end_labels::Brace, stroke: f32) {
+        use crate::end_labels::BraceSegment;
+        let mut from = brace.start;
+        // The tip doubles back on itself, where a mitre would spike out into the label.
+        let mut path = format!("\\draw[qcink, {}, line join=bevel] {}", line_width(stroke), at(from.x, from.y));
+        for segment in brace.segments {
+            from = match segment {
+                BraceSegment::Line(to) => {
+                    let _ = write!(path, " -- {}", at(to.x, to.y));
+                    to
+                }
+                // TikZ curves are cubic: the same quadratic curve, raised.
+                BraceSegment::Curve { control, to } => {
+                    let raised = |end: crate::layout::Point| at(end.x + 2.0 / 3.0 * (control.x - end.x), end.y + 2.0 / 3.0 * (control.y - end.y));
+                    let _ = write!(path, " .. controls {} and {} .. {}", raised(from), raised(to), at(to.x, to.y));
+                    to
+                }
+            };
+        }
+        path.push(';');
+        self.line(path);
+    }
+
     fn segment(&mut self, stroke: f32, from: (f32, f32), to: (f32, f32)) {
         self.line(format!("\\draw[qcink, {}] {} -- {};", line_width(stroke), at(from.0, from.1), at(to.0, to.1)));
     }
@@ -367,14 +391,14 @@ fn label_error(feature: &str, gate: &Gate, reason: String) -> TikzError {
 pub(crate) fn write_tikz(
     document: &CircuitDocument,
     labels: &HashMap<GateId, Label>,
-    wire_labels: &HashMap<usize, Label>,
+    wire_labels: &HashMap<LabelKey, Label>,
     connector_labels: &HashMap<GateId, Label>,
 ) -> Result<String, TikzError> {
     // Typeset every label before drawing, so a label that cannot compile is an error.
     let mut needs = Needs::default();
     let mut gate_text: HashMap<GateId, Content> = HashMap::new();
     let mut connector_text: HashMap<GateId, Content> = HashMap::new();
-    let mut wire_text: HashMap<usize, Content> = HashMap::new();
+    let mut wire_text: HashMap<LabelKey, Content> = HashMap::new();
     for gate in document.gates() {
         if labels.contains_key(&gate.id()) {
             let feature = if gate.render_latex { "LaTeX label" } else { "Label" };
@@ -399,12 +423,24 @@ pub(crate) fn write_tikz(
         }
     }
     for (wire, label) in document.wire_labels().iter().enumerate() {
-        if wire_labels.contains_key(&wire) {
+        if wire_labels.contains_key(&LabelKey::Wire(wire)) {
             let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
             let content = typeset(&label.text, label.render_latex, &mut needs)
                 .map_err(|reason| TikzError { feature: feature.into(), column: None, wire: wire + 1, reason })?;
             if let Some(content) = content {
-                wire_text.insert(wire, content);
+                wire_text.insert(LabelKey::Wire(wire), content);
+            }
+        }
+    }
+
+    for (index, label) in document.span_labels().iter().enumerate() {
+        let key = LabelKey::Span(index);
+        if wire_labels.contains_key(&key) {
+            let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
+            let content = typeset(&label.text, label.render_latex, &mut needs)
+                .map_err(|reason| TikzError { feature: feature.into(), column: None, wire: label.first + 1, reason })?;
+            if let Some(content) = content {
+                wire_text.insert(key, content);
             }
         }
     }
@@ -621,8 +657,20 @@ pub(crate) fn write_tikz(
 
     // Wire labels, right-aligned against the figure.
     for wire in 0..document.rows() {
-        if let Some(content) = wire_text.get(&wire) {
+        if let Some(content) = wire_text.get(&LabelKey::Wire(wire)) {
             w.label("qc wire label, anchor=east", content, sc.label_right, sc.layout.wire_ys[wire]);
+        }
+    }
+    for placed in &sc.span_labels {
+        if let Some(brace) = &placed.brace {
+            w.brace(brace, stroke);
+        }
+        if let Some(content) = wire_text.get(&placed.key) {
+            let anchor = match placed.side {
+                crate::models::LabelSide::Left => "east",
+                crate::models::LabelSide::Right => "west",
+            };
+            w.label(&format!("qc wire label, anchor={anchor}"), content, placed.x, placed.y);
         }
     }
     w.out.push_str("\\end{tikzpicture}\n\\end{document}\n");
