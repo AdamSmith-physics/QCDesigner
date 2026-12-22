@@ -814,7 +814,6 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
-    /// Edit the annotation on the selected result or condition connector.
     /// Switch one control of the selected gate between filled and open.
     pub fn set_selected_control_open(&mut self, wire: usize, open: bool) {
         let Some(id) = self.editor.selected() else { return };
@@ -833,6 +832,7 @@ impl Circuit {
         }
     }
 
+    /// Edit the annotation on the selected result or condition connector.
     pub fn set_selected_connector_label(&mut self, label: &str) {
         let Some(id) = self.selected_gate().filter(|gate| gate.has_connector()).map(Gate::id) else { return };
         let before = self.document.clone();
@@ -2312,7 +2312,7 @@ mod tests {
         let _guard = crate::models::test_support::lock_ids();
         for operation in [GateType::CZ, GateType::ControlledPhase] {
             let mut circuit = Circuit::default();
-        circuit.document = CircuitDocument::new(3, 3).unwrap();
+            circuit.document = CircuitDocument::new(3, 3).unwrap();
             let id = circuit.document.place(operation, 0, vec![0, 1], "").unwrap();
             circuit.select_gate(id);
             apply(&mut circuit, |c| c.set_selected_control_open(0, true));
