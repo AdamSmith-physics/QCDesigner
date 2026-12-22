@@ -869,43 +869,44 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
 
 /// How far each wire of the source is drawn on.
 struct Drawn {
-    /// For each row, the columns that must lie behind a label ending it: one past
-    /// the last cell or multi-row gate on it, two past a line that only crosses it.
+    /// For each row, one past the last column with a cell, multi-row gate or
+    /// line end on it.
     until: Vec<usize>,
-    /// Rows that a line crosses in the first column.
-    crossed_first: Vec<bool>,
+    /// For each row, one past the last column where a line only crosses it.
+    crossed: Vec<usize>,
 }
 
 /// Everything drawn over each row, by its own cells or from another row's: gates
 /// on several wires, control and swap lines, and vertical wires.
 fn drawn(grid: &[Vec<Cell>]) -> Drawn {
     let rows = grid.len();
-    let mut drawn = Drawn { until: vec![0; rows], crossed_first: vec![false; rows] };
+    let mut drawn = Drawn { until: vec![0; rows], crossed: vec![0; rows] };
     for (row, cells) in grid.iter().enumerate() {
         for (column, cell) in cells.iter().enumerate() {
-            let mut mark = |covered: usize, past: usize| {
+            let mut mark = |covered: usize| {
                 if let Some(until) = drawn.until.get_mut(covered) {
-                    *until = (*until).max(column + past);
+                    *until = (*until).max(column + 1);
                 }
             };
             if cell.item.is_some() || cell.route.is_some() || cell.end.is_some() {
-                mark(row, 1);
+                mark(row);
             }
             let mut reach = None;
             match cell.item {
-                Some(Item::Gate { wires, .. }) => (row..(row + wires).min(rows)).for_each(|covered| mark(covered, 1)),
+                Some(Item::Gate { wires, .. }) => (row..(row + wires).min(rows)).for_each(&mut mark),
                 Some(Item::Control { offset, .. } | Item::Cross { offset }) => reach = offset,
                 _ => {}
             }
             for reach in [reach, cell.route, cell.arrow].into_iter().flatten() {
                 // Lines off the grid are refused later.
                 let Some(end) = row.checked_add_signed(reach) else { continue };
-                mark(end, 1);
+                mark(end);
                 for between in row.min(end) + 1..row.max(end).min(rows) {
                     let joined = grid[between].get(column).is_some_and(|cell| cell.item.is_some());
-                    mark(between, if joined { 1 } else { 2 });
-                    if column == 0 && !joined {
-                        drawn.crossed_first[between] = true;
+                    if joined {
+                        mark(between);
+                    } else {
+                        drawn.crossed[between] = drawn.crossed[between].max(column + 1);
                     }
                 }
             }
@@ -925,20 +926,16 @@ fn span_labels(
     let rows = grid.len();
     let middle = "A label on several wires in the middle of the circuit is not supported.";
     let drawn = drawn(grid);
-    for (side, row, Stick { wires, .. }, line) in &found {
-        let (side, row, wires, line) = (*side, *row, *wires, *line);
-        // The same for a brace in the first column: a line crossing its wires
-        // there carries them on past it.
-        let crossed = drawn.crossed_first.iter().skip(row).take(wires).any(|&crossed| crossed);
-        if side == LabelSide::Left && crossed {
-            return Err(ImportError::at(line, middle));
-        }
-    }
+    let lengths: Vec<usize> = grid.iter().map(Vec::len).collect();
     for (row, cells) in grid.iter_mut().enumerate() {
         for (column, cell) in cells.iter_mut().enumerate() {
             let Some(stick) = cell.end.take() else { continue };
-            // It ends its wires when nothing drawn follows on any of them.
-            let ends = drawn.until.iter().skip(row).take(stick.wires).all(|&until| until <= column + 1);
+            // It ends its wires when nothing drawn follows on any of them. A line
+            // crossing in the label's own column only counts when a row goes on.
+            let wires = row..row.saturating_add(stick.wires).min(rows);
+            let goes_on = lengths[wires.clone()].iter().any(|&length| length > column + 1);
+            let past = column + usize::from(!goes_on);
+            let ends = wires.into_iter().all(|wire| drawn.until[wire] <= column + 1 && drawn.crossed[wire] <= past);
             if ends {
                 found.push((LabelSide::Right, row, stick, cell.line));
             } else if stick.wires > 1 {

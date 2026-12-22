@@ -1904,13 +1904,25 @@ fn end_labels_crossed_or_covered_from_another_row_are_in_mid_circuit() {
     for body in [
         "\\gate{H} & & \\gate[3]{U} & \\\\\n\\gate{H} & \\rstick[2]{mid} & & \\\\\n & & &",
         "& & \\ctrl{3} & \\\\\n & \\rstick[2]{mid} & & \\\\\n & & & \\\\\n & & \\targ{} &",
-        // The same for braces in the first column, under a line from above.
-        "\\ctrl{3} & \\\\\n\\lstick[2]{mid} & \\\\\n & \\\\\n\\targ{} &",
         "\\gate{H} & \\lstick[2]{mid} & \\\\\n & & \\gate{H}",
     ] {
         let found = error(&quantikz(body), Format::Quantikz).to_string();
         assert!(found.contains("middle of the circuit"), "{body}: {found}");
     }
+    // A line crossing in the label's own column leaves it at the end when no
+    // labelled row goes on.
+    for (body, labels) in [
+        ("\\lstick{a} & \\ctrl{2}\\rstick{x} \\\\\n\\lstick{b} & \\rstick{y} \\\\\n\\lstick{c} & \\targ{}\\rstick{z}", 3),
+        ("\\lstick{a} & \\gate{H} & \\ctrl{3}\\rstick{x} \\\\\n\\lstick{b} & \\gate{H} & \\rstick[2]{pair} \\\\\n\\lstick{c} & \\gate{H} & \\\\\n\\lstick{d} & & \\targ{}\\rstick{z}", 3),
+    ] {
+        let read = ok(&quantikz(body), Format::Quantikz);
+        assert_eq!(read.document.span_labels().len(), labels, "{body}: {:?}", read.notes);
+        assert!(!has_note(&read.notes, "middle of the circuit"), "{body}: {:?}", read.notes);
+    }
+    // A brace in the first column under a line from above is kept, as a single
+    // \lstick there is.
+    let read = ok(&quantikz("\\ctrl{3} & \\gate{H} & \\\\\n\\lstick[2]{pair} & \\gate{H} & \\\\\n & \\gate{H} & \\\\\n\\targ{} & &"), Format::Quantikz);
+    assert_eq!(read.document.span_labels().len(), 1);
     // Lines and boxes before a label, or ending beside it, leave it at the end.
     let read = ok(&quantikz("\\gate[2]{U} & \\ctrl{1} & \\rstick[2]{out}\\\\\n & \\targ{} &"), Format::Quantikz);
     assert_eq!(read.document.span_labels().len(), 1);

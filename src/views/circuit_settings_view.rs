@@ -319,6 +319,7 @@ impl CircuitSettingsView {
         }
         self.sync_text_font(window, cx);
         self.sync_math_font(window, cx);
+        self.range_notice = None;
     }
 
     /// Shows the document's math font, which undo, redo and opening a project can change.
