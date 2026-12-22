@@ -507,7 +507,14 @@ fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
 fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<Cell, ImportError> {
     let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: false };
     for mut command in commands {
-        // `\gate[wires][width][height]`: the sizes are only looks.
+        // `\gate[wires][width][height]`: only the first may give the wires.
+        let later_count = command.options.iter().skip(1).any(|group| {
+            split_options(group).iter().any(|(key, _)| key == "wires" || key.parse::<usize>().is_ok())
+        });
+        if command.name == "gate" && later_count {
+            return Err(ImportError::at(line, "Only the first option of \\gate may give its number of wires."));
+        }
+        // The sizes are only looks.
         if command.name == "gate" && command.options.iter().skip(1).take(2).any(|option| is_length(option)) {
             let mut index = 0;
             command.options.retain(|option| {

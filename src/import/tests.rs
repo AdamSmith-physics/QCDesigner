@@ -1438,3 +1438,123 @@ fn spaces_between_math_shifts_are_not_part_of_a_label() {
     let imported = ok("\\begin{quantikz}\n\\lstick{$ $ a} & \\gate{H}\n\\end{quantikz}", Format::Quantikz);
     assert_eq!(imported.document.wire_labels()[0].text, "a");
 }
+
+#[test]
+fn the_circuit_is_only_read_in_recognised_shapes() {
+    for body in [
+        "sampler.run([(qc).x(1)])",
+        "print((qc).x(1))",
+        "print((qc, 1)[0].x(1))",
+        "print([qc][0].x(1))",
+        "print(qc[0])",
+        "print([qc for _ in range(2)])",
+        "print([qc] * 2)",
+        "print(*[qc])",
+        "print(qc if True else 0)",
+        "print(x[qc])",
+        "print({'a': qc})",
+        "print(((qc)).x(1))",
+        "print(f'{(qc).x(1)}')",
+        "a = [qc]",
+        "helper(qc)",
+    ] {
+        qiskit_refused(body, 3, "");
+    }
+    let (found, _) = qiskit_gates(
+        "qc.x(0)\nsampler.run([(qc,)])\nestimator.run([(qc, obs)])\nrun(circuits=[qc], shots=1)\nprint((qc))\nprint(str(qc), qc.depth(), end='')\ntranspile(circuits=qc, backend=sim)",
+    );
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn a_value_that_is_not_a_plain_expression_is_unknown() {
+    let script = |body: &str| {
+        format!("from qiskit import QuantumCircuit, QuantumRegister\nq = QuantumRegister(3)\nqc = QuantumCircuit(q)\n{body}")
+    };
+    for body in [
+        "l = [0 for _ in q]\nqc.h(len(l)-1)",
+        "l = [*q]\nqc.h(len(l)-1)",
+        "l = [0.1 for _ in q]\nqc.rx(l[0], 0)",
+        "l = [0.1 if 1 else 0.2]\nqc.rx(l[0], 0)",
+        "t = 0.1 if 1 else 0.2\nqc.rx(t, 0)",
+        "qc.rx(0.1 if 1 else 0.2, 0)",
+        "t = not 1\nqc.rx(t, 0)",
+        "t = 1 in q\nqc.rx(t, 0)",
+        "t = 1\nt += 1 if 0 else 2\nqc.rx(t, 0)",
+        "qc.rx(2 pi, 0)",
+        "a, b = *[1], 2\nqc.rx(b, 0)",
+    ] {
+        let found = error(&script(body), Format::Qiskit);
+        assert!(found.line.is_some(), "{body}: {found}");
+    }
+    assert_eq!(gates(&script("a = (0, 2)\nqc.h(a)\nqc.rx(math.cos(0) * -(pi / 2) ** 2, a[1])")).len(), 3);
+}
+
+#[test]
+fn a_parameter_that_would_read_as_a_number_is_refused() {
+    for body in [
+        "t = Parameter('pi2')\nqc.rx(t, 0)",
+        "t = Parameter('π')\nqc.rx(t, 0)",
+        "pi = Parameter('$p$')\nqc.rx(pi, 0)",
+        "t = Parameter('pipi')\nu = 2 * t\nqc.rx(u, 0)",
+        "qc.rx(pi2, 0)",
+    ] {
+        assert!(qiskit_error(body).line.is_some(), "{body}");
+    }
+    qasm_error("rx(pi2) q[0];");
+    let (found, _) = qiskit_gates("t = Parameter('api')\nqc.rx(t, 0)");
+    assert_eq!(found, ["0 Rx(api) 0"]);
+}
+
+#[test]
+fn a_list_handed_to_a_call_inside_a_circuit_call_is_unknown() {
+    for body in ["qc.barrier(random.shuffle(a))", "qc.h(shuffle(a))", "qc.barrier(print(shuffle(a)))", "qc.barrier((g)(a))"] {
+        qiskit_refused(&format!("a = [0, 1]\n{body}\nqc.h(a)"), if body.starts_with("qc.h") { 4 } else { 5 }, "");
+    }
+    let (found, _) = qiskit_gates("a = [0, 1]\nqc.barrier(a)\nqc.barrier([a[0]], len(a))\nprint(a, len(a))\nqc.h(a)");
+    assert_eq!(found, ["0 H 0", "0 H 1"]);
+}
+
+#[test]
+fn a_tuple_assignment_reads_every_value_first() {
+    let (found, _) = qiskit_gates("n = 1\nm = 2\nn, m = m, n\nqc.x(n)\nqc.z(m)\nd = qc.copy()\nd, e = 1, d");
+    assert_eq!(found, ["0 Z 1", "0 X 2"]);
+    let source = "from qiskit import *\nn = 2\nn, c = QuantumRegister(1), ClassicalRegister(n)\nqc = QuantumCircuit(n, c)\nqc.measure(0, c[1])";
+    assert_eq!(gates(source), ["0 M/c 0"]);
+}
+
+#[test]
+fn only_the_first_gate_option_gives_the_wires() {
+    for gate in [r"\gate[style={fill=red}][2]{U}", r"\gate[2][3]{U}", r"\gate[][wires=2]{U}"] {
+        error(&format!("\\begin{{quantikz}}\n{gate} \\\\\n \n\\end{{quantikz}}"), Format::Quantikz);
+    }
+}
+
+#[test]
+fn many_controlled_nots_of_the_source_are_compared() {
+    let program = |definition: &str, call: &str| format!("OPENQASM 2.0;\ninclude \"qelib1.inc\";\n{definition}\nqreg q[7];\n{call};\n");
+    let own = ok(&program("gate mcx a,b,c,d { h d; }", "mcx q[0],q[1],q[2],q[3]"), Format::OpenQasm);
+    assert_eq!(describe(&own.document), ["0 box(mcx) 0,1,2,3"]);
+    for name in ["c3x", "c4x"] {
+        let call = if name == "c3x" { "c3x q[0],q[1],q[2],q[3]" } else { "c4x q[0],q[1],q[2],q[3],q[4]" };
+        let formals = if name == "c3x" { "a,b,c,d" } else { "a,b,c,d,e" };
+        let own = ok(&program(&format!("gate {name} {formals} {{ h a; }}"), call), Format::OpenQasm);
+        assert!(has_note(&own.notes, "own gate"), "{name}: {:?}", own.notes);
+    }
+    // Qiskit's own definitions of four, five and six controls.
+    let definitions: Vec<&str> = include_str!("mcx.qasm").lines().filter(|line| line.starts_with("gate")).collect();
+    assert_eq!(definitions.len(), 3);
+    for (controls, definition) in (4..).zip(definitions) {
+        let operands: Vec<String> = (0..=controls).map(|q| format!("q[{q}]")).collect();
+        let wires: Vec<String> = (0..=controls).map(|q| q.to_string()).collect();
+        let found = gates(&program(definition, &format!("mcx {}", operands.join(","))));
+        assert_eq!(found, [format!("0 CNOT {}", wires.join(","))]);
+    }
+}
+
+#[test]
+fn notes_about_ignored_definitions_are_never_crowded_out() {
+    let pragmas: String = (0..20).map(|n| format!("opaque o{n} a;\nqubit q{n};\no{n} q{n};\n")).collect();
+    let imported = ok(&format!("OPENQASM 3.0;\n{pragmas}gate sxdg a {{ s a; }}\nsxdg q0;\n"), Format::OpenQasm);
+    assert!(imported.notes[0].contains("definition of \"sxdg\" is ignored"), "{:?}", imported.notes);
+}

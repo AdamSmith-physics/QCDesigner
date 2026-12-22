@@ -13,7 +13,7 @@ use super::{
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
-use crate::{models::CircuitDocument, utils::GateType};
+use crate::{models::CircuitDocument, qiskit_export::parse_angle, utils::GateType};
 
 /// Most classical bits a script may declare.
 const MAX_BITS: usize = 1_000;
@@ -253,6 +253,155 @@ fn only_argument(statement: &[Token], open: usize) -> bool {
     })
 }
 
+/// Deepest nest of lists and tuples around a circuit that is followed.
+const MAX_LITERAL_DEPTH: usize = 8;
+
+/// Which brackets of a statement belong together.
+struct Brackets {
+    /// For each token, the opening bracket around it.
+    around: Vec<Option<usize>>,
+    /// For each opening bracket, its closing one.
+    close: Vec<Option<usize>>,
+}
+
+impl Brackets {
+    fn of(statement: &[Token]) -> Self {
+        let mut around = vec![None; statement.len()];
+        let mut close = vec![None; statement.len()];
+        let mut open: Vec<usize> = Vec::new();
+        for (index, token) in statement.iter().enumerate() {
+            if token.is(")") || token.is("]") || token.is("}") {
+                if let Some(opener) = open.pop() {
+                    close[opener] = Some(index);
+                }
+            }
+            around[index] = open.last().copied();
+            if token.is("(") || token.is("[") || token.is("{") {
+                open.push(index);
+            }
+        }
+        Self { around, close }
+    }
+
+    /// Whether the name at `index` is a whole argument of one of [`READERS`],
+    /// or a whole element of a list or tuple that is.
+    fn handed_to_a_reader(&self, statement: &[Token], index: usize) -> bool {
+        let is = |at: Option<usize>, any: &[&str]| {
+            at.and_then(|at| statement.get(at)).is_some_and(|token| any.iter().any(|punct| token.is(punct)))
+        };
+        let (mut start, mut end) = (index, index);
+        for _ in 0..MAX_LITERAL_DEPTH {
+            // `name=value` is an argument from its name on.
+            if is(start.checked_sub(1), &["="]) {
+                let named = start.checked_sub(2).is_some_and(|at| statement[at].kind == Kind::Word)
+                    && is(start.checked_sub(3), &["(", ","]);
+                if !named {
+                    return false;
+                }
+                start -= 2;
+            }
+            if !is(start.checked_sub(1), &["(", "[", ","]) || !is(Some(end + 1), &[")", "]", ","]) {
+                return false;
+            }
+            let Some(opener) = self.around.get(start).copied().flatten() else { return false };
+            let Some(closer) = self.close[opener] else { return false };
+            let before = opener.checked_sub(1).map(|at| &statement[at]);
+            let follows_value = before.is_some_and(|t| t.kind == Kind::Word || t.is(")") || t.is("]"));
+            if statement[opener].is("(") && follows_value {
+                return before.is_some_and(|t| t.kind == Kind::Word && READERS.contains(&t.text.as_str()));
+            }
+            // Otherwise a list or a tuple, not a subscript or a dictionary.
+            if statement[opener].is("{") || follows_value {
+                return false;
+            }
+            (start, end) = (opener, closer);
+        }
+        false
+    }
+}
+
+/// Words of Python that never name a value.
+const KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+];
+
+/// Whether `tokens` are exactly one expression of numbers, names, `+ - * / // **`,
+/// parentheses, unary signs, calls and subscripts.
+fn is_expression(tokens: &[Token]) -> bool {
+    let mut at = 0;
+    expression(tokens, &mut at, 0) && at == tokens.len()
+}
+
+/// Step over an operator, or a sum of operands, from `at`.
+fn expression(tokens: &[Token], at: &mut usize, depth: usize) -> bool {
+    loop {
+        if !operand(tokens, at, depth) {
+            return false;
+        }
+        if !tokens.get(*at).is_some_and(|t| ["+", "-", "*", "/", "//", "**"].iter().any(|op| t.is(op))) {
+            return true;
+        }
+        *at += 1;
+    }
+}
+
+fn operand(tokens: &[Token], at: &mut usize, depth: usize) -> bool {
+    if depth > MAX_EXPRESSION_DEPTH {
+        return false;
+    }
+    while tokens.get(*at).is_some_and(|t| t.is("+") || t.is("-")) {
+        *at += 1;
+    }
+    let Some(token) = tokens.get(*at) else { return false };
+    *at += 1;
+    let closed = |at: &mut usize, close: &str| {
+        let found = tokens.get(*at).is_some_and(|t| t.is(close));
+        *at += usize::from(found);
+        found
+    };
+    match token.kind {
+        Kind::Number => is_number(&token.text),
+        Kind::Punct if token.is("(") => expression(tokens, at, depth + 1) && closed(at, ")"),
+        Kind::Word if !KEYWORDS.contains(&token.text.as_str()) => {
+            while tokens.get(*at).is_some_and(|t| t.is("."))
+                && tokens.get(*at + 1).is_some_and(|t| t.kind == Kind::Word && !KEYWORDS.contains(&t.text.as_str()))
+            {
+                *at += 2;
+            }
+            if closed(at, "(") {
+                while !closed(at, ")") {
+                    if !expression(tokens, at, depth + 1) {
+                        return false;
+                    }
+                    if !closed(at, ",") {
+                        return closed(at, ")");
+                    }
+                }
+            }
+            while closed(at, "[") {
+                if !(expression(tokens, at, depth + 1) && closed(at, "]")) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    let text = text.replace('_', "").to_ascii_lowercase();
+    let radix = [("0b", 2), ("0o", 8), ("0x", 16)]
+        .into_iter()
+        .find_map(|(prefix, radix)| Some((text.strip_prefix(prefix)?, radix)));
+    match radix {
+        Some((digits, radix)) => i64::from_str_radix(digits, radix).is_ok(),
+        None => text.parse::<f64>().is_ok(),
+    }
+}
+
 /// The expressions between the braces of a string.
 fn interpolations(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -450,26 +599,39 @@ impl Script {
         // `a, b = x, y`: every value is read before any name changes.
         let (names, values) = (arguments(target), arguments(value));
         let simple_names = names.iter().all(|name| matches!(name, [token] if token.kind == Kind::Word));
-        if plain && simple_names && names.len() > 1 && names.len() == values.len() {
-            // `q, c = QuantumRegister(2), ClassicalRegister(2)`.
-            let register = |value: &&[Token]| whole_call(value).is_some_and(|(call, _)| call.ends_with("Register"));
-            if values.iter().all(register) {
-                for (name, value) in names.iter().zip(&values) {
-                    let [name] = name else { continue };
-                    self.assign(&name.text, value, line, notes)?;
-                }
-                return Ok(());
-            }
-            let mut bindings = Vec::new();
+        let unpacked = values.iter().any(|value| value.first().is_some_and(|t| t.is("*") || t.is("**")));
+        if plain && simple_names && !unpacked && names.len() > 1 && names.len() == values.len() {
+            let mut read = Vec::new();
             for (name, value) in names.iter().zip(&values) {
                 let [name] = name else { continue };
-                bindings.push(self.binding(&name.text, value, line));
-            }
-            for ((name, value), binding) in names.iter().zip(&values).zip(bindings) {
-                let [name] = name else { continue };
-                self.rebind(&name.text, line)?;
+                // `q, c = QuantumRegister(2), ClassicalRegister(2)`.
+                if let Some(register) = self.declaration(value, line)? {
+                    read.push((&name.text, Err(register)));
+                    continue;
+                }
+                if value.iter().any(|token| token.is_word("QuantumCircuit")) {
+                    return Err(refused(line, "This way of building a circuit"));
+                }
                 self.other(value)?;
-                self.variables.insert(name.text.clone(), binding);
+                let binding = self.binding(&name.text, value, line);
+                // One list under two names could be changed through either.
+                let shared = matches!(value, [other] if matches!(self.variables.get(&other.text), Some(Binding::List(_))));
+                let binding = if shared { Binding::Unknown } else { binding };
+                read.push((&name.text, Ok((binding, self.is_derived(value)))));
+            }
+            for (name, value) in read {
+                self.rebind(name, line)?;
+                match value {
+                    Ok((binding, derived)) => {
+                        if derived {
+                            self.derived.insert(name.clone());
+                        }
+                        self.variables.insert(name.clone(), binding);
+                    }
+                    Err(register) => {
+                        self.registers.insert(name.clone(), register);
+                    }
+                }
             }
             return Ok(());
         }
@@ -558,14 +720,20 @@ impl Script {
                 && statement.get(1).is_some_and(|token| token.is("."))
                 && assignments(statement).is_empty()
         });
-        let mut calls: Vec<Option<&str>> = Vec::new();
+        // For each open bracket, the call it belongs to and how many calls
+        // are open there.
+        let mut calls: Vec<(Option<&str>, usize)> = Vec::new();
         let mut changed = Vec::new();
         for (index, token) in statement.iter().enumerate() {
             let before = index.checked_sub(1).and_then(|before| statement.get(before));
-            if token.is("(") {
-                calls.push(before.filter(|name| name.kind == Kind::Word).map(|name| name.text.as_str()));
-            } else if token.is("[") || token.is("{") {
-                calls.push(calls.last().copied().flatten());
+            if token.is("(") || token.is("[") || token.is("{") {
+                let (name, depth) = calls.last().copied().unwrap_or((None, 0));
+                let call = token.is("(") && before.is_some_and(|t| t.kind == Kind::Word || t.is(")") || t.is("]"));
+                calls.push(if call {
+                    (before.filter(|t| t.kind == Kind::Word).map(|t| t.text.as_str()), depth + 1)
+                } else {
+                    (name, depth)
+                });
             } else if token.is(")") || token.is("]") || token.is("}") {
                 calls.pop();
             }
@@ -581,10 +749,12 @@ impl Script {
             let next = statement.get(index + 1);
             let indexed = next.is_some_and(|next| next.is("["));
             let attribute = next.is_some_and(|next| next.is("."));
+            // Handed to the circuit's own method, not to a call inside it.
             let passed = before.is_some_and(|t| t.is("(") || t.is(",") || t.is("[") || t.is("="))
-                && match calls.last().copied().flatten() {
-                    Some("len" | "print") => true,
-                    _ => circuit_call && !calls.is_empty(),
+                && match calls.last().copied() {
+                    Some((Some("len" | "print"), _)) => true,
+                    Some((_, depth)) => circuit_call && depth == 1,
+                    None => false,
                 };
             if attribute || !(indexed || passed) {
                 changed.push(token.text.clone());
@@ -653,13 +823,18 @@ impl Script {
         if tokens.len() > MAX_EXPRESSION_TOKENS {
             return Err(too_long());
         }
+        if tokens.iter().any(|token| token.is("^")) {
+            return Err(ImportError::at(line, "\"^\" means exclusive or in Python; write ** for a power."));
+        }
+        // Anything but a plain expression, such as a comprehension or a
+        // conditional one, has no value here.
+        if !is_expression(tokens) {
+            return Err(ImportError::at(line, "This angle is not a plain expression."));
+        }
         let mut out: Vec<Token> = Vec::new();
         let mut index = 0;
         while let Some(token) = tokens.get(index) {
             index += 1;
-            if token.is("^") {
-                return Err(ImportError::at(line, "\"^\" means exclusive or in Python; write ** for a power."));
-            }
             if token.is(".") {
                 return Err(ImportError::at(line, "This angle is not a plain expression."));
             }
@@ -746,6 +921,10 @@ impl Script {
                 value.text = inner.to_string();
             }
         }
+        // Code export must not take a parameter for a number.
+        if let Some(symbol) = symbols.iter().find(|symbol| parse_angle(symbol).is_ok()) {
+            return Err(ImportError::at(line, format!("The parameter \"{symbol}\" would read as a number.")));
+        }
         angle_text(&out, line)
     }
 
@@ -770,7 +949,9 @@ impl Script {
     /// What `name = value` leaves in `name`.
     fn binding(&mut self, name: &str, value: &[Token], line: usize) -> Binding {
         if let [open, inner @ .., close] = value {
-            if open.is("[") && close.is("]") && closing(value, 0) == Some(value.len() - 1) {
+            let list = open.is("[") && close.is("]");
+            let tuple = open.is("(") && close.is(")") && arguments(inner).len() > 1;
+            if (list || tuple) && closing(value, 0) == Some(value.len() - 1) {
                 let parts = arguments(inner);
                 if parts.len() > MAX_BITS {
                     return Binding::Unknown;
@@ -840,37 +1021,25 @@ impl Script {
         }
     }
 
-    /// A statement that must leave the circuit alone.
+    /// A statement that must leave the circuit alone. The circuit may only be
+    /// the receiver of a read-only method or attribute, or be handed as it is,
+    /// alone or in a list or tuple, to a function that only reads it.
     fn other(&self, statement: &[Token]) -> Result<(), ImportError> {
-        // The enclosing calls' names, one entry per open bracket.
-        let mut calls: Vec<Option<&str>> = Vec::new();
+        let brackets = Brackets::of(statement);
         for (index, token) in statement.iter().enumerate() {
-            if token.is("(") {
-                let name = index.checked_sub(1).and_then(|before| statement.get(before));
-                // A tuple's bracket stays within the call around it.
-                calls.push(match name {
-                    Some(name) if name.kind == Kind::Word => Some(name.text.as_str()),
-                    Some(before) if before.is("(") || before.is("[") || before.is(",") => {
-                        calls.last().copied().flatten()
-                    }
-                    _ => None,
-                });
-                continue;
-            }
-            if token.is("[") || token.is("{") {
-                calls.push(calls.last().copied().flatten());
-                continue;
-            }
-            if token.is(")") || token.is("]") || token.is("}") {
-                calls.pop();
-                continue;
-            }
             if token.kind != Kind::Word || index > 0 && statement[index - 1].is(".") {
                 continue;
             }
             let method = statement.get(index + 1).filter(|next| next.is(".")).and_then(|_| statement.get(index + 2));
             let method = method.map(|method| method.text.as_str());
             if Some(&token.text) == self.circuit.as_ref() {
+                // A keyword argument that happens to share the name.
+                let keyword = index > 0
+                    && (statement[index - 1].is("(") || statement[index - 1].is(","))
+                    && statement.get(index + 1).is_some_and(|next| next.is("="));
+                if keyword {
+                    continue;
+                }
                 let allowed = match method {
                     // Their contents must not be changed through them either.
                     Some("qubits" | "clbits" | "parameters" | "metadata" | "layout") => {
@@ -879,7 +1048,7 @@ impl Script {
                     // It can change the circuit when told to work in place.
                     Some("assign_parameters") => only_argument(statement, index + 3),
                     Some(method) => READ_ONLY.contains(&method),
-                    None => calls.last().copied().flatten().is_some_and(|call| READERS.contains(&call)),
+                    None => brackets.handed_to_a_reader(statement, index),
                 };
                 if !allowed {
                     return Err(refused(token.line, "Using the circuit this way"));
@@ -910,31 +1079,17 @@ impl Script {
         // Read before the old value goes: `theta = 2 * theta`.
         let binding = self.binding(name, value, line);
         let derived = self.is_derived(value);
+        // Read before the name changes, as the size may use it.
+        let register = self.declaration(value, line)?;
         self.rebind(name, line)?;
-        let register = |kind: &str| match kind {
-            "QuantumRegister" | "AncillaRegister" => Some(true),
-            "ClassicalRegister" => Some(false),
-            _ => None,
-        };
         if let Some((call, inner)) = whole_call(value) {
             if call == "QuantumCircuit" {
                 return self.create(name, inner, line, notes);
             }
-            if let Some(quantum) = register(call) {
-                let parts = arguments(inner);
-                let size = parts.first().map(|&part| match part {
-                    [word, equals, rest @ ..] if word.is_word("size") && equals.is("=") => rest,
-                    part => part,
-                });
-                let size = size.and_then(|size| self.integer(size));
-                let limit = if quantum { CircuitDocument::MAX_ROWS } else { MAX_BITS };
-                let size = size.and_then(|size| usize::try_from(size).ok()).filter(|&size| size <= limit);
-                let Some(size) = size else {
-                    return Err(ImportError::at(line, format!("A register needs a whole number of at most {limit}.")));
-                };
-                self.registers.insert(name.to_string(), Declared { quantum, size, offset: None });
-                return Ok(());
-            }
+        }
+        if let Some(register) = register {
+            self.registers.insert(name.to_string(), register);
+            return Ok(());
         }
         if value.iter().any(|token| token.is_word("QuantumCircuit")) {
             return Err(refused(line, "This way of building a circuit"));
@@ -945,6 +1100,27 @@ impl Script {
         }
         self.variables.insert(name.to_string(), binding);
         Ok(())
+    }
+
+    /// The register `value` declares, if it declares one.
+    fn declaration(&self, value: &[Token], line: usize) -> Result<Option<Declared>, ImportError> {
+        let Some((call, inner)) = whole_call(value) else { return Ok(None) };
+        let quantum = match call {
+            "QuantumRegister" | "AncillaRegister" => true,
+            "ClassicalRegister" => false,
+            _ => return Ok(None),
+        };
+        let size = arguments(inner).first().map(|&part| match part {
+            [word, equals, rest @ ..] if word.is_word("size") && equals.is("=") => rest,
+            part => part,
+        });
+        let size = size.and_then(|size| self.integer(size));
+        let limit = if quantum { CircuitDocument::MAX_ROWS } else { MAX_BITS };
+        let size = size.and_then(|size| usize::try_from(size).ok()).filter(|&size| size <= limit);
+        let Some(size) = size else {
+            return Err(ImportError::at(line, format!("A register needs a whole number of at most {limit}.")));
+        };
+        Ok(Some(Declared { quantum, size, offset: None }))
     }
 
     /// Simple integer arithmetic: `+ - * //` and parentheses over literals,
