@@ -102,7 +102,7 @@ fn single_qubit(label: &str) -> Option<Result<SingleQubit, String>> {
 }
 
 /// Evaluate an angle label to radians.
-fn parse_angle(label: &str) -> Result<f64, String> {
+pub(crate) fn parse_angle(label: &str) -> Result<f64, String> {
     let mut text = String::new();
     let mut rest = label.trim();
     if rest.is_empty() {

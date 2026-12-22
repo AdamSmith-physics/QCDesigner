@@ -18,6 +18,7 @@ mod test_circuits;
 mod figure_export;
 mod code_export_dialog;
 mod export_options_dialog;
+mod import_dialog;
 mod file_names;
 #[cfg(not(target_family = "wasm"))]
 mod export_dialog;
@@ -25,6 +26,7 @@ mod quantikz_export;
 mod qasm_export;
 mod qiskit_export;
 mod project_file;
+mod import;
 #[cfg(not(target_family = "wasm"))]
 mod file_io;
 #[cfg(target_family = "wasm")]
