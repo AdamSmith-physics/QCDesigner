@@ -226,7 +226,7 @@ fn refusals_name_the_line_and_construct() {
     refused("negctrl(2) @ z q[0], q[1], q[2];", 3, "modifier");
     refused("c[0] = measure q[0];\nif (c != 1) x q[1];", 4, "whole register");
     refused("if (c[0]) x q[1];", 3, "no measurement");
-    refused("c[0] = measure q[0];\nif (c[0]) cx q[1], q[2];", 4, "single-qubit");
+    refused("c[0] = measure q[0];\nif (c[0]) reset q[1];", 4, "measurement or Reset");
     refused("c[0] = measure q[0];\nif (c[0]) { x q[1]; } else { z q[1]; }", 4, "else");
     refused("ctrl @ h q[0], q[1];", 3, "modifier");
     refused("pow(2) @ x q[0];", 3, "pow");
@@ -503,7 +503,7 @@ fn qiskit_refusals_name_the_line_and_construct() {
     qiskit_refused("qc.h(0, ctrl_state=0)", 3, "ctrl_state");
     qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)) as else_:\n    qc.x(1)", 4, "\"with\"");
     qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    with qc.if_test((0, 1)):\n        qc.x(1)", 5, "nested");
-    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    qc.cx(1, 2)", 5, "single-qubit");
+    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    qc.measure(1, 1)", 5, "measurement or Reset");
     qiskit_refused("with qc.if_test((0, 1)):\n    qc.x(1)", 4, "no measurement");
     qiskit_refused("with open('f') as f:\n    pass", 3, "\"with\"");
     qiskit_refused("qc.h(0", 3, "");
@@ -629,9 +629,7 @@ fn quantikz_refusals_name_the_line_and_construct() {
     refused("& \\meter{} & \\setwiretype{c} & \\gate{X}", 2, "classical");
     refused("& \\gate{H} & \\setwiretype{c}", 2, "without a measurement");
     refused("& \\meter{} & \\setwiretype{c} & \\ctrl{1} \\\\\n& & & \\targ{} \\vqw{1} \\\\\n&", 3, "vqw");
-    refused("& \\meter{} & \\setwiretype{c} & \\ctrl{1} \\\\\n& & & \\gate[2]{U} \\\\\n&", 2, "single-qubit");
-    refused("& \\meter{}\\wire[d][1]{c} \\\\\n& \\gate[2]{U} \\\\\n&", 2, "single-qubit");
-    refused("& \\meter{}\\wire[d][1]{c} \\\\\n& \\meter{}", 2, "single-qubit");
+    refused("& \\meter{}\\wire[d][1]{c} \\\\\n& \\meter{}", 2, "Only a gate");
     refused("\\setwiretype{c} & \\ctrl{1} \\\\\n& \\gate{X}", 2, "no earlier measurement");
     refused("& \\meter{}\\wire[d][2]{c} \\\\\n& \\gate{X} \\\\\n& \\gate{Z}\\wire[u][1]{c}", 4, "must join");
     refused("& \\meter{} & \\setwiretype{c} & \\ctrl{2} \\\\\n& & \\meter{}\\wire[u][1]{c} & \\\\\n& & & \\gate{X}", 2, "unclear which result");
@@ -990,6 +988,118 @@ fn a_look_alike_of_an_open_gate_stays_a_custom_box() {
     }
 }
 
+#[test]
+fn conditions_on_every_gate_in_openqasm() {
+    let source = r#"
+qubit[4] q; bit c;
+c = measure q[0];
+if (c) cx q[1], q[2];
+if (!c) { x q[3]; cz q[1], q[2]; swap q[2], q[3]; rzz(pi/2) q[1], q[3]; }
+if (c) ctrl(2) @ x q[1], q[2], q[3];
+"#;
+    assert_eq!(
+        gates(source),
+        [
+            "0 M/c 0 ->4",
+            "1 CNOT 1,2 if 4",
+            "2 X 3 unless 4",
+            "3 CZ 1,2 unless 4",
+            "4 SWAP 2,3 unless 4",
+            "5 RZZ(pi/2) 1,3 unless 4",
+            "6 CNOT 1,2,3 if 4",
+        ]
+    );
+}
+
+/// One gate of every kind that both code exporters write, each conditioned on
+/// one measurement, open and filled in turn.
+fn conditioned_gates() -> CircuitDocument {
+    let mut d = CircuitDocument::new(5, 12).unwrap();
+    d.set_wire_classical(4, true);
+    let meter = d.place(GateType::Measurement, 0, vec![0], "").unwrap();
+    d.set_result_wire(meter, Some(4)).unwrap();
+    let cnot = d.place_cnot(2, vec![1, 2, 3], 1, "").unwrap();
+    let cz = d.place(GateType::CZ, 3, vec![1, 2], "").unwrap();
+    d.set_control_open(cz, 1, true);
+    d.set_control_open(cz, 2, true);
+    let swap = d.place(GateType::Swap, 4, vec![1, 3], "").unwrap();
+    let phase = d.place(GateType::ControlledPhase, 5, vec![2, 1], "pi/4").unwrap();
+    let mut gates = vec![cnot, cz, swap, phase];
+    for (column, operation) in [GateType::RXX, GateType::RYY, GateType::RZZ].into_iter().enumerate() {
+        gates.push(d.place(operation, 6 + column, vec![1, 2], "pi/2").unwrap());
+    }
+    gates.push(d.place(GateType::SingleQubit, 9, vec![3], "H").unwrap());
+    for (index, gate) in gates.into_iter().enumerate() {
+        d.set_condition_source(gate, Some(meter)).unwrap();
+        d.set_condition_open(gate, index % 2 == 1);
+    }
+    d
+}
+
+#[test]
+fn conditions_on_every_gate_round_trip_through_all_three_formats() {
+    let document = conditioned_gates();
+    round_trip("conditioned", &document);
+
+    // Qiskit writes every gate; OpenQASM has no arbitrary angles.
+    let qiskit = crate::qiskit_export::export_qiskit(&document).unwrap();
+    let mut without_angles = document.clone();
+    for gate in document.gates().filter(|gate| gate.label.starts_with("pi")) {
+        assert!(without_angles.remove(gate.id()).is_some());
+    }
+    let qasm = crate::qasm_export::export_openqasm(&without_angles).unwrap();
+    for (comment, export, document) in [("#", qiskit, &document), ("//", qasm, &without_angles)] {
+        let imported = ok(&export, Format::Auto).document;
+        let again = if comment == "#" {
+            crate::qiskit_export::export_qiskit(&imported).unwrap()
+        } else {
+            crate::qasm_export::export_openqasm(&imported).unwrap()
+        };
+        // Several statements in one block come back as a condition on each
+        // gate: a multi-target CNOT as one per target, and a CZ with both ends
+        // open as `x`, CZ, `x`. Only the block boundaries differ.
+        let unwrapped = |source: &str| -> Vec<String> {
+            code(source, comment)
+                .into_iter()
+                .filter(|line| !line.starts_with("if ") && !line.starts_with("with ") && line.trim() != "}")
+                .map(|line| line.trim().to_string())
+                .collect()
+        };
+        assert_eq!(unwrapped(&again), unwrapped(&export), "{export}");
+        let conditions = imported.gates().filter(|gate| gate.condition_source().is_some()).count();
+        let expected = document.gates().filter(|gate| gate.condition_source().is_some()).count();
+        // One more for the multi-target CNOT, two for the CZ's flips.
+        assert_eq!(conditions, expected + 3, "{export}");
+    }
+}
+
+#[test]
+fn quantikz_conditions_between_and_outside_multi_wire_gates() {
+    let mut d = CircuitDocument::new(7, 10).unwrap();
+    d.set_wire_classical(0, true);
+    d.set_wire_classical(3, true);
+    d.set_wire_classical(6, true);
+    let mut column = 1;
+    for (wire, meter_wire) in [(0, 1), (3, 2), (6, 4)] {
+        let meter = d.place(GateType::Measurement, 0, vec![meter_wire], "").unwrap();
+        // The measurements share column 0 only when their routes do not overlap.
+        d.set_result_wire(meter, Some(wire)).unwrap();
+        for open in [false, true] {
+            let cnot = d.place(GateType::CNOT, column, vec![2, 4], "").unwrap();
+            let cz = d.place(GateType::CZ, column + 1, vec![2, 4], "").unwrap();
+            let swap = d.place(GateType::Swap, column + 2, vec![2, 4], "").unwrap();
+            let phase = d.place(GateType::ControlledPhase, column + 3, vec![4, 2], "pi").unwrap();
+            for gate in [cnot, cz, swap, phase] {
+                d.set_condition_source(gate, Some(meter)).unwrap();
+                d.set_condition_open(gate, open);
+            }
+            column += 4;
+            d.grow_columns(column + 4);
+        }
+    }
+    round_trip("around", &d);
+}
+
 /// The gates of a Qiskit script after `qc = QuantumCircuit(3, 2)`.
 #[track_caller]
 fn qiskit_gates(body: &str) -> (Vec<String>, Vec<String>) {
@@ -1009,7 +1119,8 @@ fn everything_on_a_with_line_is_inside_the_block() {
     let (found, _) = qiskit_gates("qc.measure(0, 0)\nwith qc.if_test((0, 1)):\n    qc.x(1); qc.y(2)\nqc.z(1)");
     assert_eq!(found, ["0 M/c 0 ->3", "1 X 1 if 3", "2 Z 1", "2 Y 2 if 3"]);
     qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)):; qc.x(1)", 4, "\";\"");
-    qiskit_refused("qc.measure(0, 0)\nwith qc.if_test((0, 1)): qc.x(1); qc.cx(1, 2)", 4, "single-qubit");
+    let (found, _) = qiskit_gates("qc.measure(0, 0)\nwith qc.if_test((0, 1)): qc.x(1); qc.cx(1, 2)");
+    assert_eq!(found, ["0 M/c 0 ->3", "1 X 1 if 3", "2 CNOT 1,2 if 3"]);
     let (found, notes) = qiskit_gates("qc.measure(0, 0)\nwith qc.if_test((0, 1), label='a'):\n    qc.x(1)");
     assert_eq!(found, ["0 M/c 0 ->3", "1 X 1 if 3"]);
     assert!(has_note(&notes, "label"));
@@ -1272,6 +1383,38 @@ fn common_tutorial_lines_around_a_circuit_are_still_accepted() {
     );
     assert_eq!(found, ["0 H 0", "0 H 1", "1 CNOT 0,1,2"]);
     ok("\\begin{quantikz}[slice all, row sep={0.8cm,between origins}]\n\\lstick{$\\ket{0}^{\\otimes n}$} & \\gate{H} & \\meter{$m_1$}\n\\end{quantikz}", Format::Quantikz);
+}
+
+#[test]
+fn a_classical_wire_may_reach_any_row_of_a_box() {
+    let source = |body: &str| format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}");
+    // A meter's wire ending on the lower row of a box.
+    let found = gates(&source("& \\gate[2]{U} & \\\\\n& & \\\\\n& \\meter{}\\wire[u][1]{c} &"));
+    assert!(found.iter().any(|gate| gate.starts_with("1 box(U) 0,1 if")), "{found:?}");
+    // A wire from a measured wire in a later column.
+    let found = gates(&source("& & \\gate[2]{U} & \\\\\n& & & \\\\\n& \\meter{} & \\setwiretype{c}\\wire[u][1]{c} &"));
+    assert!(found.iter().any(|gate| gate.contains("box(U) 0,1 if")), "{found:?}");
+}
+
+#[test]
+fn a_control_chain_through_a_classical_wire() {
+    let source = |first: &str, middle: &str, last: &str| {
+        format!("\\begin{{quantikz}}[wire types={{q,q,c,q}}]\n& & {first} & \\\\\n& \\meter{{}}\\wire[d][1]{{c}} & & \\\\\n& & {middle} & \\\\\n& & {last} &\n\\end{{quantikz}}")
+    };
+    // Downwards from a filled and an open control, and upwards.
+    for (first, middle, last, value) in [
+        (r"\ctrl{2}", r"\ctrl{1}", r"\targ{}", "if"),
+        (r"\ctrl{2}", r"\octrl{1}", r"\targ{}", "unless"),
+        (r"\targ{}", r"\ctrl{-2}", r"\ctrl{-1}", "if"),
+    ] {
+        let found = gates(&source(first, middle, last));
+        assert!(found.iter().any(|gate| gate.contains("CNOT") && gate.contains(&format!(" {value} "))), "{found:?}");
+    }
+    // A control that stops at the classical wire, or turns back, joins nothing.
+    for (first, middle) in [(r"\ctrl{2}", r"\control{}"), (r"\ctrl{2}", r"\ctrl{-2}"), (r"\ctrl{2}", "")] {
+        let found = error(&source(first, middle, ""), Format::Quantikz);
+        assert!(found.message.contains("classical wire 3"), "{middle}: {found}");
+    }
 }
 
 #[test]

@@ -34,7 +34,10 @@ const NAME_VERSION: u32 = 13;
 /// Open controls and open classical conditions. Version 14 adds `open_controls`
 /// (wires) and `condition_open` to a gate; without them everything is filled.
 const OPEN_CONTROL_VERSION: u32 = 14;
-const VERSION: u32 = OPEN_CONTROL_VERSION;
+/// Classical conditions on any gate. Before version 15 only a single-qubit gate
+/// could have one.
+const CONDITION_ANY_GATE_VERSION: u32 = 15;
+const VERSION: u32 = CONDITION_ANY_GATE_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -299,6 +302,7 @@ impl Project {
             let swap_style = gate.swap_style.unwrap_or_default();
             let connection_style = gate.connection_style.unwrap_or_default();
             let is_measurement = gate.operation == GateType::Measurement;
+            let is_single_qubit = gate.operation == GateType::SingleQubit;
             let placement = match (self.version, &gate.operation, gate.control_count) {
                 (version, GateType::CNOT, Some(count)) if version > LEGACY_VERSION => {
                     document.place_cnot(gate.column, gate.operands, count, &gate.label)
@@ -355,6 +359,8 @@ impl Project {
             }
             if let Some(source_index) = gate.condition_source {
                 ensure!(self.version >= FEEDBACK_VERSION, "condition_source for gate {} needs project version {FEEDBACK_VERSION}", index + 1);
+                ensure!(is_single_qubit || self.version >= CONDITION_ANY_GATE_VERSION,
+                    "condition_source for gate {} needs project version {CONDITION_ANY_GATE_VERSION}", index + 1);
                 conditions.push((index, id, source_index));
             }
             if let Some(open) = gate.condition_open {
@@ -1592,5 +1598,27 @@ mod tests {
         reject(&|v| v["gates"][cnot]["condition_open"] = serde_json::json!(false), "has no condition");
         reject(&|v| v["version"] = serde_json::json!(NAME_VERSION), "needs project version 14");
         assert!(good["gates"][single]["condition_source"].is_number());
+    }
+
+    #[test]
+    fn conditions_on_other_gates_require_version_fifteen() {
+        let _guard = crate::models::test_support::lock_ids();
+        let mut document = CircuitDocument::new(3, 3).unwrap();
+        document.set_wire_classical(2, true);
+        let meter = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        document.set_meter_output(meter, crate::utils::MeterOutput::Quantum);
+        document.set_result_wire(meter, Some(2)).unwrap();
+        let gate = document.place(GateType::CNOT, 1, vec![0, 1], "").unwrap();
+        document.set_condition_source(gate, Some(meter)).unwrap();
+        document.set_condition_open(gate, true);
+
+        let bytes = Project::capture(&document).to_bytes().unwrap();
+        let loaded = Project::from_bytes(&bytes).unwrap();
+        assert_eq!(Project::capture(&loaded).to_bytes().unwrap(), bytes);
+
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old["version"] = serde_json::json!(14);
+        let error = Project::from_bytes(&serde_json::to_vec(&old).unwrap()).unwrap_err();
+        assert!(format!("{error:#}").contains("needs project version 15"), "{error:#}");
     }
 }

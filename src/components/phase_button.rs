@@ -16,11 +16,13 @@ use crate::utils::constants::gate_button as constants;
 pub fn cz_button(
     render_settings: RenderSettings,
     gate: &Gate,
+    hidden: Option<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let geometry = cz_symbol(&render_settings, gate.pair_wires())
+    let mut geometry = cz_symbol(&render_settings, gate.pair_wires())
         .with_open(&cz_wires(gate.pair_wires()), gate.open_controls());
+    geometry.hidden = hidden;
     let size = geometry.bounds;
     symbol_button(gate, size, render_settings, is_selected, true, None, on_click, move |window, bounds| {
         paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
@@ -41,6 +43,7 @@ pub fn controlled_phase_button(
     render_settings: RenderSettings,
     gate: &Gate,
     latex_label: &Entity<LatexLabel>,
+    hidden: Option<(f32, f32)>,
     is_selected: bool,
     font_family: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -79,8 +82,9 @@ pub fn controlled_phase_button(
     let open = gate.open_controls().to_vec();
     symbol_button(gate, size, render_settings, is_selected, true, Some(body.into_any_element()), on_click, move |window, bounds| {
         let width = f32::from(bounds.size.width);
-        let symbol = controlled_phase_symbol_of_width(&settings, [control, target], width).symbol
+        let mut symbol = controlled_phase_symbol_of_width(&settings, [control, target], width).symbol
             .with_open(&[control], &open);
+        symbol.hidden = hidden;
         paint_cnot(window, bounds.origin, &symbol, constants::BUTTON_FG)
     })
 }

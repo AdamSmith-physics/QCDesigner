@@ -1081,7 +1081,7 @@ impl Grid {
                 self.switch(row, switch, line, &mut states, &mut touched, &own_meter, &mut labels, &mut hidden)?;
             }
             let first_new = self.placed.partition_point(|placed| placed.column < column - self.offset);
-            self.connect(column, &specials, rows, notes)?;
+            self.connect(column, &specials, &states, notes)?;
             self.routes(column, first_new, &cells, &mut states, &mut touched, &mut labels, notes)?;
         }
 
@@ -1153,9 +1153,25 @@ impl Grid {
         &mut self,
         column: usize,
         specials: &[Special],
-        rows: usize,
+        states: &[Wire],
         notes: &mut Notes,
     ) -> Result<(), ImportError> {
+        let rows = states.len();
+        // A chain such as `\ctrl{1}`, then `\ctrl{1}` on a classical wire, then
+        // `\targ{}`: the line from a quantum control arrives at the classical
+        // wire and leaves it on the other side. Its dot there is a condition,
+        // and the line carries on to the gate.
+        let passes = |special: &Special| {
+            let Item::Control { offset: Some(out), .. } = special.item else { return false };
+            special.classical
+                && specials.iter().any(|from| {
+                    let Item::Control { offset: Some(reach), .. } = from.item else { return false };
+                    !from.classical
+                        && from.row.checked_add_signed(*reach) == Some(special.row)
+                        && reach.signum() == out.signum()
+                })
+        };
+        let mut passing = vec![false; rows];
         let target_row = |row: usize, reach: isize, line: usize| {
             row.checked_add_signed(reach)
                 .filter(|&target| target < rows)
@@ -1165,6 +1181,9 @@ impl Grid {
         // make conditions instead.
         let mut spans = Vec::new();
         let mut conditions = Vec::new();
+        // Dots on classical wires that join nothing themselves: they condition
+        // the gate whose line passes through them.
+        let mut dots = Vec::new();
         let mut ends = vec![false; rows];
         for special in specials {
             let reach = match special.item {
@@ -1177,13 +1196,17 @@ impl Grid {
             }
             let Some(reach) = reach else {
                 if classical {
-                    return Err(ImportError::at(special.line, "This control on a classical wire joins nothing."));
+                    let value = !matches!(special.item, Item::Control { open: true, .. });
+                    dots.push((special.row, value, special.line));
                 }
                 continue;
             };
             let target = target_row(special.row, reach, special.line)?;
             if let Item::Control { open, .. } = special.item {
-                if classical {
+                if passes(special) {
+                    passing[special.row] = true;
+                    dots.push((special.row, !*open, special.line));
+                } else if classical {
                     conditions.push((special.row, target, !*open, special.line));
                     continue;
                 }
@@ -1215,12 +1238,32 @@ impl Grid {
             }
         }
         for (&(top, bottom, line), members) in merged.iter().zip(members) {
-            if (top..=bottom).any(|row| ends[row] && !members.iter().any(|member| member.row == row)) {
+            let open_end = (top..=bottom)
+                .find(|&row| ends[row] && !passing[row] && !members.iter().any(|member| member.row == row));
+            if let Some(row) = open_end {
+                if states[row] == Wire::Classical || specials.iter().any(|special| special.row == row && special.classical) {
+                    return Err(ImportError::at(line, format!(
+                        "A quantum control or swap is joined to classical wire {} (counting from 1). A classical control can only be read where it passes through to a gate on the other side.",
+                        row + 1
+                    )));
+                }
                 return Err(ImportError::at(line, "A control or swap points at a cell with nothing it can join (a control on a multi-wire gate has no equivalent)."));
             }
             self.joined(column, line, &members, &ends, notes)?;
         }
 
+        for (row, value, line) in dots {
+            // Placed gates of this column whose wires pass around the dot.
+            let around = |gate: &&Placed| {
+                let wires = &gate.gate.wires;
+                !wires.contains(&row) && wires.iter().any(|&wire| wire < row) && wires.iter().any(|&wire| wire > row)
+            };
+            let target = self.placed.iter().rev().take_while(|gate| gate.column == column - self.offset).find(around);
+            let Some(target) = target.and_then(|gate| gate.gate.wires.first().copied()) else {
+                return Err(ImportError::at(line, "This control on a classical wire joins nothing."));
+            };
+            conditions.push((row, target, value, line));
+        }
         for (source_row, target, value, line) in conditions {
             let measurement = self.source(source_row, column - self.offset, line)?;
             self.condition(column - self.offset, Link { measurement, target, value, line })?;
@@ -1244,14 +1287,14 @@ impl Grid {
         }
     }
 
-    /// Condition the single-qubit gate this column has on the link's target.
+    /// Condition the gate this column has on the link's target.
     fn condition(&mut self, column: usize, link: Link) -> Result<(), ImportError> {
         let Link { measurement, target, value, line } = link;
         let found = self.placed.iter_mut().rev().take_while(|gate| gate.column == column).find(|gate| {
-            gate.gate.operation == GateType::SingleQubit && gate.gate.wires == [target]
+            gate.gate.operation.can_be_conditioned() && gate.gate.wires.contains(&target)
         });
         let Some(gate) = found else {
-            return Err(ImportError::at(line, "Only a single-qubit gate can be controlled by a classical wire."));
+            return Err(ImportError::at(line, "Only a gate can be controlled by a classical wire."));
         };
         if gate.condition.is_some() {
             return Err(ImportError::at(line, "Two classical wires control one gate; only one condition is supported."));
@@ -1388,6 +1431,13 @@ impl Grid {
                 .map(|index| first_new + index)
         };
         let item = |row: usize| at(row).and_then(|cell| cell.item.as_ref());
+        // Rows under a `\gate` box: a wire reaching any of them reaches the gate.
+        let mut boxed = vec![false; rows];
+        for row in 0..rows {
+            if let Some(Item::Gate { wires, .. }) = item(row) {
+                boxed.iter_mut().skip(row).take(*wires).for_each(|covered| *covered = true);
+            }
+        }
         let mut written = Vec::new();
         let mut links = Vec::new();
         for row in 0..rows {
@@ -1405,7 +1455,7 @@ impl Grid {
                 (None, None) => None,
             };
             if let Some((meter, destination)) = ends {
-                if item(destination).is_some() {
+                if item(destination).is_some() || boxed[destination] {
                     let value = true;
                     links.push(Link { measurement: meter, target: destination, value, line });
                     continue;
@@ -1428,11 +1478,11 @@ impl Grid {
             }
             // No meter in this column: one end is a gate, the other a classical
             // or measured wire, perhaps with a dot on it.
-            let dot = |row: usize| matches!(item(row), None | Some(Item::Control { offset: None, .. }));
+            let dot = |row: usize| !boxed[row] && matches!(item(row), None | Some(Item::Control { offset: None, .. }));
             let (source, target) = match (dot(row), dot(other)) {
                 (false, true) => (other, row),
                 (true, false) => (row, other),
-                _ => return Err(ImportError::at(line, "A classical wire must join a measurement to a single-qubit gate.")),
+                _ => return Err(ImportError::at(line, "A classical wire must join a measurement to a gate.")),
             };
             if states[source] != Wire::Classical && self.measured[source].is_none() {
                 return Err(ImportError::at(line, "A classical wire is supported only from a meter or a measured wire."));

@@ -223,14 +223,7 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         let label = label_math(&gate.label, gate.render_latex);
         let mut put = |row: usize, text: String| cells[row][column] = Some(text);
         match gate.operation() {
-            GateType::SingleQubit => {
-                put(operands[0], format!(r"\gate{{{label}}}"));
-                if let Some(wire) = document.condition_wire(gate) {
-                    let offset = operands[0] as isize - wire as isize;
-                    let command = if gate.condition_open() { "octrl" } else { "ctrl" };
-                    put(wire, format!(r"\{command}[vertical wire=c]{{{offset}}}"));
-                }
-            },
+            GateType::SingleQubit => put(operands[0], format!(r"\gate{{{label}}}")),
             GateType::Measurement => {
                 let measured = operands[0];
                 // An arrowhead is a one-row, line-less quantum wire ending on the destination's
@@ -312,6 +305,17 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
             GateType::Toffoli => {
                 return Err(unsupported(gate, top, "has no quantikz translation"));
             }
+        }
+        if let Some(wire) = document.condition_wire(gate) {
+            let open = if gate.condition_open() { "o" } else { "" };
+            put(wire, if (top..=bottom).contains(&wire) {
+                // The gate's own line passes through; the dot sits on it.
+                format!(r"\{open}control{{}}")
+            } else {
+                // Classical rails to the nearest wire of the gate.
+                let offset = if wire < top { top } else { bottom } as isize - wire as isize;
+                format!(r"\{open}ctrl[vertical wire=c]{{{offset}}}")
+            });
         }
         if let Some(wire) = gate.result_wire().or_else(|| document.condition_wire(gate)) {
             let label = label_math(gate.connector_label(), false);

@@ -29,7 +29,7 @@ use anyhow::Result;
 use gpui_kit::{App, TextStyle, Window};
 
 use crate::{
-    layout::{CONNECTOR_LABEL_FONT_SIZE, ControlDot, ControlledPhaseGeometry, CnotGeometry, GateShape, Rect, SWAP_ERASE_MARGIN},
+    layout::{CONNECTOR_LABEL_FONT_SIZE, ControlDot, ControlledPhaseGeometry, CnotGeometry, FeedbackConnector, GateShape, Rect, SWAP_ERASE_MARGIN},
     models::{Circuit, CircuitDocument, Gate},
     quantikz_export::escape_text,
     svg_export::{Label, LabelSet, WireStroke, measure_labels, scene},
@@ -331,6 +331,14 @@ impl Writer {
         self.dot(dot.center.x, dot.center.y, dot.radius, ring);
     }
 
+    /// A gate's classical condition: its rails, then its dot or ring.
+    fn condition(&mut self, condition: &FeedbackConnector) {
+        for Rect { x, y, width, height } in condition.rails.into_iter().flatten() {
+            self.line(format!("\\fill[qcink] {} rectangle {};", at(x, y), at(x + width, y + height)));
+        }
+        self.dot(condition.control.x, condition.control.y, condition.radius, condition.ring);
+    }
+
     fn connector(&mut self, g: &CnotGeometry, stroke: f32) {
         for (from, to) in g.connector_runs() {
             self.segment(stroke, (g.connector.x, from), (g.connector.x, to));
@@ -492,19 +500,17 @@ pub(crate) fn write_tikz(
                     ));
                     w.segment(sw, (mx + 12.0 * k, my + 19.0 * k), (mx + 17.0 * k, my + 12.0 * k));
                 } else {
-                    if let Some(wire) = source.and_then(|gate| document.condition_wire(gate)) {
-                        let open = source.is_some_and(Gate::condition_open);
-                        let connector = crate::layout::feedback_connector(&settings, *bounds, sc.layout.wire_ys[wire]).with_open(&settings, open);
-                        for Rect { x, y, width, height } in connector.rails {
-                            w.line(format!("\\fill[qcink] {} rectangle {};", at(x, y), at(x + width, y + height)));
-                        }
-                        w.dot(connector.control.x, connector.control.y, connector.radius, connector.ring);
+                    if let Some(condition) = &gate.condition {
+                        w.condition(condition);
                     }
                     w.gate_box(*bounds, stroke, settings.corner_radius);
                     gate_label(&mut w, x + width / 2.0, y + height / 2.0);
                 }
             }
             GateShape::ConnectedBox(geometry) => {
+                if let Some(condition) = &gate.condition {
+                    w.condition(condition);
+                }
                 let radius = crate::layout::box_connection_corner_radius(&settings);
                 let b = geometry.gate_box;
                 w.gate_box(b, stroke, radius);
@@ -567,12 +573,20 @@ pub(crate) fn write_tikz(
             }
             GateShape::Swap(g) => {
                 let x = g.connector.x;
-                w.segment(stroke, (x, g.connector.y_start), (x, g.connector.y_end));
+                for (from, to) in g.connector_runs() {
+                    w.segment(stroke, (x, from), (x, to));
+                }
                 for cross in &g.crosses {
                     let (y, h) = (cross.center.y, cross.half_extent);
                     w.segment(stroke, (x - h, y - h), (x + h, y + h));
                     w.segment(stroke, (x - h, y + h), (x + h, y - h));
                 }
+            }
+        }
+        // Over a symbol, as in SVG.
+        if matches!(gate.shape, GateShape::Cnot(_) | GateShape::Cz(_) | GateShape::ControlledPhase(_) | GateShape::Swap(_)) {
+            if let Some(condition) = &gate.condition {
+                w.condition(condition);
             }
         }
     }

@@ -93,7 +93,11 @@ pub fn ring_stroke(radius: f32, line_thickness: f32) -> f32 {
 /// `offset` to the side of the centre. It ends within the ring's own stroke
 /// where that is possible, so it meets the ring without a gap.
 pub fn ring_reach(radius: f32, line_thickness: f32, offset: f32, width: f32) -> f32 {
-    let stroke = ring_stroke(radius, line_thickness);
+    circle_reach(radius, ring_stroke(radius, line_thickness), offset, width)
+}
+
+/// As `ring_reach`, for any circle outline `stroke` wide with outer radius `radius`.
+fn circle_reach(radius: f32, stroke: f32, offset: f32, width: f32) -> f32 {
     let along = |circle: f32, side: f32| (circle * circle - side * side).max(0.0).sqrt();
     let near = (offset.abs() - width / 2.0).max(0.0);
     let far = offset.abs() + width / 2.0;
@@ -120,6 +124,8 @@ pub struct CnotGeometry {
     pub targets: Vec<Circle>,
     pub connector: Segment,
     pub stroke: f32,
+    /// A stretch of the connector inside an open condition's ring.
+    pub hidden: Option<(f32, f32)>,
 }
 
 impl CnotGeometry {
@@ -133,12 +139,12 @@ impl CnotGeometry {
     }
 
     /// The pieces of the connector that are drawn: all of it, less the inside
-    /// of each open control.
+    /// of each open control and of an open condition on it.
     pub fn connector_runs(&self) -> Vec<(f32, f32)> {
         let cuts: Vec<(f32, f32)> = self.controls.iter().filter(|dot| dot.open).map(|dot| {
             let reach = ring_reach(dot.radius, self.stroke, 0.0, self.stroke);
             (dot.center.y - reach, dot.center.y + reach)
-        }).collect();
+        }).chain(self.hidden).collect();
         if cuts.is_empty() {
             return vec![(self.connector.y_start, self.connector.y_end)];
         }
@@ -157,6 +163,7 @@ impl CnotGeometry {
                 y_end: self.connector.y_end + dy,
             },
             stroke: self.stroke,
+            hidden: self.hidden.map(|(a, b)| (a + dy, b + dy)),
         }
     }
 }
@@ -211,9 +218,12 @@ pub struct ResultConnector {
     pub arrow: Option<ArrowHead>,
 }
 
-/// The two classical rails and filled control dot of a conditioned gate.
+/// The condition of a gate: a dot (or ring) on the classical wire, joined to the
+/// gate by two classical rails when the wire is outside the gate's own wires.
+/// Between them the dot sits on the line that joins the gate, and needs no rails.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FeedbackConnector {
-    pub rails: [Rect; 2],
+    pub rails: Option<[Rect; 2]>,
     pub control: Point,
     pub radius: f32,
     /// Stroke of the ring when the condition is open; `None` for a filled dot.
@@ -221,50 +231,108 @@ pub struct FeedbackConnector {
     pub hit_bounds: Rect,
 }
 
-impl FeedbackConnector {
-    /// The connector of an open condition: a ring, with the rails stopped at it.
-    pub fn with_open(mut self, settings: &RenderSettings, open: bool) -> Self {
-        if !open {
-            return self;
+/// Outer radius of a condition's dot or ring: it covers both classical rails.
+pub fn condition_radius(settings: &RenderSettings) -> f32 {
+    let (offset, stroke) = classical_rail_geometry(settings);
+    (settings.gate_size * CNOT_CONTROL_RADIUS_FRAC).max(offset + stroke / 2.0)
+}
+
+/// How far down from the top of `gate`'s operand span a condition rail `dx` to
+/// the side of the gate's centre leaves the drawn shape, going up or down.
+fn condition_start(settings: &RenderSettings, gate: &Gate, upward: bool, dx: f32, width: f32) -> f32 {
+    let gs = settings.gate_size;
+    let span = gate.span();
+    let (top, bottom) = (*span.start(), *span.end());
+    let end = if upward { top } else { bottom };
+    let end_y = (end - top) as f32 * row_pitch(settings) + gs / 2.0;
+    let outward = if upward { -1.0 } else { 1.0 };
+    let box_edge = if upward { 0.0 } else { span_height(settings, bottom - top + 1) };
+    let dot = || {
+        let radius = CNOT_CONTROL_RADIUS_FRAC * gs;
+        let reach = if gate.is_open(end) {
+            ring_reach(radius, settings.line_thickness, dx, width)
+        } else {
+            // Just inside the filled dot, which hides the rail's end.
+            let far = dx.abs() + width / 2.0;
+            (radius * radius - far * far).max(0.0).sqrt()
+        };
+        end_y + outward * reach
+    };
+    match gate.operation() {
+        GateType::CNOT if gate.cnot_wires().1.contains(&end) => {
+            let outer = CNOT_TARGET_RADIUS_FRAC * gs + settings.line_thickness / 2.0;
+            end_y + outward * circle_reach(outer, settings.line_thickness, dx, width)
         }
-        let control = self.control;
-        for rail in &mut self.rails {
-            let offset = rail.x + rail.width / 2.0 - control.x;
-            let reach = ring_reach(self.radius, settings.line_thickness, offset, rail.width);
-            // The dot is at one end of the rail.
-            let bottom = rail.y + rail.height;
-            if (rail.y - control.y).abs() < (bottom - control.y).abs() {
-                rail.y = (control.y + reach).min(bottom);
-                rail.height = bottom - rail.y;
-            } else {
-                rail.height = (control.y - reach - rail.y).max(0.0);
+        GateType::CNOT | GateType::CZ => dot(),
+        GateType::ControlledPhase if gate.pair_wires()[1] != end => dot(),
+        // The box is one gate tall on the target wire.
+        GateType::ControlledPhase => end_y + outward * gs / 2.0,
+        GateType::Swap => match gate.swap_style() {
+            // The cross's arms are at 45 degrees.
+            SwapStyle::Cross => end_y + outward * dx.abs().min(SWAP_CROSS_RADIUS_FRAC * gs),
+            // From the strands where they cross, on the outer side.
+            SwapStyle::Crossing => {
+                let geometry = swap_symbol(settings, gate.swap_wires(), SwapStyle::Crossing);
+                let x = geometry.connector.x + dx;
+                let ys = geometry.strands.map(|strand| strand.at(strand.parameter_at_x(x)).y);
+                if upward { ys[0].min(ys[1]) } else { ys[0].max(ys[1]) }
             }
-        }
-        self.ring = Some(ring_stroke(self.radius, settings.line_thickness));
-        self
+        },
+        _ => box_edge,
     }
 }
 
-pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: f32) -> FeedbackConnector {
-    let x = gate_box.x + gate_box.width / 2.0;
-    let edge = if control_y < gate_box.y { gate_box.y } else { gate_box.y + gate_box.height };
-    let top = control_y.min(edge);
-    let height = (control_y - edge).abs();
+/// The condition of `gate` on classical wire `wire`, for a gate centred on `x`
+/// in coordinates whose y = 0 is the top of row `origin_row`.
+pub fn condition_connector(settings: &RenderSettings, gate: &Gate, x: f32, origin_row: usize, wire: usize) -> FeedbackConnector {
+    let pitch = row_pitch(settings);
+    let span = gate.span();
+    let control_y = (wire as f32 - origin_row as f32) * pitch + settings.gate_size / 2.0;
     let (offset, stroke) = classical_rail_geometry(settings);
-    let radius = (settings.gate_size * 0.12).max(offset + stroke / 2.0);
+    let radius = condition_radius(settings);
+    let ring = gate.condition_open().then(|| ring_stroke(radius, settings.line_thickness));
+    let rails = (!span.contains(&wire)).then(|| {
+        let upward = wire < *span.start();
+        let top = (*span.start() as f32 - origin_row as f32) * pitch;
+        [-offset, offset].map(|dx| {
+            let start = top + condition_start(settings, gate, upward, dx, stroke);
+            // The rail stops at a ring, and runs to the middle of a dot.
+            let end = match ring {
+                None => control_y,
+                Some(_) => {
+                    let reach = ring_reach(radius, settings.line_thickness, dx, stroke);
+                    control_y + if upward { reach } else { -reach }
+                }
+            };
+            let (from, to) = if upward { (end, start) } else { (start, end) };
+            Rect { x: x + dx - stroke / 2.0, y: from, width: stroke, height: (to - from).max(0.0) }
+        })
+    });
     let hit_half_width = radius.max(3.0);
+    let (mut from, mut to) = (control_y - radius, control_y + radius);
+    for rail in rails.iter().flatten() {
+        from = from.min(rail.y);
+        to = to.max(rail.y + rail.height);
+    }
     FeedbackConnector {
-        rails: [-offset, offset].map(|dx| Rect { x: x + dx - stroke / 2.0, y: top, width: stroke, height }),
+        rails,
         control: Point { x, y: control_y },
         radius,
-        ring: None,
-        hit_bounds: Rect {
-            x: x - hit_half_width,
-            y: top.min(control_y - radius),
-            width: 2.0 * hit_half_width,
-            height: edge.max(control_y + radius) - top.min(control_y - radius),
-        },
+        ring,
+        hit_bounds: Rect { x: x - hit_half_width, y: from, width: 2.0 * hit_half_width, height: to - from },
     }
+}
+
+/// The stretch of a symbol's connector, measured from the top of `gate`'s
+/// operand span, that an open condition between its wires hides.
+pub fn condition_cut(settings: &RenderSettings, gate: &Gate, wire: usize) -> Option<(f32, f32)> {
+    let span = gate.span();
+    if !gate.condition_open() || !span.contains(&wire) {
+        return None;
+    }
+    let center = (wire - span.start()) as f32 * row_pitch(settings) + settings.gate_size / 2.0;
+    let reach = ring_reach(condition_radius(settings), settings.line_thickness, 0.0, settings.line_thickness);
+    Some((center - reach, center + reach))
 }
 
 pub const CONNECTOR_LABEL_FONT_SIZE: f32 = 12.0;
@@ -637,6 +705,7 @@ pub fn cnot_symbol(settings: &RenderSettings, controls: &[usize], targets: &[usi
         targets: circles(targets, CNOT_TARGET_RADIUS_FRAC * gs),
         connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
         stroke: settings.line_thickness,
+        hidden: None,
     }
 }
 
@@ -667,6 +736,16 @@ impl Spline {
         }
     }
 
+    /// The parameter where a strand, which runs left to right, reaches `x`.
+    fn parameter_at_x(&self, x: f32) -> f32 {
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..24 {
+            let middle = (low + high) / 2.0;
+            if self.at(middle).x < x { low = middle; } else { high = middle; }
+        }
+        (low + high) / 2.0
+    }
+
     fn translate(self, dx: f32, dy: f32) -> Self {
         let mv = |p: Point| Point { x: p.x + dx, y: p.y + dy };
         Self { start: mv(self.start), control_a: mv(self.control_a), control_b: mv(self.control_b), end: mv(self.end) }
@@ -688,9 +767,19 @@ pub struct SwapGeometry {
     pub strands: [Spline; 2],
     pub break_width: f32,
     pub stroke: f32,
+    /// A stretch of the `Cross` connector inside an open condition's ring.
+    pub hidden: Option<(f32, f32)>,
 }
 
 impl SwapGeometry {
+    /// The pieces of the `Cross` style's connector that are drawn.
+    pub fn connector_runs(&self) -> Vec<(f32, f32)> {
+        match self.hidden {
+            Some(cut) => subtract_ranges(self.connector.y_start, self.connector.y_end, &[cut]),
+            None => vec![(self.connector.y_start, self.connector.y_end)],
+        }
+    }
+
     pub fn translate(self, dx: f32, dy: f32) -> Self {
         let mv = |c: Cross| Cross { center: Point { x: c.center.x + dx, y: c.center.y + dy }, ..c };
         Self {
@@ -702,6 +791,7 @@ impl SwapGeometry {
                 y_end: self.connector.y_end + dy,
             },
             strands: self.strands.map(|s| s.translate(dx, dy)),
+            hidden: self.hidden.map(|(a, b)| (a + dy, b + dy)),
             ..self
         }
     }
@@ -735,6 +825,7 @@ pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2], style: SwapStyl
         strands: [strand(bottom, top), strand(top, bottom)],
         break_width: swap_break_width(settings.line_thickness),
         stroke: settings.line_thickness,
+        hidden: None,
     }
 }
 
@@ -821,6 +912,8 @@ pub struct GateLayout {
     pub id: GateId,
     pub shape: GateShape,
     pub connector_label: Option<Rect>,
+    /// The gate's classical condition, if it has one.
+    pub condition: Option<FeedbackConnector>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -907,9 +1000,12 @@ pub fn layout_with_connector_labels(
     for column in 0..document.columns() {
         let width = gates
             .iter()
-            .filter(|gate| gate.column() == column && (is_box(gate) || is_controlled_phase(gate)))
+            .filter(|gate| gate.column() == column)
+            .filter(|gate| is_box(gate) || is_controlled_phase(gate) || connector_labels.contains_key(&gate.id()))
             .map(|gate| {
-                let box_width = if *gate.operation() == GateType::Measurement {
+                let box_width = if !is_box(gate) && !is_controlled_phase(gate) {
+                    gs
+                } else if *gate.operation() == GateType::Measurement {
                     measurement_box_width(settings)
                 } else {
                     box_width(settings, label_of(gate.id()))
@@ -930,6 +1026,8 @@ pub fn layout_with_connector_labels(
     for gate in &gates {
         let column = columns[gate.column()];
         let top = *gate.span().start() as f32 * pitch;
+        let condition_wire = document.condition_wire(gate);
+        let cut = condition_wire.and_then(|wire| condition_cut(settings, gate, wire));
         let shape = if gate.operation().has_connection_style() {
             let geometry = box_connection_geometry(settings, gate.operands(), gate.span(), gate.connection_style(), label_of(gate.id()));
             let shell_width = geometry.bounds.width;
@@ -961,10 +1059,6 @@ pub fn layout_with_connector_labels(
                 height: if measurement { gs } else { span_height(settings, gate.span().count()) },
             };
             hit_regions.push((rect, gate.id()));
-            if let Some(wire) = document.condition_wire(gate) {
-                let control_y = wire as f32 * pitch + gs / 2.0;
-                hit_regions.push((feedback_connector(settings, rect, control_y).hit_bounds, gate.id()));
-            }
             if measurement && gate.result_wire().is_some() {
                 // The connector selects the measurement too.
                 let (offset, stroke) = classical_rail_geometry_for(gs, settings.line_thickness);
@@ -975,36 +1069,56 @@ pub fn layout_with_connector_labels(
         } else if is_controlled_phase(gate) {
             let mut geometry = controlled_phase_symbol(settings, gate.pair_wires(), label_of(gate.id()));
             geometry.symbol = geometry.symbol.with_open(gate.control_wires(), gate.open_controls());
+            geometry.symbol.hidden = cut;
             let width = geometry.symbol.bounds.width;
             let geometry = geometry.translate(column.x + (column.width - width) / 2.0, top);
             hit_regions.push((geometry.symbol.bounds, gate.id()));
             GateShape::ControlledPhase(geometry)
         } else if *gate.operation() == GateType::CZ {
-            let geometry = cz_symbol(settings, gate.pair_wires())
-                .with_open(&cz_wires(gate.pair_wires()), gate.open_controls())
+            let mut geometry = cz_symbol(settings, gate.pair_wires())
+                .with_open(&cz_wires(gate.pair_wires()), gate.open_controls());
+            geometry.hidden = cut;
+            let geometry = geometry
                 .translate(column.x + (column.width - gs) / 2.0, top);
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Cz(geometry)
         } else if *gate.operation() == GateType::Swap {
-            let geometry = swap_symbol(settings, gate.swap_wires(), gate.swap_style())
+            let mut geometry = swap_symbol(settings, gate.swap_wires(), gate.swap_style());
+            geometry.hidden = cut;
+            let geometry = geometry
                 .translate(column.x + (column.width - gs) / 2.0, top);
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Swap(geometry)
         } else {
             let (controls, targets) = gate.cnot_wires();
-            let geometry = cnot_symbol(settings, controls, targets)
-                .with_open(controls, gate.open_controls())
+            let mut geometry = cnot_symbol(settings, controls, targets)
+                .with_open(controls, gate.open_controls());
+            geometry.hidden = cut;
+            let geometry = geometry
                 .translate(column.x + (column.width - gs) / 2.0, top);
             // The whole element is clickable, as on the canvas.
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Cnot(geometry)
         };
+        let condition = condition_wire.map(|wire| {
+            let x = match &shape {
+                GateShape::Box(rect) | GateShape::Reset(rect) => rect.x + rect.width / 2.0,
+                GateShape::ConnectedBox(geometry) => geometry.gate_box.x + geometry.gate_box.width / 2.0,
+                GateShape::Cnot(geometry) | GateShape::Cz(geometry) => geometry.connector.x,
+                GateShape::ControlledPhase(geometry) => geometry.symbol.connector.x,
+                GateShape::Swap(geometry) => geometry.connector.x,
+            };
+            condition_connector(settings, gate, x, 0, wire)
+        });
+        if let Some(condition) = &condition {
+            hit_regions.push((condition.hit_bounds, gate.id()));
+        }
         let connector_label = connector_labels.get(&gate.id()).and_then(|size| {
             let row = gate.result_wire().or_else(|| document.condition_wire(gate))?;
             let endpoint = Point { x: column.x + column.width / 2.0, y: row as f32 * pitch + gs / 2.0 };
             Some(connector_label_bounds(settings, endpoint, *size))
         });
-        gate_layouts.push(GateLayout { id: gate.id(), shape, connector_label });
+        gate_layouts.push(GateLayout { id: gate.id(), shape, connector_label, condition });
     }
 
     let mut empty_cells = Vec::new();
@@ -1357,7 +1471,7 @@ mod tests {
         let (_, cell) = layout.empty_cells.iter().find(|(c, _)| *c == Coordinate { row: 0, column: 1 }).unwrap();
         assert_eq!(*cell, Rect { x: 74.0, y: 0.0, width: 40.0, height: 40.0 });
         let rect = Rect { x: 56.0, y: 48.0, width: 76.0, height: 40.0 };
-        assert!(layout.gates.contains(&GateLayout { id: wide, shape: GateShape::Box(rect), connector_label: None }));
+        assert!(layout.gates.contains(&GateLayout { id: wide, shape: GateShape::Box(rect), connector_label: None, condition: None }));
         assert_eq!(layout.gate_at_point(Point { x: 60.0, y: 60.0 }), Some(wide));
     }
 
@@ -1620,5 +1734,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn condition_rails_meet_the_outside_of_each_shape() {
+        let _guard = lock_ids();
+        let settings = RenderSettings::default();
+        let size = settings.gate_size;
+        let pitch = size + settings.row_gap;
+        let mut doc = CircuitDocument::new(6, 6).unwrap();
+        // Rails from a wire two rows above the gate's top wire, and two below.
+        let ends = |doc: &CircuitDocument, id| {
+            let gate = doc.gate(id).unwrap();
+            [0, 5].map(|wire| {
+                let connector = condition_connector(&settings, gate, size / 2.0, 0, wire);
+                let rails = connector.rails.unwrap();
+                let end = if wire == 0 { rails[0].y + rails[0].height } else { rails[0].y };
+                end - if wire == 0 { 2.0 } else { 3.0 } * pitch - size / 2.0
+            })
+        };
+
+        // A box is met at its edge.
+        let single = doc.place(GateType::SingleQubit, 0, vec![2], "H").unwrap();
+        assert_eq!(condition_connector(&settings, doc.gate(single).unwrap(), size / 2.0, 0, 0).control.y, size / 2.0);
+        let block = doc.place(GateType::RZZ, 1, vec![2, 3], "").unwrap();
+        assert_eq!(ends(&doc, block), [-size / 2.0, size / 2.0]);
+
+        // Circles, dots and crosses are met inside their own half height.
+        for (column, operation) in [(2, GateType::CNOT), (3, GateType::CZ), (4, GateType::Swap)] {
+            let id = doc.place(operation, column, vec![2, 3], "").unwrap();
+            let [above, below] = ends(&doc, id);
+            assert!(above <= 0.0 && above > -size / 2.0, "{column}: {above}");
+            assert!(below >= 0.0 && below < size / 2.0, "{column}: {below}");
+        }
+
+        // Between the wires there are no rails, and only an open ring cuts
+        // the gate's line.
+        let cz = doc.place(GateType::CZ, 5, vec![1, 4], "").unwrap();
+        let gate = doc.gate(cz).unwrap();
+        assert!(condition_connector(&settings, gate, size / 2.0, 0, 2).rails.is_none());
+        assert_eq!(condition_cut(&settings, gate, 2), None);
+        let mut doc = CircuitDocument::new(6, 6).unwrap();
+        doc.set_wire_classical(2, true);
+        let meter = doc.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        doc.set_result_wire(meter, Some(2)).unwrap();
+        let cz = doc.place(GateType::CZ, 5, vec![1, 4], "").unwrap();
+        doc.set_condition_source(cz, Some(meter)).unwrap();
+        doc.set_condition_open(cz, true);
+        let (from, to) = condition_cut(&settings, doc.gate(cz).unwrap(), 2).unwrap();
+        assert_eq!((from + to) / 2.0, pitch + size / 2.0);
     }
 }

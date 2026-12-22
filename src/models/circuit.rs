@@ -587,6 +587,19 @@ impl Circuit {
         Some(available)
     }
 
+    /// Why the selected conditioned block cannot also connect to `wire`.
+    pub fn block_wire_condition_reason(&self, wire: usize) -> Option<SharedString> {
+        let gate = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit)?;
+        gate.condition_source()?;
+        if gate.operands().contains(&wire) {
+            return None;
+        }
+        let mut operands = gate.operands().to_vec();
+        operands.push(wire);
+        operands.sort_unstable();
+        self.document.check_operands(gate.id(), &operands, 0).err().map(Self::operand_error_text)
+    }
+
     pub fn pick_selected_block_wire(&mut self, wire: usize) {
         let Some(gate) = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit) else { return };
         let mut operands = gate.operands().to_vec();
@@ -635,6 +648,10 @@ impl Circuit {
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::InactiveWire => "That wire has ended. Restart it with a Reset first.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
+            PlacementError::CoveredConditionWire => "The gate's box would cover the condition's classical wire.".into(),
+            PlacementError::CrossingSwapCondition => {
+                "Crossing wires have no line at a classical wire between them. Use the cross style or another wire.".into()
+            }
             PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
             PlacementError::InvalidConditionSource => "Choose an earlier measurement routed to a classical wire.".into(),
             PlacementError::Occupied => {
@@ -727,9 +744,16 @@ impl Circuit {
         self.set_selected_operands(operands, 0);
     }
 
+    /// Why the selected SWAP cannot be drawn in `style`, if it cannot.
+    pub fn swap_style_disabled_reason(&self, style: SwapStyle) -> Option<SharedString> {
+        let gate = self.selected_swap()?;
+        self.document.swap_style_blocker(gate.id(), style).map(Self::operand_error_text)
+    }
+
     /// Change the selected SWAP's display style; one undo step if it changed.
     pub fn set_selected_swap_style(&mut self, style: SwapStyle) {
         let Some(id) = self.selected_swap().map(Gate::id) else { return };
+        self.operand_notice = self.swap_style_disabled_reason(style);
         let before = self.document.clone();
         self.document.set_swap_style(id, style);
         if self.document != before {
@@ -806,8 +830,16 @@ impl Circuit {
         self.document.condition_source_candidates(gate.id())
     }
 
+    /// Classical wires the selected gate cannot be conditioned on, with why.
+    pub fn obstructed_condition_wires(&self) -> Vec<(usize, SharedString)> {
+        let Some(gate) = self.selected_gate() else { return Vec::new() };
+        self.document.obstructed_condition_wires(gate.id()).into_iter()
+            .map(|(wire, error)| (wire, Self::operand_error_text(error)))
+            .collect()
+    }
+
     pub fn set_selected_condition_source(&mut self, source: Option<GateId>) {
-        let Some(target) = self.selected_gate().filter(|g| *g.operation() == GateType::SingleQubit).map(Gate::id) else { return };
+        let Some(target) = self.selected_gate().filter(|g| g.operation().can_be_conditioned()).map(Gate::id) else { return };
         let before = self.document.clone();
         let result = self.document.set_condition_source(target, source);
         if result.is_ok() && self.document != before { self.record(before); }
@@ -2388,5 +2420,127 @@ mod tests {
         apply(&mut circuit, |c| c.set_selected_condition_source(None));
         circuit.set_selected_condition_source(Some(meters[0]));
         assert_eq!(open_state(&circuit).1, false);
+    }
+
+    /// A circuit with wire 0 measured into classical wire 3, and the meter.
+    fn with_measured_result(columns: usize) -> (Circuit, GateId) {
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(5, columns).unwrap();
+        circuit.document.set_wire_classical(3, true);
+        let meter = circuit.document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        circuit.document.set_meter_output(meter, MeterOutput::Quantum);
+        circuit.document.set_result_wire(meter, Some(3)).unwrap();
+        (circuit, meter)
+    }
+
+    #[test]
+    fn a_conditioned_gate_cannot_be_rewired_to_cover_its_classical_wire() {
+        let _guard = lock_ids();
+        let cases = [
+            (GateType::MultiQubit, false, "box would cover"),
+            (GateType::RXX, false, "box would cover"),
+            (GateType::RYY, false, "box would cover"),
+            (GateType::RZZ, false, "box would cover"),
+            (GateType::Swap, true, "Crossing wires"),
+        ];
+        for (operation, crossing, reason) in cases {
+            let (mut circuit, meter) = with_measured_result(4);
+            let gate = circuit.document.place(operation.clone(), 1, vec![1, 2], "U").unwrap();
+            if crossing {
+                circuit.document.set_swap_style(gate, crate::utils::SwapStyle::Crossing);
+            }
+            circuit.document.set_condition_source(gate, Some(meter)).unwrap();
+            circuit.select_gate(gate);
+            let before = circuit.document.clone();
+            circuit.set_selected_operands(vec![1, 4], 0);
+            assert_eq!(circuit.document, before, "{operation:?}");
+            let notice = circuit.operand_notice().unwrap();
+            assert!(notice.contains(reason), "{operation:?}: {notice}");
+            assert!(!circuit.restore(true), "a refusal leaves no history");
+            // Without the condition the same change is allowed.
+            circuit.document.set_condition_source(gate, None).unwrap();
+            circuit.set_selected_operands(vec![1, 4], 0);
+            assert_eq!(circuit.document.gate(gate).unwrap().operands(), [1, 4], "{operation:?}");
+        }
+    }
+
+    /// Operation, wires, condition value and whether it has one, of every
+    /// selected gate but the meter.
+    fn conditions(circuit: &Circuit) -> Vec<(String, Vec<usize>, bool, bool)> {
+        let mut gates: Vec<_> = circuit.editor.selection().iter()
+            .filter_map(|&id| circuit.document.gate(id))
+            .filter(|gate| *gate.operation() != GateType::Measurement)
+            .collect();
+        gates.sort_by_key(|gate| gate.column());
+        gates.iter().map(|gate| {
+            let source = gate.condition_source().and_then(|id| circuit.document.gate(id));
+            // The source must be one of the selected gates, not the original.
+            let own = source.is_some_and(|meter| circuit.is_selected(meter.id()));
+            (format!("{:?}", gate.operation()), gate.operands().to_vec(), gate.condition_open(), own)
+        }).collect()
+    }
+
+    #[test]
+    fn copy_cut_paste_duplicate_and_undo_keep_conditions_on_multi_wire_gates() {
+        let _guard = lock_ids();
+        let (mut circuit, meter) = with_measured_result(6);
+        // A CNOT around the classical wire, a block and a crossing SWAP above it.
+        let cnot = circuit.document.place(GateType::CNOT, 1, vec![1, 4], "").unwrap();
+        let block = circuit.document.place(GateType::MultiQubit, 2, vec![1, 2], "U").unwrap();
+        let swap = circuit.document.place(GateType::Swap, 3, vec![1, 2], "").unwrap();
+        circuit.document.set_swap_style(swap, crate::utils::SwapStyle::Crossing);
+        for gate in [cnot, block, swap] {
+            circuit.document.set_condition_source(gate, Some(meter)).unwrap();
+        }
+        circuit.document.set_condition_open(block, true);
+        let expected = [
+            ("CNOT".to_string(), vec![1, 4], false, true),
+            ("MultiQubit".to_string(), vec![1, 2], true, true),
+            ("Swap".to_string(), vec![1, 2], false, true),
+        ];
+        let select = |circuit: &mut Circuit| {
+            circuit.select_gate(meter);
+            for gate in [cnot, block, swap] {
+                circuit.toggle_gate(gate);
+            }
+        };
+        let original = circuit.document.clone();
+
+        select(&mut circuit);
+        assert_eq!(conditions(&circuit), expected);
+        circuit.copy_selection().unwrap();
+        circuit.clear_selection();
+        apply(&mut circuit, |c| {
+            assert_eq!(c.paste_gates(), Ok(None));
+            assert_eq!(conditions(c), expected);
+        });
+        assert_eq!(circuit.document.gates().count(), 8);
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, original);
+
+        select(&mut circuit);
+        apply(&mut circuit, |c| {
+            assert_eq!(c.duplicate_gates(), Ok(None));
+            assert_eq!(conditions(c), expected);
+        });
+        assert_eq!(circuit.document.gates().count(), 8);
+        assert!(circuit.restore(true));
+
+        select(&mut circuit);
+        apply(&mut circuit, |c| assert_eq!(c.cut_selection(), Ok(None)));
+        assert_eq!(circuit.document.gates().count(), 0);
+        apply(&mut circuit, |c| {
+            assert_eq!(c.paste_gates(), Ok(None));
+            assert_eq!(conditions(c), expected);
+        });
+        assert!(circuit.restore(true));
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, original);
+
+        // Without the meter the gates paste, unconditioned, and it says so.
+        circuit.select_gate(block);
+        let note = circuit.duplicate_gates().unwrap().unwrap();
+        assert!(note.contains("could not be kept"), "{note}");
+        assert_eq!(circuit.selected_gate().unwrap().condition_source(), None);
     }
 }

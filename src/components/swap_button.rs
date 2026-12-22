@@ -1,7 +1,7 @@
 use gpui_kit::*;
 
-use super::cnot_button::symbol_button;
-use crate::layout::{SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, swap_symbol};
+use super::cnot_button::{ring_cut, symbol_button};
+use crate::layout::{SWAP_ERASE_MARGIN, Point as LayoutPoint, Spline, SwapGeometry, subtract_ranges, swap_symbol};
 use crate::utils::SwapStyle;
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
@@ -15,10 +15,12 @@ use crate::utils::pixel_snap::{edge, line_span, stroke_dp};
 pub fn swap_button(
     render_settings: RenderSettings,
     gate: &Gate,
+    hidden: Option<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
+    let mut geometry = swap_symbol(&render_settings, gate.swap_wires(), gate.swap_style());
+    geometry.hidden = hidden;
     let size = geometry.bounds;
     // A selected SWAP has a border over its outer `line_thickness`; the crossing
     // strands and their white parts stay inside it and meet it cleanly.
@@ -175,7 +177,14 @@ pub fn paint_swap(window: &mut Window, origin: Point<Pixels>, geometry: &SwapGeo
         });
         return;
     }
-    window.paint_quad(fill(logical_bounds(parts.connector, scale), color));
+    // The connector, less the inside of an open condition's ring.
+    let cut = geometry.hidden.map(|(from, to)| {
+        let (top, bottom) = line_span(f32::from(origin.y) + (from + to) / 2.0, geometry.stroke, scale);
+        ring_cut((top + bottom) / (2.0 * scale), (to - from) / 2.0, scale)
+    });
+    for (top, bottom) in subtract_ranges(parts.connector.y.0, parts.connector.y.1, cut.as_slice()) {
+        window.paint_quad(fill(logical_bounds(DeviceRect { y: (top, bottom), ..parts.connector }, scale), color));
+    }
     for cross in parts.crosses {
         let (cx, cy) = cross.center;
         let h = cross.half_extent;

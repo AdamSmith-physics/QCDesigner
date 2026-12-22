@@ -174,8 +174,8 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
         }
         let mut source = None;
         if let Some(Condition { bit, value }) = condition {
-            if gate.operation != GateType::SingleQubit {
-                return Err(ImportError::at(line, "Only single-qubit gates can depend on a measurement result."));
+            if !gate.operation.can_be_conditioned() {
+                return Err(ImportError::at(line, "A measurement or Reset cannot depend on a measurement result."));
             }
             let (Some(measurement), Some(row)) = (writers[bit], bit_rows[bit]) else {
                 return Err(ImportError::at(line, "This condition reads a bit that no measurement has written yet."));
@@ -256,6 +256,12 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
         let line = placed.line;
         let refused = |error| match error {
             PlacementError::Occupied => ImportError::at(line, "This gate or its connector overlaps another in the same column."),
+            PlacementError::CoveredConditionWire => {
+                ImportError::at(line, "This gate's box would cover the classical wire that controls it.")
+            }
+            PlacementError::CrossingSwapCondition => {
+                ImportError::at(line, "A crossing SWAP cannot be controlled from a wire between its wires.")
+            }
             error => ImportError::at(line, format!("This gate cannot be placed ({error:?}).")),
         };
         let gate = &placed.gate;

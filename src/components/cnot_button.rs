@@ -20,11 +20,13 @@ use crate::utils::pixel_snap::{centred_extent, line_span, stroke_dp};
 pub fn cnot_button(
     render_settings: RenderSettings,
     gate: &Gate,
+    hidden: Option<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (controls, targets) = gate.cnot_wires();
-    let geometry = cnot_symbol(&render_settings, controls, targets).with_open(controls, gate.open_controls());
+    let mut geometry = cnot_symbol(&render_settings, controls, targets).with_open(controls, gate.open_controls());
+    geometry.hidden = hidden;
     let size = geometry.bounds;
     symbol_button(gate, size, render_settings, is_selected, false, None, on_click, move |window, bounds| {
         paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
@@ -165,7 +167,7 @@ fn cnot_parts(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotPa
         connector_cuts: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
             let reach = ring_reach(dot.radius, stroke, 0.0, stroke);
             ring_cut(mid(wire_span(dot.center.y)), reach, scale)
-        }).collect(),
+        }).chain(geometry.hidden.map(|(from, to)| ring_cut(mid(wire_span((from + to) / 2.0)), (to - from) / 2.0, scale))).collect(),
         dots: geometry.controls.iter().filter(|dot| !dot.open).map(|dot| circle(wire_span(dot.center.y), dot.radius)).collect(),
         rings: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
             let width = stroke_dp(ring_stroke(dot.radius, stroke), scale) / scale;

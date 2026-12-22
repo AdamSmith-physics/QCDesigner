@@ -84,6 +84,10 @@ pub enum PlacementError {
     NotClassicalWire,
     /// The selected feedback source is not an earlier routed measurement.
     InvalidConditionSource,
+    /// The gate's box would cover the condition's classical wire.
+    CoveredConditionWire,
+    /// A crossing SWAP has no line at a classical wire between its wires.
+    CrossingSwapCondition,
     UsedMeasurementResult,
 }
 
@@ -511,8 +515,18 @@ impl CircuitDocument {
         }
     }
 
-    /// Set a SWAP's display style. Ignored for other gates.
+    /// Why SWAP `id` cannot be drawn in `style`, if it cannot.
+    pub(crate) fn swap_style_blocker(&self, id: GateId, style: SwapStyle) -> Option<PlacementError> {
+        let gate = self.gate(id).filter(|gate| *gate.operation() == GateType::Swap)?;
+        Self::condition_obstruction(gate.operation(), gate.operands(), style, self.condition_wire(gate)?)
+    }
+
+    /// Set a SWAP's display style. Ignored for other gates, and when the style
+    /// could not show the gate's condition.
     pub(crate) fn set_swap_style(&mut self, id: GateId, style: SwapStyle) {
+        if self.swap_style_blocker(id, style).is_some() {
+            return;
+        }
         if let Some(gate) = self.gate_mut(id).filter(|gate| *gate.operation() == GateType::Swap) {
             gate.swap_style = style;
         }
@@ -644,21 +658,59 @@ impl CircuitDocument {
         self.gates.iter().any(|gate| gate.condition_source() == Some(id))
     }
 
+    /// Classical wires of earlier routed measurements that `target` cannot be
+    /// conditioned on because it has nowhere to draw the condition, with why.
+    pub fn obstructed_condition_wires(&self, target: GateId) -> Vec<(usize, PlacementError)> {
+        let Some(target) = self.gate(target) else { return Vec::new() };
+        let mut wires: Vec<(usize, PlacementError)> = self.gates.iter()
+            .filter_map(|source| match self.check_condition_source(source, target) {
+                Err(error @ (PlacementError::CoveredConditionWire | PlacementError::CrossingSwapCondition)) => {
+                    Some((source.result_wire()?, error))
+                }
+                _ => None,
+            })
+            .collect();
+        wires.sort_by_key(|&(wire, _)| wire);
+        wires.dedup_by_key(|&mut (wire, _)| wire);
+        wires
+    }
+
+    /// Why a gate on `operands` cannot show a condition on classical wire
+    /// `wire`, if it cannot. A wire between the gate's own wires needs the line
+    /// that joins them for the condition's dot to sit on.
+    fn condition_obstruction(operation: &GateType, operands: &[usize], swap_style: SwapStyle, wire: usize) -> Option<PlacementError> {
+        let top = *operands.iter().min()?;
+        let bottom = *operands.iter().max()?;
+        if !(top..=bottom).contains(&wire) || operands.contains(&wire) {
+            return None;
+        }
+        match operation {
+            GateType::CNOT | GateType::CZ | GateType::ControlledPhase => None,
+            GateType::Swap => (swap_style == SwapStyle::Crossing).then_some(PlacementError::CrossingSwapCondition),
+            _ => Some(PlacementError::CoveredConditionWire),
+        }
+    }
+
     fn check_condition_source(&self, source: &Gate, target: &Gate) -> Result<(), PlacementError> {
-        if *target.operation() != GateType::SingleQubit
+        if !target.operation().can_be_conditioned()
             || *source.operation() != GateType::Measurement
             || source.column() >= target.column()
         {
             return Err(PlacementError::InvalidConditionSource);
         }
         let wire = source.result_wire().ok_or(PlacementError::InvalidConditionSource)?;
-        let operand = target.operands()[0];
-        match self.wire_state(operand, target.column()) {
-            WireState::Quantum => {}
-            WireState::Classical => return Err(PlacementError::ClassicalWire),
-            WireState::Inactive => return Err(PlacementError::InactiveWire),
+        for &operand in target.operands() {
+            match self.wire_state(operand, target.column()) {
+                WireState::Quantum => {}
+                WireState::Classical => return Err(PlacementError::ClassicalWire),
+                WireState::Inactive => return Err(PlacementError::InactiveWire),
+            }
         }
-        self.check_span(target.column(), wire.min(operand)..=wire.max(operand), Some(target.id()))
+        if let Some(error) = Self::condition_obstruction(target.operation(), target.operands(), target.swap_style(), wire) {
+            return Err(error);
+        }
+        let span = target.span();
+        self.check_span(target.column(), wire.min(*span.start())..=wire.max(*span.end()), Some(target.id()))
     }
 
     pub fn set_condition_source(&mut self, target: GateId, source: Option<GateId>) -> Result<(), PlacementError> {
@@ -672,7 +724,7 @@ impl CircuitDocument {
         if source.is_none() {
             target.condition_open = false;
         }
-        if source.is_none() && *target.operation() == GateType::SingleQubit {
+        if source.is_none() && *target.operation() != GateType::Measurement {
             target.connector_label.clear();
         }
         Ok(())
@@ -743,6 +795,11 @@ impl CircuitDocument {
             if operands.contains(&wire) {
                 return Err(PlacementError::Occupied);
             }
+            if gate.condition_source().is_some() {
+                if let Some(error) = Self::condition_obstruction(gate.operation(), operands, gate.swap_style(), wire) {
+                    return Err(error);
+                }
+            }
             self.check_span(gate.column(), top..=bottom, Some(id))?;
         }
         Ok(())
@@ -809,7 +866,7 @@ impl CircuitDocument {
     /// Widen the grid to at least `columns` so a block can be placed past the
     /// right edge; `fit_columns` trims the surplus afterwards. `false` (and no
     /// change) when the grid would exceed `MAX_CELLS`.
-    pub(super) fn grow_columns(&mut self, columns: usize) -> bool {
+    pub(crate) fn grow_columns(&mut self, columns: usize) -> bool {
         if columns <= self.columns {
             return true;
         }
@@ -1710,5 +1767,76 @@ mod tests {
         assert_eq!(doc.check_lifetimes(), Err(PlacementError::InactiveWire));
         doc.place(GateType::Reset, 2, vec![0], "").unwrap();
         assert_eq!(doc.check_lifetimes(), Ok(()));
+    }
+
+    /// Measurement in column 0 of wire 1 reporting to classical wire `route`.
+    fn measured(doc: &mut CircuitDocument, route: usize) -> GateId {
+        doc.set_wire_classical(route, true);
+        let meter = doc.place(GateType::Measurement, 0, vec![1], "").unwrap();
+        doc.set_result_wire(meter, Some(route)).unwrap();
+        meter
+    }
+
+    #[test]
+    fn every_gate_but_measurements_and_resets_can_be_conditioned() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(8, 14).unwrap();
+        let meter = measured(&mut doc, 6);
+        let gates = [
+            (GateType::SingleQubit, vec![2]),
+            (GateType::TwoQubit, vec![2, 3]),
+            (GateType::MultiQubit, vec![2, 4]),
+            (GateType::Toffoli, vec![2, 3, 4]),
+            (GateType::CNOT, vec![2, 4]),
+            (GateType::CZ, vec![2, 4]),
+            (GateType::Swap, vec![2, 4]),
+            (GateType::ControlledPhase, vec![2, 4]),
+            (GateType::RXX, vec![2, 3]),
+            (GateType::RYY, vec![2, 3]),
+            (GateType::RZZ, vec![2, 3]),
+        ];
+        for (column, (operation, wires)) in gates.into_iter().enumerate() {
+            let gate = doc.place(operation.clone(), column + 1, wires, "U").unwrap();
+            doc.set_condition_source(gate, Some(meter)).unwrap();
+            assert_eq!(doc.condition_wire(doc.gate(gate).unwrap()), Some(6), "{operation:?}");
+            // The classical connector occupies the rows down to its wire.
+            assert_eq!(*doc.gate_span(doc.gate(gate).unwrap()).end(), 6);
+            assert!(doc.place(GateType::SingleQubit, column + 1, vec![5], "X").is_err());
+        }
+        for operation in [GateType::Reset, GateType::Measurement] {
+            let gate = doc.place(operation.clone(), 13, vec![if operation == GateType::Reset { 2 } else { 3 }], "").unwrap();
+            assert!(doc.set_condition_source(gate, Some(meter)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_classical_wire_between_the_wires_needs_a_line_to_sit_on() {
+        let _guard = lock_ids();
+        let mut doc = CircuitDocument::new(8, 14).unwrap();
+        let meter = measured(&mut doc, 3);
+        let refusals = [
+            (GateType::MultiQubit, vec![2, 4], Some(PlacementError::CoveredConditionWire)),
+            (GateType::Toffoli, vec![2, 4, 5], Some(PlacementError::CoveredConditionWire)),
+            (GateType::RZZ, vec![2, 4], Some(PlacementError::CoveredConditionWire)),
+            (GateType::CNOT, vec![2, 4], None),
+            (GateType::CZ, vec![4, 2], None),
+            (GateType::ControlledPhase, vec![2, 4], None),
+            (GateType::Swap, vec![2, 4], None),
+        ];
+        for (column, (operation, wires, refusal)) in refusals.into_iter().enumerate() {
+            let gate = doc.place(operation.clone(), column + 1, wires, "U").unwrap();
+            let before = doc.clone();
+            assert_eq!(doc.set_condition_source(gate, Some(meter)).err(), refusal, "{operation:?}");
+            assert_eq!(doc == before, refusal.is_some());
+        }
+
+        // A crossing SWAP has no line there, so neither order of edits gets one.
+        let swap = doc.place(GateType::Swap, 9, vec![2, 4], "").unwrap();
+        doc.set_swap_style(swap, SwapStyle::Crossing);
+        assert_eq!(doc.set_condition_source(swap, Some(meter)), Err(PlacementError::CrossingSwapCondition));
+        doc.set_swap_style(swap, SwapStyle::Cross);
+        doc.set_condition_source(swap, Some(meter)).unwrap();
+        doc.set_swap_style(swap, SwapStyle::Crossing);
+        assert_eq!(doc.gate(swap).unwrap().swap_style(), SwapStyle::Cross);
     }
 }
