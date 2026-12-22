@@ -12,7 +12,7 @@ mod gate;
 
 pub use app_settings::AppSettings;
 pub use circuit::{Circuit, ClipboardOutcome};
-pub use circuit_document::{CircuitDocument, MAX_NAME_CHARS, LifetimeEvent, WireLabel};
+pub use circuit_document::{CircuitDocument, PlacementError, MAX_NAME_CHARS, LifetimeEvent, WireLabel};
 
 pub use render_settings::RenderSettings;
 pub use gate::{CnotRole, Gate};

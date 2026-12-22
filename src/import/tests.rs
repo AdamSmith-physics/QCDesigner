@@ -542,3 +542,227 @@ fn golden_qiskit_files_import_and_export_the_same_script() {
         }
     }
 }
+
+#[test]
+fn a_hand_written_quantikz_figure_in_a_document() {
+    let source = r#"
+\documentclass{article}
+\usepackage{tikz}
+\usetikzlibrary{quantikz}
+\begin{document}
+% \begin{quantikz} \gate{commented out} \end{quantikz}
+\begin{figure}
+\begin{quantikz}[row sep=0.3cm, column sep=0.4cm]
+\lstick{$\ket{0}$} & \gate{H} & \ctrl{1} & \gate{U_f} \slice{$t_1$} & \qw & \meter{} \\
+\lstick{$\ket{0}$} & \qw      & \targ{}  & \ctrl{1}                 & \swap{1} & \qw \rstick{out} \\
+\lstick{Bob}       & \qw      & \qw      & \phase{\theta}           & \targX{} & \qw
+\end{quantikz}
+\end{figure}
+\end{document}
+"#;
+    let imported = ok(source, Format::Auto);
+    assert_eq!(
+        describe(&imported.document),
+        ["0 H 0", "1 CNOT 0,1", "2 U_f 0", "2 CP(\\theta) 1,2", "3 SWAP 1,2", "4 M 0"]
+    );
+    let labels: Vec<_> = imported.document.wire_labels().iter().map(|l| (l.text.as_str(), l.render_latex)).collect();
+    assert_eq!(labels, [(r"\ket{0}", true), (r"\ket{0}", true), ("Bob", false)]);
+    assert!(imported.notes.iter().any(|note| note.contains("\\rstick")), "{:?}", imported.notes);
+}
+
+#[test]
+fn quantikz_without_labels_multi_wire_gates_and_classical_wires() {
+    // The label column is absent, so the first column holds gates.
+    let source = r"\begin{quantikz}
+\gate{H} & \ctrl{2} & \gate[2]{U} & \gate[wires=2]{V} \\
+         & \control{} &           &                   \\
+\gate{X} & \targ{}    & \qw       & \qw
+\end{quantikz}";
+    assert_eq!(gates(source), ["0 H 0", "0 X 2", "1 CNOT 0,1,2", "2 box(U) 0,1", "3 box(V) 0,1"]);
+    // Bare kets in the first column, the older style.
+    let source = r"\begin{quantikz} \ket{0} & \gate{H} & \meter{} & \cw \\ \ket{\psi} & \qw & \qw & \qw \end{quantikz}";
+    let imported = ok(source, Format::Quantikz);
+    assert_eq!(describe(&imported.document), ["0 H 0", "1 M/c 0"]);
+    assert_eq!(imported.document.wire_label(1).unwrap().text, r"\ket{\psi}");
+    // Teleportation with the results on their own classical wires.
+    let source = r"\begin{quantikz}[wire types={q,q,q,c,c}]
+\lstick{$\ket{\psi}$} & \ctrl{1} & \gate{H} & \meter{}\wire[d][3]{c} &                        &          &          \\
+                      & \targ{}  &          &                        & \meter{}\wire[d][3]{c} &          &          \\
+                      &          &          &                        &                        & \gate{X} & \gate{Z} \\
+                      &          &          &                        &                        &          & \ctrl[vertical wire=c]{-1} \\
+                      &          &          &                        &                        & \ctrl[vertical wire=c]{-2} &
+\end{quantikz}";
+    assert_eq!(
+        gates(source),
+        ["0 CNOT 0,1", "1 H 0", "2 M 0 ->3", "3 M 1 ->4", "4 X 2 if 4", "5 Z 2 if 3"]
+    );
+}
+
+#[test]
+fn quantikz_refusals_name_the_line_and_construct() {
+    #[track_caller]
+    fn refused(body: &str, line: usize, about: &str) {
+        let source = format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}");
+        let error = error(&source, Format::Quantikz);
+        assert_eq!(error.line, Some(line), "{body}: {error}");
+        assert!(error.message.contains(about), "{body}: {error}");
+    }
+    refused("& \\octrl{1} \\\\\n& \\targ{}", 2, "Open controls");
+    refused("& \\ctrl[open]{1} \\\\\n& \\targ{}", 2, "Open controls");
+    refused("& \\ocontrol{} \\wire[d][1]{q} \\\\\n& \\targ{}", 2, "vertical quantum wire");
+    refused("& \\ctrl{1} \\\\\n& \\qw", 2, "nothing it can join");
+    refused("& \\ctrl{2} \\\\\n& \\targ{}", 2, "outside");
+    refused("& \\control{}", 2, "not joined");
+    refused("& \\ctrl{1} \\\\\n& \\gate[2]{U} \\\\\n&", 2, "multi-wire");
+    refused("& \\gate{H}\\\\\n& \\trash{}", 3, "trash");
+    refused("& \\gate{H} & hello", 2, "not a quantikz command");
+    refused("& \\gate{H", 2, "never closed");
+    refused("& \\gate[3]{U} \\\\\n&", 2, "past the last wire");
+    refused("& \\meter{} & \\setwiretype{c} & \\gate{X}", 2, "classical");
+    refused("& \\gate{H} & \\setwiretype{c}", 2, "without a measurement");
+    refused("& \\meter{} & \\setwiretype{c} & \\ctrl{1} \\\\\n& & & \\gate{X}", 2, "measured wire itself");
+    refused("& \\meter{}\\wire[d][2]{c} & \\\\\n& & \\gate{X} \\\\\n\\setwiretype{c} & & \\octrl[vertical wire=c]{-1}", 3, "bit being 0");
+    refused("& \\meter{}\\wire[d][1]{c} \\\\\n& \\gate{X}", 2, "ends on a gate");
+    assert!(error("\\gate{H}", Format::Quantikz).message.contains("No \""));
+    assert!(error("\\begin{quantikz} & \\gate{H}", Format::Quantikz).message.contains("never closed"));
+}
+
+#[test]
+fn huge_quantikz_is_refused_without_panicking() {
+    for body in [
+        "& \\gate{H} \\\\".repeat(200),
+        "&".repeat(500_000),
+        format!("\\gate{{{}", "{".repeat(500_000)),
+        format!("& \\ctrl{{99999999999999999999}}"),
+        format!("& \\gate[18446744073709551615]{{U}}"),
+        format!("& \\gate{{{}}}", "a".repeat(10_000)),
+        "& \\gate{H} ".repeat(60_000),
+        format!("{}{}", " ".repeat(400_000), "x".repeat(400_000)),
+    ] {
+        error(&format!("\\begin{{quantikz}}{body}\\end{{quantikz}}"), Format::Quantikz);
+    }
+}
+
+#[test]
+fn mangled_quantikz_never_panics() {
+    survives_mangling(
+        "\\begin{quantikz}[wire types={q,q,c}]\n\\lstick{\\ensuremath{x}} & \\ctrl{1} & \\meter{}\\wire[d][2]{c} & \\gate[2]{U} & \\\\\n & \\targ{} & \\swap{-1} & \\arrow[r,phantom,\"{\\text{m}}\" near start] & \\gate{X}\\\\[2pt]\n & & & \\ctrl[vertical wire=c]{-1}\n\\end{quantikz}",
+        Format::Quantikz,
+    );
+}
+
+/// Everything Quantikz can carry, for comparing a circuit with its re-import.
+/// Gates are relative to the first used column, and operands other than a
+/// controlled phase's are unordered.
+fn carried(document: &CircuitDocument) -> (Vec<(String, bool)>, Vec<String>) {
+    let first = document.gates().map(|gate| gate.column()).min().unwrap_or(0);
+    let mut gates: Vec<String> = document
+        .gates()
+        .map(|gate| {
+            let mut wires = gate.operands().to_vec();
+            let operation = match gate.operation() {
+                // Every block exports as `\gate[n]`.
+                GateType::TwoQubit | GateType::MultiQubit | GateType::RXX | GateType::RYY | GateType::RZZ => {
+                    wires.sort_unstable();
+                    "Block".to_string()
+                }
+                GateType::ControlledPhase => "CP".into(),
+                GateType::CNOT => {
+                    let controls = gate.cnot_wires().0.len();
+                    wires[..controls].sort_unstable();
+                    wires[controls..].sort_unstable();
+                    format!("CNOT{controls}")
+                }
+                GateType::Toffoli => "Toffoli".into(),
+                other => {
+                    wires.sort_unstable();
+                    format!("{other:?}")
+                }
+            };
+            let label = match gate.operation() {
+                GateType::CNOT | GateType::CZ | GateType::Swap | GateType::Measurement => String::new(),
+                _ => format!("{}|{}", gate.label.trim(), gate.render_latex && !gate.label.trim().is_empty()),
+            };
+            let meter = (*gate.operation() == GateType::Measurement).then(|| gate.meter_output());
+            let condition = document.condition_wire(gate);
+            format!(
+                "{} {operation} {wires:?} {label} {meter:?} {:?} {:?} {} {condition:?}",
+                gate.column() - first,
+                gate.result_wire(),
+                gate.result_wire().map(|_| gate.result_style()),
+                gate.connector_label(),
+            )
+        })
+        .collect();
+    gates.sort();
+    let wires = (0..document.rows())
+        .map(|row| {
+            let label = document.wire_label(row).unwrap();
+            (format!("{}|{}", label.text, label.render_latex && !label.text.is_empty()), label.classical)
+        })
+        .collect();
+    (wires, gates)
+}
+
+fn round_trip(name: &str, document: &CircuitDocument) {
+    let source = crate::quantikz_export::export_quantikz(document).unwrap();
+    let imported = match import(&source, Format::Auto, None) {
+        Ok(imported) => imported,
+        Err(error) => panic!("{name}: {error}\n{source}"),
+    };
+    assert_eq!(carried(&imported.document), carried(document), "{name}\n{source}");
+}
+
+#[test]
+fn reference_circuits_survive_quantikz() {
+    for (name, document) in crate::test_circuits::circuits() {
+        // Toffoli and blocks that skip wires have no Quantikz export.
+        if crate::quantikz_export::export_quantikz(&document).is_ok() {
+            round_trip(name, &document);
+        } else {
+            assert_eq!(name, "every_gate");
+        }
+    }
+}
+
+#[test]
+fn a_dense_circuit_survives_quantikz() {
+    use crate::models::WireLabel;
+    let mut d = CircuitDocument::new(6, 14).unwrap();
+    d.set_wire_classical(4, true);
+    d.set_wire_label(0, WireLabel { text: r"|0\rangle".into(), render_latex: true, classical: false });
+    d.set_wire_label(1, WireLabel { text: "q_1 & co".into(), render_latex: false, classical: false });
+    d.set_wire_label(4, WireLabel { text: "c".into(), render_latex: false, classical: true });
+    d.place(GateType::SingleQubit, 0, vec![0], "H").unwrap();
+    let latex = d.place(GateType::SingleQubit, 0, vec![1], r"R_x(\pi/2)").unwrap();
+    d.set_gate_latex(latex, true);
+    d.place(GateType::SingleQubit, 0, vec![2], r"a_b & 50% {x}~^\").unwrap();
+    d.place(GateType::SingleQubit, 0, vec![3], "").unwrap();
+    d.place_cnot(1, vec![0, 1, 2], 2, "").unwrap();
+    d.place(GateType::Swap, 2, vec![3, 0], "").unwrap();
+    d.place(GateType::CZ, 3, vec![2, 1], "").unwrap();
+    d.place(GateType::ControlledPhase, 4, vec![3, 1], "pi/4").unwrap();
+    d.place(GateType::MultiQubit, 5, vec![0, 1, 2], "U").unwrap();
+    d.place_cnot(6, vec![0, 1, 2, 3], 1, "").unwrap();
+    // One wire ends and restarts; another resets while live.
+    let ended = d.place(GateType::Measurement, 1, vec![5], "M").unwrap();
+    d.set_meter_output(ended, MeterOutput::End);
+    let reset = d.place(GateType::Reset, 4, vec![5], r"|0\rangle").unwrap();
+    d.set_gate_latex(reset, true);
+    d.place(GateType::Reset, 7, vec![3], "1").unwrap();
+    let measured = d.place(GateType::Measurement, 8, vec![2], "M").unwrap();
+    d.set_meter_output(measured, MeterOutput::Classical);
+    d.set_result_wire(measured, Some(4)).unwrap();
+    let above = d.place(GateType::SingleQubit, 9, vec![0], "X").unwrap();
+    d.set_condition_source(above, Some(measured)).unwrap();
+    let below = d.place(GateType::SingleQubit, 10, vec![5], "Z").unwrap();
+    d.set_condition_source(below, Some(measured)).unwrap();
+    d.set_connector_label(measured, "result_1 & 2");
+    d.set_connector_label(below, r#"if "yes", [1]"#);
+    // A join-style result to a wire an earlier meter made classical.
+    d.place(GateType::Measurement, 11, vec![3], "M").unwrap();
+    let join = d.place(GateType::Measurement, 12, vec![0], "M").unwrap();
+    d.set_result_wire(join, Some(3)).unwrap();
+    d.set_result_style(join, crate::utils::ResultStyle::Join);
+    round_trip("dense", &d);
+}

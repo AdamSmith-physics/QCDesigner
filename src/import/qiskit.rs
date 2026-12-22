@@ -622,6 +622,9 @@ impl Script {
         }
         let angles =
             positional[..angle_count].iter().map(|part| angle_text(part, line)).collect::<Result<Vec<_>, _>>()?;
+        if positional.len() - angle_count > CircuitDocument::MAX_ROWS {
+            return Err(ImportError::at(line, "This gate has too many arguments."));
+        }
         let mut targets = positional[angle_count..]
             .iter()
             .map(|part| self.wires(part, true, line))

@@ -13,6 +13,7 @@ mod gates;
 mod lex;
 mod qasm;
 mod qiskit;
+mod quantikz;
 #[cfg(test)]
 mod tests;
 
@@ -167,7 +168,8 @@ pub fn import(source: &str, format: Format, extension: Option<&str>) -> Result<I
     let layout = match format {
         Format::OpenQasm => builder::schedule(qasm::parse(source, &mut notes)?)?,
         Format::Qiskit => builder::schedule(qiskit::parse(source, &mut notes)?)?,
-        Format::Quantikz | Format::Auto => {
+        Format::Quantikz => quantikz::parse(source, &mut notes)?,
+        Format::Auto => {
             return Err(ImportError::general("This format is not supported yet."));
         }
     };

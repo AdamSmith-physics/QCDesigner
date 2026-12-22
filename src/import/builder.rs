@@ -8,7 +8,7 @@
 
 use super::{ImportError, MAX_GATES};
 use crate::{
-    models::{CircuitDocument, WireLabel},
+    models::{CircuitDocument, PlacementError, WireLabel},
     utils::{GateId, GateType, MeterOutput, ResultStyle},
 };
 
@@ -265,7 +265,10 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
     for index in order {
         let placed = &gates[index];
         let line = placed.line;
-        let refused = |error| ImportError::at(line, format!("This gate cannot be placed ({error:?})."));
+        let refused = |error| match error {
+            PlacementError::Occupied => ImportError::at(line, "This gate or its connector overlaps another in the same column."),
+            error => ImportError::at(line, format!("This gate cannot be placed ({error:?}).")),
+        };
         let gate = &placed.gate;
         let id = if gate.operation == GateType::CNOT {
             document.place_cnot(placed.column, gate.wires.clone(), gate.control_count, &gate.label)
