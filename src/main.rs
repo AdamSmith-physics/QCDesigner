@@ -11,6 +11,7 @@ mod components;
 // The flex canvas shares primitive geometry with the SVG layout pass.
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
+mod layout_lines;
 mod svg_export;
 mod tikz_export;
 #[cfg(test)]

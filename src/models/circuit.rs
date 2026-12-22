@@ -7,6 +7,8 @@ use super::editor_state::EditorState;
 use super::history::History;
 use crate::components::LatexLabel;
 use super::circuit_document::PlacementError;
+mod lines;
+
 use crate::models::{Clipboard, CnotRole, Gate, GridGeometry, PasteError, PixelRect, RenderSettings, marquee_selection};
 use crate::utils::defaults::render_settings::GATE_LABEL_FONT_SIZE;
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, GatePreset, MeterOutput, ResultStyle, SwapStyle, WireState, constants::{gate_button, gate_selector}};
@@ -152,10 +154,14 @@ impl Circuit {
     /// reset history.
     pub fn replace_document(&mut self, document: CircuitDocument, cx: &mut App) {
         let math_font = document.math_font().to_string();
+        let font_size = document.render_settings.gate_label_font_size();
         self.labels = document
             .gates()
-            .map(|gate| (gate.id(), Self::label_entity(gate, document.render_settings.gate_label_font_size(), &math_font, cx)))
+            .map(|gate| (gate.id(), Self::label_entity(gate, font_size, &math_font, cx)))
             .collect();
+        for line in document.lines() {
+            self.labels.insert(line.id(), Self::title_entity(line, font_size, &math_font, cx));
+        }
         let mut document = document;
         document.fit_columns();
         self.document = document;
@@ -222,6 +228,18 @@ impl Circuit {
         let mut labels = std::mem::take(&mut self.labels);
         let font_size = self.document.render_settings.gate_label_font_size();
         let math_font = self.document.math_font().to_string();
+        let titles: Vec<_> = self.document.lines().map(|line| {
+            let size = if line.latex() { font_size } else { GATE_LABEL_FONT_SIZE };
+            let entity = match labels.remove(&line.id()) {
+                Some(entity) => {
+                    let text = SharedString::from(line.title().to_string());
+                    entity.update(cx, |label, cx| label.set_source(text, size, math_font.clone(), cx));
+                    entity
+                }
+                None => Self::title_entity(line, font_size, &math_font, cx),
+            };
+            (line.id(), entity)
+        }).collect();
         self.labels = self
             .document
             .gates()
@@ -237,7 +255,16 @@ impl Circuit {
                 };
                 (gate.id(), entity)
             })
+            .chain(titles)
             .collect();
+    }
+
+    /// The label cache also holds each line's title, under the line's ID.
+    fn title_entity(line: &crate::models::Line, font_size: f32, math_font: &str, cx: &mut App) -> Entity<LatexLabel> {
+        // Only LaTeX titles are compiled at their real size, as for gate labels.
+        let size = if line.latex() { font_size } else { GATE_LABEL_FONT_SIZE };
+        let title = line.title().to_string();
+        cx.new(|_| LatexLabel::new(title, size, math_font.to_string(), gate_button::BUTTON_FG))
     }
 
     fn label_entity(gate: &Gate, font_size: f32, math_font: &str, cx: &mut App) -> Entity<LatexLabel> {
@@ -337,6 +364,9 @@ impl Circuit {
     }
 
     pub fn remove_gate(&mut self, id: GateId) {
+        if self.document.line(id).is_some() {
+            return self.remove_line(id);
+        }
         if let Some(reason) = self.document.removal_blocker(id) {
             self.operand_notice = Some(reason.into());
             return;
@@ -437,24 +467,30 @@ impl Circuit {
 
     fn duplicate_gates(&mut self) -> ClipboardOutcome {
         let Some(clipboard) = Clipboard::capture(&self.document, self.editor.selection()) else { return Ok(None) };
-        let (row, column) = self.default_paste_position(None);
+        let (_, column) = self.default_paste_position(Some(&clipboard));
+        // A duplicate keeps to the wires it came from.
+        let row = clipboard.origin_row();
         let result = clipboard.paste_in_free_space(&self.document, row, column);
         self.apply_paste(result)
     }
 
-    /// Top row and first column right of the selection, or of every gate if nothing is selected.
-    /// With nothing selected, a pasted block keeps the row it was copied from.
+    /// Top row and first column right of the selection, or of the whole circuit
+    /// if nothing is selected. With nothing selected, a pasted block keeps the
+    /// row it was copied from. Lines copied alone go on the boundary after the
+    /// column given.
     fn default_paste_position(&self, clipboard: Option<&Clipboard>) -> (usize, usize) {
-        let selected = || self.editor.selection().iter().filter_map(|&id| self.document.gate(id));
-        if selected().next().is_some() {
-            let row = selected().map(|gate| *gate.span().start()).min().unwrap_or(0);
-            let column = selected().map(|gate| gate.column() + 1).max().unwrap_or(0);
-            (row, column)
-        } else {
-            let row = clipboard
-                .map_or(0, |clip| clip.origin_row().min(self.document.rows().saturating_sub(clip.rows())));
-            (row, self.document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0))
+        let gates = || self.editor.selection().iter().filter_map(|&id| self.document.gate(id));
+        let lines = || self.editor.selection().iter().filter_map(|&id| self.document.line(id));
+        let only_lines = clipboard.is_some_and(Clipboard::only_lines);
+        let kept_row = || clipboard.map_or(0, |clip| clip.origin_row().min(self.document.rows().saturating_sub(clip.rows())));
+        let row = gates().map(|gate| *gate.span().start()).min().unwrap_or_else(kept_row);
+        if gates().next().is_none() && lines().next().is_none() {
+            let used = self.document.used_columns();
+            return (row, if only_lines { used.saturating_sub(1) } else { used });
         }
+        let after_gates = gates().map(|gate| gate.column() + usize::from(!only_lines));
+        let column = after_gates.chain(lines().map(|line| line.boundary())).max().unwrap_or(0);
+        (row, column)
     }
 
     /// Swap in a paste's document as one undo step and select the new gates. Label
@@ -997,6 +1033,7 @@ impl Circuit {
 
     pub fn set_rows(&mut self, rows: i64) {
         let before = self.document.clone();
+        let barrier_removed = usize::try_from(rows).is_ok_and(|rows| before.barrier_below(rows));
         let removes_label = usize::try_from(rows).ok().is_some_and(|rows| rows < before.rows() && before.wire_labels()[rows..].iter().any(|label| !label.text.is_empty()));
         let applied = usize::try_from(rows)
             .is_ok_and(|rows| self.editor.set_rows(&mut self.document, rows));
@@ -1012,6 +1049,8 @@ impl Circuit {
                 format!("A circuit can have at most {} qubits.", CircuitDocument::MAX_ROWS).into()
             } else if !CircuitDocument::supports_grid(rows as usize, self.document.columns()) {
                 "That would exceed the maximum grid size.".into()
+            } else if barrier_removed {
+                "Can't remove a qubit that has its own barrier. Delete the barrier first.".into()
             } else {
                 "Can't remove a qubit that still has a gate. Delete the gate first.".into()
             }

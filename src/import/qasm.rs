@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     ImportError, MAX_GATES, Notes,
-    builder::{Condition, Op, Program, too_many_gates, too_many_wires},
+    builder::{Barrier, Condition, Op, Program, push_barrier, too_many_gates, too_many_wires},
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
@@ -167,6 +167,7 @@ struct Parser {
     /// OpenQASM 2, where `^` is a power. In OpenQASM 3 it is exclusive or.
     version_2: bool,
     ops: Vec<Op>,
+    barriers: Vec<Barrier>,
 }
 
 pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportError> {
@@ -174,7 +175,7 @@ pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportEr
     while parser.at < parser.tokens.len() {
         parser.statement(None, notes)?;
     }
-    Ok(Program { qubits: parser.qubit_count, bits: parser.bit_count, ops: parser.ops })
+    Ok(Program { qubits: parser.qubit_count, bits: parser.bit_count, ops: parser.ops, barriers: parser.barriers })
 }
 
 impl Parser {
@@ -340,10 +341,7 @@ impl Parser {
                 self.defined.insert(defined);
                 self.skip_statement()
             }
-            "barrier" => {
-                notes.add(line, "Barriers are ignored.");
-                self.skip_statement()
-            }
+            "barrier" => self.barrier(line, condition, notes),
             "delay" => {
                 notes.add(line, "Delays are ignored.");
                 self.skip_statement()
@@ -551,6 +549,40 @@ impl Parser {
             self.push(Op { line, gate: gates::measurement(qubit), bit, condition })?;
         }
         Ok(())
+    }
+
+    /// `barrier;`, `barrier q;` or a list of qubits. One whose qubits cannot
+    /// be read is left out with a note.
+    fn barrier(&mut self, line: usize, condition: Option<Condition>, notes: &mut Notes) -> Result<(), ImportError> {
+        let start = self.at;
+        let mut qubits = Vec::new();
+        let read = if self.eat(";") {
+            qubits.extend(0..self.qubit_count);
+            true
+        } else {
+            loop {
+                let Ok(argument) = self.argument(true) else { break false };
+                qubits.extend(argument.wires);
+                if qubits.len() > CircuitDocument::MAX_ROWS * CircuitDocument::MAX_ROWS {
+                    break false;
+                }
+                if self.eat(";") {
+                    break true;
+                }
+                if !self.eat(",") {
+                    break false;
+                }
+            }
+        };
+        if !read {
+            self.at = start;
+            notes.add(line, "A barrier whose qubits could not be read was left out.");
+            return self.skip_statement();
+        }
+        if condition.is_some() {
+            notes.add(line, "A barrier inside \"if\" is kept as an unconditional barrier.");
+        }
+        push_barrier(&mut self.barriers, Barrier { line, at: self.ops.len(), qubits })
     }
 
     /// `if (c[0]) ...`, `if (c == 1) { ... }` and the OpenQASM 2 form.

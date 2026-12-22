@@ -100,7 +100,9 @@ measure q -> c;
         ["0 H 0", "0 H 1", "0 H 2", "1 CNOT 0,2", "2 CNOT 0,1,2", "3 M/c 0", "3 P(pi/4) 1", "3 M/c 2", "4 M/c 1"]
     );
     assert_eq!(imported.document.rows(), 3);
-    assert!(imported.notes.iter().any(|note| note.starts_with("Line 8: Barriers")), "{:?}", imported.notes);
+    // The barrier is read, so nothing is said about it.
+    assert!(!imported.notes.iter().any(|note| note.contains("arrier")), "{:?}", imported.notes);
+    assert_eq!(imported.document.lines().count(), 1);
 }
 
 #[test]
@@ -422,9 +424,9 @@ print(f"counts: {counts}")
     let imported = ok(source, Format::Auto);
     assert_eq!(
         describe(&imported.document),
-        ["0 H 0", "0 Rz(pi/4) 2", "1 CNOT 0,1", "2 M/c 0", "2 CP(pi/2) 1,2", "3 M/c 1"]
+        ["0 H 0", "1 CNOT 0,1", "2 M/c 0", "2 Rz(pi/4) 2", "3 CP(pi/2) 1,2", "4 M/c 1"]
     );
-    assert!(imported.notes.iter().any(|note| note.contains("Barriers")));
+    assert_eq!(imported.document.lines().count(), 1);
 }
 
 #[test]
@@ -461,7 +463,7 @@ fn qiskit_common_methods_and_boxes() {
         gates(source),
         [
             "0 P(pi/8) 0", "0 P(pi/8) 1", "1 √X 0", "1 U(theta, 0, pi^2) 1", "2 box(CSWAP) 0,1,2",
-            "3 CNOT 0,1,2", "4 reset 0", "4 M/c 1", "4 I 2", "5 M/c 0", "5 M/c 2",
+            "3 CNOT 0,1,2", "4 reset 0", "4 I 2", "5 M/c 0", "5 M/c 1", "5 M/c 2",
         ]
     );
     let empty = ok("qc = QuantumCircuit(2)", Format::Qiskit).document;
@@ -1655,7 +1657,8 @@ fn a_list_handed_to_a_call_inside_a_circuit_call_is_unknown() {
         qiskit_refused(&format!("a = [0, 1]\n{body}\nqc.h(a)"), if body.starts_with("qc.h") { 4 } else { 5 }, "");
     }
     let (found, _) = qiskit_gates("a = [0, 1]\nqc.barrier(a)\nqc.barrier([a[0]], len(a))\nprint(a, len(a))\nqc.h(a)");
-    assert_eq!(found, ["0 H 0", "0 H 1"]);
+    // The second barrier shares a wire with the first, so it takes the next boundary.
+    assert_eq!(found, ["0 H 1", "1 H 0"]);
 }
 
 #[test]

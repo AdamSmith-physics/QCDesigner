@@ -388,6 +388,16 @@ pub(crate) fn write_tikz(
             }
         }
     }
+    for line in document.lines() {
+        if labels.contains_key(&line.id()) {
+            let feature = if line.latex() { "LaTeX slice title" } else { "Slice title" };
+            let content = typeset(line.title(), line.latex(), &mut needs)
+                .map_err(|reason| TikzError { feature: feature.into(), column: Some(line.boundary() + 1), wire: 1, reason })?;
+            if let Some(content) = content {
+                gate_text.insert(line.id(), content);
+            }
+        }
+    }
     for (wire, label) in document.wire_labels().iter().enumerate() {
         if wire_labels.contains_key(&wire) {
             let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
@@ -469,6 +479,15 @@ pub(crate) fn write_tikz(
                 at(connector.x + arrow.half_width, arrow.base_y),
                 at(arrow.tip.x, arrow.tip.y),
             ));
+        }
+    }
+
+    for line in &sc.layout.lines {
+        for dash in line.dashes(&settings) {
+            w.line(format!("\\fill[qcink] {} rectangle {};", at(dash.x, dash.y), at(dash.x + dash.width, dash.y + dash.height)));
+        }
+        if let Some((content, title)) = gate_text.get(&line.id).zip(line.title) {
+            w.label("qc gate label", content, title.x + title.width / 2.0, title.y + title.height / 2.0);
         }
     }
 

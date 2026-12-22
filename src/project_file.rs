@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    models::{CircuitDocument, RenderSettings},
+    models::{CircuitDocument, LineKind, RenderSettings, clean_title},
     utils::{ConnectionStyle, GateType, MeterOutput, ResultStyle, SwapStyle, dimensions::render_settings as limits},
 };
 
@@ -37,7 +37,10 @@ const OPEN_CONTROL_VERSION: u32 = 14;
 /// Classical conditions on any gate. Before version 15 only a single-qubit gate
 /// could have one.
 const CONDITION_ANY_GATE_VERSION: u32 = 15;
-const VERSION: u32 = CONDITION_ANY_GATE_VERSION;
+/// Barriers and slices. Version 17 adds `lines`. (Version 16 is quantum
+/// controls on any gate.)
+const LINE_VERSION: u32 = 17;
+const VERSION: u32 = LINE_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -59,6 +62,26 @@ pub(crate) struct Project {
     gates: Vec<ProjectGate>,
     #[serde(default)]
     wire_labels: Vec<crate::models::WireLabel>,
+    /// Barriers and slices. Omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<ProjectLine>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum ProjectLine {
+    Barrier {
+        boundary: usize,
+        first_wire: usize,
+        last_wire: usize,
+    },
+    Slice {
+        boundary: usize,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        render_latex: bool,
+    },
 }
 
 fn default_text_font() -> String {
@@ -121,6 +144,13 @@ impl Project {
             text_font: document.text_font().to_string(),
             math_font: document.math_font().to_string(),
             wire_labels: document.wire_labels().to_vec(),
+            lines: document
+                .lines()
+                .map(|line| match line.kind().clone() {
+                    LineKind::Barrier { first, last } => ProjectLine::Barrier { boundary: line.boundary(), first_wire: first, last_wire: last },
+                    LineKind::Slice { title, latex } => ProjectLine::Slice { boundary: line.boundary(), title, render_latex: latex },
+                })
+                .collect(),
             gates: document
                 .gates()
                 .map(|gate| ProjectGate {
@@ -402,6 +432,18 @@ impl Project {
         for (index, id, label) in connector_labels {
             ensure!(document.gate(id).is_some_and(|gate| gate.has_connector()), "Connector label for gate {} requires a connector", index + 1);
             document.set_connector_label(id, &label);
+        }
+        ensure!(self.lines.is_empty() || self.version >= LINE_VERSION, "lines need project version {LINE_VERSION}");
+        for (index, line) in self.lines.into_iter().enumerate() {
+            let (boundary, kind) = match line {
+                ProjectLine::Barrier { boundary, first_wire, last_wire } => (boundary, LineKind::Barrier { first: first_wire, last: last_wire }),
+                ProjectLine::Slice { boundary, title, render_latex } => {
+                    ensure!(title == clean_title(&title), "Invalid title for line {}", index + 1);
+                    (boundary, LineKind::Slice { title, latex: render_latex })
+                }
+            };
+            ensure!(boundary <= document.columns(), "Invalid boundary for line {}", index + 1);
+            document.add_line(boundary, kind).map_err(|error| anyhow::anyhow!("Invalid line {}: {}", index + 1, error.message()))?;
         }
         Ok(document)
     }

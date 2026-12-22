@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 
 use super::{
     ImportError, MAX_GATES, Notes,
-    builder::{GateOp, Layout, Placed, Route, Source, too_many_gates, too_many_wires},
+    builder::{GateOp, Layout, Placed, PlacedLine, PlacedLineKind, Route, Source, too_many_gates, too_many_wires},
     gates,
     lex::short,
 };
 use crate::{
-    models::{CircuitDocument, WireLabel},
+    models::{CircuitDocument, MAX_TITLE_CHARS, WireLabel, clean_title},
     utils::{GateType, MeterOutput, ResultStyle},
 };
 
@@ -400,6 +400,31 @@ fn unescape(text: &str) -> String {
     out
 }
 
+/// Text with maths inside it, such as `step $n$`, as one formula in math mode,
+/// which is what a LaTeX title is. `None` for anything else.
+fn mixed_title(source: &str) -> Option<String> {
+    let mut parts = vec![String::new()];
+    let mut escaped = false;
+    for c in source.chars() {
+        if c == '$' && !escaped {
+            parts.push(String::new());
+        } else if let Some(part) = parts.last_mut() {
+            part.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    // Shifts that pair up, with words outside them.
+    let outside = parts.iter().step_by(2).any(|part| !part.trim().is_empty());
+    if parts.len() < 3 || parts.len() % 2 == 0 || !outside {
+        return None;
+    }
+    let wrapped = parts.iter().enumerate().map(|(index, part)| match index % 2 {
+        0 if !part.is_empty() => format!(r"\text{{{part}}}"),
+        _ => part.clone(),
+    });
+    Some(format!("${}$", wrapped.collect::<String>()))
+}
+
 /// The argument of `\name{..}` when that is all of `text`.
 fn wrapped<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let inner = text.strip_prefix(name)?;
@@ -420,6 +445,10 @@ fn unescaped(text: &str) -> impl Iterator<Item = char> {
 /// Label text and whether it is LaTeX. `text_mode` is for `\lstick`, whose
 /// argument is ordinary text unless it uses math.
 fn label(source: &str, text_mode: bool, line: usize) -> Result<(String, bool), ImportError> {
+    label_within(source, text_mode, line, MAX_LABEL_CHARS)
+}
+
+fn label_within(source: &str, text_mode: bool, line: usize, longest: usize) -> Result<(String, bool), ImportError> {
     let source = source.replace(['\n', '\r', '\t'], " ");
     let mut text = source.trim();
     // A trailing control space (`\ `) loses its space to the trim.
@@ -429,7 +458,7 @@ fn label(source: &str, text_mode: bool, line: usize) -> Result<(String, bool), I
     if unescaped(text).filter(|&c| c == '$').count() % 2 == 1 {
         return Err(ImportError::at(line, "A \"$\" in this label is never closed."));
     }
-    if text.chars().count() > MAX_LABEL_CHARS {
+    if text.chars().count() > longest {
         return Err(ImportError::at(line, "This label is too long."));
     }
     let mut math = false;
@@ -495,6 +524,38 @@ struct Cell {
     reset_hidden: bool,
     /// Its `\lstick` spans several wires.
     spanning: bool,
+    /// A `\slice` after this column.
+    slice: Option<Slice>,
+}
+
+struct Slice {
+    title: String,
+    latex: bool,
+    /// Exactly what our exporter writes for a barrier.
+    barrier: bool,
+}
+
+/// A slice title. One that cannot be read leaves the slice untitled.
+fn slice_title(source: &str, line: usize, notes: &mut Notes) -> (String, bool) {
+    let mixed;
+    let source = match mixed_title(source.trim()) {
+        Some(maths) => {
+            mixed = maths;
+            &mixed
+        }
+        None => source,
+    };
+    // Escapes make the source much longer than the title.
+    let Ok((title, latex)) = label_within(source, true, line, 20 * MAX_TITLE_CHARS) else {
+        notes.add(line, "A slice title could not be read and was left out.");
+        return (String::new(), false);
+    };
+    let kept = clean_title(&title);
+    if kept.chars().count() < title.trim().chars().count() {
+        notes.add(line, "A long slice title was shortened.");
+    }
+    let latex = latex && !kept.is_empty();
+    (kept, latex)
 }
 
 fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
@@ -505,7 +566,7 @@ fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
 }
 
 fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<Cell, ImportError> {
-    let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: false };
+    let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: false, slice: None };
     for mut command in commands {
         // `\gate[wires][width][height]`: only the first may give the wires.
         let later_count = command.options.iter().skip(1).any(|group| {
@@ -679,7 +740,18 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
                 };
                 cell.connector_label = Some(label(&quoted, false, line)?.0);
             }
-            name if DECORATION.contains(&name) => notes.add(line, "Decoration such as \\slice, \\gategroup and spacing is ignored."),
+            "slice" => {
+                let styles: Vec<&str> = command.options.iter().map(|option| option.trim()).collect();
+                let barrier = styles == ["style=black"] && command.argument().is_empty();
+                if !styles.is_empty() && !barrier {
+                    notes.add(line, "Styling is ignored.");
+                }
+                let (title, latex) = slice_title(command.argument(), line, notes);
+                if cell.slice.replace(Slice { title, latex, barrier }).is_some() {
+                    notes.add(line, "Only one slice between two columns is kept.");
+                }
+            }
+            name if DECORATION.contains(&name) => notes.add(line, "Decoration such as \\gategroup and spacing is ignored."),
             "qwbundle" => {
                 options(&command, &[], line, notes)?;
                 notes.add(line, "Bundled wires are drawn as single wires.");
@@ -732,6 +804,9 @@ fn environment_options(options: &str, line: usize, notes: &mut Notes) -> Result<
             && !value.contains("open")
             && !value.contains('"')
         {
+            if key == "slice all" {
+                notes.add(line, "Slices drawn by \"slice all\" are not imported.");
+            }
             notes.add(line, "Layout options of the environment are ignored.");
         } else {
             let what = short(&key);
@@ -798,6 +873,7 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
                     connector_label: None,
                     reset_hidden: false,
                     spanning: false,
+                    slice: None,
                 }
             } else {
                 let parsed = commands(&raw)?.ok_or_else(|| {
@@ -825,7 +901,9 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
             }
         }
     }
+    let lines = slices(&grid, offset, ours, notes)?;
     let grid = Grid {
+        lines,
         cells: grid,
         offset,
         width,
@@ -835,6 +913,33 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
         ours,
     };
     grid.read(labels, &types, notes)
+}
+
+/// The `\slice`s, on the boundaries after their source columns.
+fn slices(grid: &[Vec<Cell>], offset: usize, ours: bool, notes: &mut Notes) -> Result<Vec<PlacedLine>, ImportError> {
+    let mut lines = BTreeMap::<usize, PlacedLine>::new();
+    for cells in grid {
+        for (column, cell) in cells.iter().enumerate() {
+            let Some(slice) = &cell.slice else { continue };
+            let boundary = (column + 1).saturating_sub(offset);
+            let kind = if ours && slice.barrier {
+                PlacedLineKind::Barrier(None)
+            } else {
+                PlacedLineKind::Slice { title: slice.title.clone(), latex: slice.latex }
+            };
+            match lines.get(&boundary) {
+                Some(kept) if kept.kind != kind => notes.add(cell.line, "Only one slice between two columns is kept."),
+                Some(_) => {}
+                None => {
+                    lines.insert(boundary, PlacedLine { line: cell.line, boundary, kind });
+                }
+            }
+            if lines.len() > MAX_GATES {
+                return Err(too_many_gates(cell.line));
+            }
+        }
+    }
+    Ok(lines.into_values().collect())
 }
 
 struct Grid {
@@ -849,11 +954,13 @@ struct Grid {
     measured: Vec<Option<usize>>,
     /// The source is our exporter's.
     ours: bool,
+    /// The slices, on source columns.
+    lines: Vec<PlacedLine>,
 }
 
 /// Give every result that a gate reads a classical wire, and widen columns where
 /// the new connectors would overlap or a gate shares its measurement's column.
-fn finish(mut wires: Vec<WireLabel>, mut gates: Vec<Placed>, notes: &mut Notes) -> Result<Layout, ImportError> {
+fn finish(mut wires: Vec<WireLabel>, mut gates: Vec<Placed>, mut lines: Vec<PlacedLine>, notes: &mut Notes) -> Result<Layout, ImportError> {
     // Measurements that need a wire, with the line that asks for it, in the
     // order they appear.
     let mut unrouted = BTreeMap::new();
@@ -878,9 +985,25 @@ fn finish(mut wires: Vec<WireLabel>, mut gates: Vec<Placed>, notes: &mut Notes) 
         }
     }
     if changed {
+        let before: Vec<usize> = gates.iter().map(|gate| gate.column).collect();
         spread(&wires, &mut gates)?;
+        respread_lines(&mut lines, &gates, &before);
     }
-    Ok(Layout { wires, gates })
+    Ok(Layout { wires, gates, lines })
+}
+
+/// Move lines with the columns that [`spread`] widened. `before` holds the gates'
+/// source columns. A line stays right of every gate that was left of it, and
+/// keeps the empty columns between.
+fn respread_lines(lines: &mut [PlacedLine], gates: &[Placed], before: &[usize]) {
+    for line in lines {
+        let old = line.boundary;
+        let left = before.iter().zip(gates).filter(|&(&column, _)| column < old);
+        let (old_end, new_end) = left.fold((0, 0), |(old_end, new_end), (&column, gate): (&usize, &Placed)| {
+            (old_end.max(column + 1), new_end.max(gate.column + 1))
+        });
+        line.boundary = new_end + (old - old_end);
+    }
 }
 
 /// Reassign columns, keeping their order: each old column becomes as many as
@@ -1091,7 +1214,7 @@ impl Grid {
             }
             notes.add(1, "Hidden wires are shown as ordinary wires.");
         }
-        finish(labels, self.placed, notes)
+        finish(labels, self.placed, self.lines, notes)
     }
 
     #[allow(clippy::too_many_arguments)]

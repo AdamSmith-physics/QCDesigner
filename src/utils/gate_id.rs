@@ -10,6 +10,11 @@ impl GateId {
     pub fn next() -> Self {
         Self(NEXT_GATE_ID.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// An element ID for another part drawn for this gate or line.
+    pub fn element_id(self, part: &'static str) -> ElementId {
+        (part, self.0).into()
+    }
 }
 
 impl From<GateId> for ElementId {

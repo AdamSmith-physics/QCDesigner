@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use crate::layout_lines::{LineLayout, boundary_extra, line_layouts};
 use crate::models::{CircuitDocument, Gate, RenderSettings};
 use crate::models::LifetimeEvent;
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, ResultStyle, SwapStyle, WireState, defaults::render_settings::GATE_LABEL_FONT_SIZE};
@@ -931,6 +932,8 @@ pub struct CircuitLayout {
     pub hit_regions: Vec<(Rect, GateId)>,
     /// Add-gate buttons for cells not reserved by any gate.
     pub empty_cells: Vec<(Coordinate, Rect)>,
+    /// Barriers and slices, left to right.
+    pub lines: Vec<LineLayout>,
 }
 
 impl CircuitLayout {
@@ -996,7 +999,9 @@ pub fn layout_with_connector_labels(
     gates.sort_by_key(|gate| (gate.column(), *gate.span().start()));
 
     let mut columns = Vec::with_capacity(document.columns());
-    let mut x = gap;
+    // Wider where a barrier or slice needs it.
+    let extra = boundary_extra(document, settings);
+    let mut x = gap + extra[0];
     for column in 0..document.columns() {
         let width = gates
             .iter()
@@ -1016,7 +1021,7 @@ pub fn layout_with_connector_labels(
             })
             .fold(gs, f32::max);
         columns.push(ColumnLayout { x, width });
-        x += width + gap;
+        x += width + gap + extra[column + 1];
     }
     let width = x;
     let height = span_height(settings, rows);
@@ -1132,7 +1137,10 @@ pub fn layout_with_connector_labels(
         }
     }
 
+    let lines = line_layouts(document, settings, &columns, label_sizes);
+
     CircuitLayout {
+        lines,
         render_settings: *settings,
         width,
         height,

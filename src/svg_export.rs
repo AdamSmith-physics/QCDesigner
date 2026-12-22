@@ -266,6 +266,21 @@ pub(crate) fn measure_labels(
         };
         labels.insert(gate.id(), label);
     }
+    // Slice titles go with the gate labels, under their line's ID.
+    for line in document.lines().filter(|line| !line.title().is_empty()) {
+        let label = if line.latex() {
+            let (svg, width, height) = circuit
+                .latex_label(line.id())
+                .read(cx)
+                .compiled_svg()
+                .with_context(|| format!("LaTeX slice title before column {}", line.boundary() + 1))?;
+            Label::Math { size: LabelSize { width, height }, svg }
+        } else {
+            let lines = window.text_system().shape_text(line.title().to_string().into(), font_size, &[style.to_run(line.title().len())], None, None)?;
+            Label::Text { family: family.clone(), lines: lines.iter().map(|line| { let metrics = &line.unwrapped_layout; TextLine { text: line.text.to_string(), width: f32::from(metrics.width), baseline: f32::from((line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent) } }).collect(), line_height: f32::from(line_height) }
+        };
+        labels.insert(line.id(), label);
+    }
     let mut wire_labels = HashMap::new();
     let font_size = px(WIRE_LABEL_FONT_SIZE);
     let line_height = crate::components::label_line_height(style, font_size, window);
@@ -422,6 +437,10 @@ pub(crate) fn scene<'a>(
         }
         _ => layout.wire_x,
     };
+    // Include barriers and slices beyond the outermost gates.
+    let (left, right) = layout.lines.iter().filter(|_| first.is_some()).fold((left, right), |(left, right), line| {
+        (left.min(line.x - gap / 2.0), right.max(line.x + gap / 2.0))
+    });
     let has_wire_labels = !wire_labels.is_empty();
     let label_right = left - 8.0;
     let wire_label_width = wire_labels.values().map(Label::size).map(|size| size.width).fold(0.0, f32::max);
@@ -500,6 +519,17 @@ pub(crate) fn scene<'a>(
             }
             // Strands stay inside the element, between the wires' own extents.
             GateShape::Swap(_) => {}
+        }
+    }
+    for line in &layout.lines {
+        view_x = view_x.min(line.x - stroke / 2.0);
+        view_right = view_right.max(line.x + stroke / 2.0);
+        view_y = view_y.min(line.y_start);
+        view_bottom = view_bottom.max(line.y_end);
+        if let Some(title) = line.title {
+            view_x = view_x.min(title.x);
+            view_y = view_y.min(title.y);
+            view_right = view_right.max(title.x + title.width);
         }
     }
     let mut wire_gaps = vec![Vec::<(f32, f32)>::new(); layout.wire_ys.len()];
@@ -625,6 +655,14 @@ fn write_svg_with_connectors(
         }
         if let Some(arrow) = connector.arrow {
             writeln!(svg, r#"<path d="M{} {}H{}L{} {}Z"/>"#, connector.x - arrow.half_width, arrow.base_y, connector.x + arrow.half_width, arrow.tip.x, arrow.tip.y).unwrap();
+        }
+    }
+    for (index, line) in layout.lines.iter().enumerate() {
+        for Rect { x, y, width, height } in line.dashes(&settings) {
+            writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
+        }
+        if let Some((label, title)) = labels.get(&line.id).zip(line.title) {
+            label.write(&mut svg, usize::MAX / 4 + index, title.x + title.width / 2.0, title.y + title.height / 2.0, settings.gate_label_font_size())?;
         }
     }
     for (index, gate) in layout.gates.clone().into_iter().enumerate() {
@@ -779,6 +817,9 @@ fn write_svg_with_connectors(
     svg.push_str("</svg>\n");
     Ok(svg)
 }
+
+#[cfg(test)]
+mod line_tests;
 
 #[cfg(test)]
 mod tests {

@@ -14,7 +14,7 @@ pub struct EditorState {
 }
 
 impl EditorState {
-    /// The selected gate when exactly one is selected: what the properties panel edits.
+    /// The selected gate or line when exactly one is selected: what the properties panel edits.
     pub fn selected(&self) -> Option<GateId> {
         match self.selected.as_slice() {
             [id] => Some(*id),
@@ -49,7 +49,7 @@ impl EditorState {
 
     /// Select an existing gate (alone) and clear the pending cell.
     pub fn select(&mut self, document: &CircuitDocument, id: GateId) -> bool {
-        if document.gate(id).is_none() {
+        if !document.has_item(id) {
             return false;
         }
         self.selected = vec![id];
@@ -59,7 +59,7 @@ impl EditorState {
 
     /// Shift-click: add the gate to the selection, or remove it if already in it.
     pub fn toggle(&mut self, document: &CircuitDocument, id: GateId) -> bool {
-        if document.gate(id).is_none() {
+        if !document.has_item(id) {
             return false;
         }
         if let Some(position) = self.selected.iter().position(|&selected| selected == id) {
@@ -78,7 +78,7 @@ impl EditorState {
             self.selected.clear();
         }
         for &id in ids {
-            if document.gate(id).is_some() && !self.selected.contains(&id) {
+            if document.has_item(id) && !self.selected.contains(&id) {
                 self.selected.push(id);
             }
         }
@@ -86,7 +86,7 @@ impl EditorState {
     }
 
     pub fn select_all(&mut self, document: &CircuitDocument) {
-        let ids: Vec<GateId> = document.gates().map(Gate::id).collect();
+        let ids: Vec<GateId> = document.gates().map(Gate::id).chain(document.lines().map(|line| line.id())).collect();
         self.select_many(document, &ids, false);
     }
 
@@ -127,7 +127,7 @@ impl EditorState {
     /// Keep the selected gates that still exist; clear the pending cell unless it
     /// is still a valid empty cell.
     pub fn reconcile(&mut self, document: &CircuitDocument) {
-        self.selected.retain(|&id| document.gate(id).is_some());
+        self.selected.retain(|&id| document.has_item(id));
         if self.pending.is_some_and(|cell| {
             cell.row >= document.rows()
                 || cell.column >= document.columns()
