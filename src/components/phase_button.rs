@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use super::cnot_button::{paint_cnot, symbol_button};
 use crate::components::LatexLabel;
-use crate::layout::{controlled_phase_symbol, controlled_phase_symbol_of_width, cz_symbol, span_height, LabelSize};
+use crate::layout::{controlled_phase_symbol, controlled_phase_symbol_of_width, cz_symbol, cz_wires, span_height, LabelSize};
 use crate::models::{Gate, RenderSettings};
 use crate::utils::constants::gate_button as constants;
 
@@ -19,7 +19,8 @@ pub fn cz_button(
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let geometry = cz_symbol(&render_settings, gate.pair_wires());
+    let geometry = cz_symbol(&render_settings, gate.pair_wires())
+        .with_open(&cz_wires(gate.pair_wires()), gate.open_controls());
     let size = geometry.bounds;
     symbol_button(gate, size, render_settings, is_selected, true, None, on_click, move |window, bounds| {
         paint_cnot(window, bounds.origin, &geometry, constants::BUTTON_FG)
@@ -75,9 +76,11 @@ pub fn controlled_phase_button(
     let body = div().flex().flex_col().flex_none();
     let body = if target > control { body.child(spacer).child(gate_box) } else { body.child(gate_box).child(spacer) };
 
+    let open = gate.open_controls().to_vec();
     symbol_button(gate, size, render_settings, is_selected, true, Some(body.into_any_element()), on_click, move |window, bounds| {
         let width = f32::from(bounds.size.width);
-        let symbol = controlled_phase_symbol_of_width(&settings, [control, target], width).symbol;
+        let symbol = controlled_phase_symbol_of_width(&settings, [control, target], width).symbol
+            .with_open(&[control], &open);
         paint_cnot(window, bounds.origin, &symbol, constants::BUTTON_FG)
     })
 }

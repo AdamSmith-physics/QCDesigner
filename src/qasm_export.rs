@@ -31,6 +31,9 @@
 //! | CNOT with several targets | one statement per target (the controls are unchanged, so the result is the same) |
 //! | SWAP, whatever its drawing style | `swap q[a], q[b];` |
 //! | CZ | `cz q[a], q[b];` |
+//! | CNOT with open controls | `negctrl @` and `ctrl @` modifiers on `x`, in operand order, e.g. `negctrl @ ctrl(2) @ x q[..], q[t];` |
+//! | CZ with one open end | `negctrl @ z q[open], q[filled];` |
+//! | CZ with both ends open | `x q[b];`, `negctrl @ z q[a], q[b];`, `x q[b];` |
 //! | Reset, label meaning \|0> (or empty) | `reset q[i];` |
 //! | Reset, label meaning \|1> | `reset q[i];` then `x q[i];` |
 //! | Reset, label meaning \|+> | `reset q[i];` then `h q[i];` |
@@ -38,6 +41,7 @@
 //! | Measurement | `c[j] = measure q[i];` |
 //! | A measurement with a routed result (whatever its output mode or result style) | `c[dest] = measure q[i];`, the destination wire's bit |
 //! | A gate conditioned on a routed measurement | `if (c[j]) { ... }` around its statements |
+//! | The same with an open condition (acts on 0) | `if (!c[j]) { ... }` |
 //!
 //! The control may lie on either side of the targets: wire order does not change
 //! the program. A control wire with several measurements into the same bit
@@ -246,7 +250,9 @@ pub fn export_openqasm(document: &CircuitDocument) -> Result<String, QasmError> 
         let statements = statements(document, &registers, &mut writers, gate)?;
         match condition {
             Some(bit) => {
-                body.push(format!("if ({bit}) {{"));
+                // `!c[j]` mirrors the filled form `c[j]`: a bit converts to bool.
+                let not = if gate.condition_open() { "!" } else { "" };
+                body.push(format!("if ({not}{bit}) {{"));
                 body.extend(statements.into_iter().map(|line| format!("    {line}")));
                 body.push("}".into());
             }
@@ -348,17 +354,29 @@ fn statements(
         GateType::CNOT => {
             let (controls, targets) = gate.cnot_wires();
             let controls = controls.iter().map(|&wire| q(wire)).collect::<Result<Vec<_>, _>>()?;
+            let open: Vec<bool> = gate.control_wires().iter().map(|&wire| gate.is_open(wire)).collect();
             targets
                 .iter()
-                .map(|&target| Ok(controlled_x(&controls, &q(target)?)))
+                .map(|&target| Ok(controlled_x(&controls, &open, &q(target)?)))
                 .collect::<Result<Vec<_>, QasmError>>()?
         }
         GateType::Toffoli => {
             let controls = vec![q(operands[0])?, q(operands[1])?];
-            vec![controlled_x(&controls, &q(operands[2])?)]
+            let open = [gate.is_open(operands[0]), gate.is_open(operands[1])];
+            vec![controlled_x(&controls, &open, &q(operands[2])?)]
         }
         GateType::Swap => vec![format!("swap {}, {};", q(operands[0])?, q(operands[1])?)],
-        GateType::CZ => vec![format!("cz {}, {};", q(operands[0])?, q(operands[1])?)],
+        GateType::CZ => {
+            let (a, b) = (q(operands[0])?, q(operands[1])?);
+            match (gate.is_open(operands[0]), gate.is_open(operands[1])) {
+                (false, false) => vec![format!("cz {a}, {b};")],
+                // The open end is the control of `z` on the filled one.
+                (true, false) => vec![format!("negctrl @ z {a}, {b};")],
+                (false, true) => vec![format!("negctrl @ z {b}, {a};")],
+                // The phase falls on 00, so the target is flipped around it.
+                (true, true) => vec![format!("x {b};"), format!("negctrl @ z {a}, {b};"), format!("x {b};")],
+            }
+        }
         GateType::Reset => {
             let label = gate.label.trim();
             let Some(prepare) = reset_state(label) else {
@@ -402,8 +420,20 @@ fn statements(
 }
 
 /// `cx`, `ccx` or a `ctrl` modifier around `x`, depending on the control count.
-fn controlled_x(controls: &[String], target: &str) -> String {
+/// With open controls, a `ctrl` or `negctrl` modifier for each run of like
+/// controls, in operand order.
+fn controlled_x(controls: &[String], open: &[bool], target: &str) -> String {
     let list = controls.join(", ");
+    if open.contains(&true) {
+        let modifiers: String = open
+            .chunk_by(|a, b| a == b)
+            .map(|run| {
+                let name = if run[0] { "negctrl" } else { "ctrl" };
+                if run.len() == 1 { format!("{name} @ ") } else { format!("{name}({}) @ ", run.len()) }
+            })
+            .collect();
+        return format!("{modifiers}x {list}, {target};");
+    }
     match controls.len() {
         1 => format!("cx {list}, {target};"),
         2 => format!("ccx {list}, {target};"),
@@ -813,5 +843,52 @@ mod tests {
         }
         check_golden("supported_gates", &export_openqasm(&supported_gates()).unwrap());
         check_golden("feedback_supported", &export_openqasm(&feedback()).unwrap());
+    }
+
+    #[test]
+    fn open_controls_and_conditions_use_negctrl_and_not() {
+        let mut d = doc(4, 7);
+        let one = d.place(GateType::CNOT, 0, vec![0, 1], "").unwrap();
+        d.set_control_open(one, 0, true);
+        let mixed = d.place_cnot(1, vec![0, 1, 2, 3], 3, "").unwrap();
+        d.set_control_open(mixed, 0, true);
+        let targets = d.place_cnot(2, vec![2, 0, 1], 1, "").unwrap();
+        d.set_control_open(targets, 2, true);
+        for (column, open) in [(3, &[0][..]), (4, &[1]), (5, &[0, 1])] {
+            let cz = d.place(GateType::CZ, column, vec![0, 1], "").unwrap();
+            for &wire in open {
+                d.set_control_open(cz, wire, true);
+            }
+        }
+        assert_eq!(
+            body(&d),
+            [
+                "negctrl @ x q[0], q[1];",
+                "negctrl @ ctrl(2) @ x q[0], q[1], q[2], q[3];",
+                "negctrl @ x q[2], q[0];",
+                "negctrl @ x q[2], q[1];",
+                "negctrl @ z q[0], q[1];",
+                "negctrl @ z q[1], q[0];",
+                "x q[1];",
+                "negctrl @ z q[0], q[1];",
+                "x q[1];",
+            ]
+        );
+
+        // Two gates on one measurement with opposite conditions, one of them
+        // beside a gate with an open control.
+        let mut d = doc(4, 4);
+        let meter = d.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        d.set_wire_classical(3, true);
+        d.set_result_wire(meter, Some(3)).unwrap();
+        let cnot = d.place(GateType::CNOT, 1, vec![1, 2], "").unwrap();
+        d.set_control_open(cnot, 1, true);
+        for (column, label, open) in [(2, "X", true), (3, "Z", false)] {
+            let gate = d.place(GateType::SingleQubit, column, vec![1], label).unwrap();
+            d.set_condition_source(gate, Some(meter)).unwrap();
+            d.set_condition_open(gate, open);
+        }
+        let text = export_openqasm(&d).unwrap();
+        assert!(text.ends_with("negctrl @ x q[1], q[2];\nif (!c[0]) {\n    x q[1];\n}\nif (c[0]) {\n    z q[1];\n}\n"), "{text}");
     }
 }

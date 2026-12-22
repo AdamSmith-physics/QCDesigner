@@ -7,7 +7,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
 use crate::models::{Circuit, GridGeometry, PixelRect};
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
-use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, swap_button };
+use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, ring_cut, swap_button };
 
 // --- end of imports ---
 
@@ -450,6 +450,8 @@ impl Render for CircuitView {
         let gap_rows = Rc::new(gap_rows);
         let wire_gaps = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let occupied = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
+        // Per wire: the centre x and outer radius of each open control or condition on it.
+        let rings = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let cells = document.cell_map();
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
@@ -500,6 +502,14 @@ impl Render for CircuitView {
                         let result_wire = if is_measurement { gate.result_wire() } else { None };
                         let result_style = gate.result_style();
                         let condition_wire = document.condition_wire(gate);
+                        let condition_open = gate.condition_open();
+                        let mut open_rings: Vec<(usize, f32)> = gate.open_controls().iter()
+                            .map(|&wire| (wire, layout::CNOT_CONTROL_RADIUS_FRAC * render_settings.gate_size))
+                            .collect();
+                        if let Some(wire) = condition_wire.filter(|_| condition_open) {
+                            let connector = layout::feedback_connector(&render_settings, layout::Rect::default(), 0.0);
+                            open_rings.push((wire, connector.radius));
+                        }
                         let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             if this.take_click_suppression() {
@@ -545,7 +555,7 @@ impl Render for CircuitView {
                                 result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
                             }
                             (_, Some(control), Some(on_connector_click)) => {
-                                feedback_connector_element(&render_settings, element, row * num_cols + col, measurement_row, control, span.clone(), on_connector_click)
+                                feedback_connector_element(&render_settings, element, row * num_cols + col, measurement_row, control, span.clone(), condition_open, on_connector_click)
                             }
                             _ => element,
                         };
@@ -572,7 +582,7 @@ impl Render for CircuitView {
                         } else {
                             element
                         };
-                        if !is_measurement && !is_reset && !span.clone().any(|row| gap_rows[row]) {
+                        if !is_measurement && !is_reset && open_rings.is_empty() && !span.clone().any(|row| gap_rows[row]) {
                             col_elems.push(element);
                             continue;
                         }
@@ -583,6 +593,7 @@ impl Render for CircuitView {
                         let wire_end_ticks = wire_end_ticks.clone();
                         let ends_live_wire = layout::reset_ends_live_wire(document, gate_id);
                         let rail_cuts = rail_cuts.clone();
+                        let rings = rings.clone();
                         col_elems.push(MeasuredElement::new(element).on_bounds(move |bounds| {
                             let x = f32::from(bounds.origin.x);
                             let right = x + f32::from(bounds.size.width);
@@ -604,6 +615,9 @@ impl Render for CircuitView {
                                 let (offset, stroke) = layout::classical_rail_geometry(&render_settings);
                                 let centre = (x + right) / 2.0;
                                 rail_cuts.borrow_mut()[dest].push((centre - offset - stroke / 2.0, centre + offset + stroke / 2.0, dest > measurement_row));
+                            }
+                            for &(wire, radius) in &open_rings {
+                                rings.borrow_mut()[wire].push(((x + right) / 2.0, radius));
                             }
                             for row in span.clone() {
                                 if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
@@ -678,6 +692,15 @@ impl Render for CircuitView {
                     let mut transitions = wire_transitions.borrow()[row].clone();
                     transitions.sort_by(|a, b| a.0.total_cmp(&b.0));
                     let runs = layout::wire_runs(left, right, initial_states[row], &transitions);
+                    // Device-pixel x spans an open ring hides from a line `offset` from the wire.
+                    let rings = rings.borrow();
+                    let ring_cuts = |offset: f32, width: f32| -> Vec<(f32, f32)> {
+                        rings[row].iter().map(|&(x, radius)| {
+                            let (from, to) = pixel_snap::line_span(x, render_settings.line_thickness, scale);
+                            let reach = layout::ring_reach(radius, render_settings.line_thickness, offset, width);
+                            ring_cut((from + to) / (2.0 * scale), reach, scale)
+                        }).collect()
+                    };
                     for segment in layout::wire_segments(left, right, layout::box_connection_padding(&render_settings), &gaps[row], &obstacles[row]) {
                         for run in layout::clip_runs(segment, &runs) {
                             let (start, end) = (run.start, run.end);
@@ -685,9 +708,11 @@ impl Render for CircuitView {
                                 // An ended wire is not drawn.
                                 crate::utils::WireState::Inactive => {}
                                 crate::utils::WireState::Quantum => {
-                                    let x0 = pixel_snap::edge(start, scale) / scale;
-                                    let x1 = pixel_snap::edge(end, scale) / scale;
-                                    window.paint_quad(fill(Bounds { origin: point(px(x0), px(top / scale)), size: size(px((x1 - x0).max(0.0)), px((bottom - top) / scale)) }, black()));
+                                    let cuts = ring_cuts(0.0, render_settings.line_thickness);
+                                    let span = (pixel_snap::edge(start, scale), pixel_snap::edge(end, scale));
+                                    for (from, to) in layout::subtract_ranges(span.0, span.1, &cuts) {
+                                        window.paint_quad(fill(Bounds { origin: point(px(from / scale), px(top / scale)), size: size(px((to - from) / scale), px((bottom - top) / scale)) }, black()));
+                                    }
                                 }
                                 crate::utils::WireState::Classical => {
                                     let (offset, rail_stroke) = layout::classical_rail_geometry(&render_settings);
@@ -696,9 +721,10 @@ impl Render for CircuitView {
                                         // The rail nearest a routed meter is opened between the connector rails.
                                         let cuts: Vec<(f32, f32)> = rail_cuts.borrow()[row].iter().filter(|cut| cut.2 == is_upper).map(|cut| (cut.0, cut.1)).collect();
                                         for (a, b) in layout::subtract_ranges(start, end, &cuts) {
-                                            let rail_x0 = pixel_snap::edge(a, scale) / scale;
-                                            let rail_x1 = pixel_snap::edge(b, scale) / scale;
-                                            window.paint_quad(fill(Bounds { origin: point(px(rail_x0), px(rail_top / scale)), size: size(px((rail_x1 - rail_x0).max(0.0)), px((rail_bottom - rail_top) / scale)) }, black()));
+                                            let span = (pixel_snap::edge(a, scale), pixel_snap::edge(b, scale));
+                                            for (from, to) in layout::subtract_ranges(span.0, span.1, &ring_cuts(rail_y - center, rail_stroke)) {
+                                                window.paint_quad(fill(Bounds { origin: point(px(from / scale), px(rail_top / scale)), size: size(px((to - from) / scale), px((rail_bottom - rail_top) / scale)) }, black()));
+                                            }
                                         }
                                     }
                                 }
@@ -965,6 +991,7 @@ fn feedback_connector_element(
     operand: usize,
     control: usize,
     span: std::ops::RangeInclusive<usize>,
+    open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let pitch = layout::row_pitch(settings);
@@ -972,7 +999,7 @@ fn feedback_connector_element(
     let gate_top = (operand - span.start()) as f32 * pitch;
     let control_y = (control - span.start()) as f32 * pitch + size / 2.0;
     let bounds = layout::Rect { x: 0.0, y: gate_top, width: size, height: size };
-    let connector = layout::feedback_connector(settings, bounds, control_y);
+    let connector = layout::feedback_connector(settings, bounds, control_y).with_open(settings, open);
     let hit = connector.hit_bounds;
     let rail = |rail: layout::Rect| div().absolute()
         .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
@@ -989,7 +1016,12 @@ fn feedback_connector_element(
                 .child(div().absolute()
                     .left(px(connector.control.x - connector.radius - hit.x))
                     .top(px(connector.control.y - connector.radius - hit.y))
-                    .size(px(2.0 * connector.radius)).rounded_full().bg(BUTTON_FG))))
+                    .size(px(2.0 * connector.radius)).rounded_full()
+                    .map(|dot| match connector.ring {
+                        None => dot.bg(BUTTON_FG),
+                        // Only a border, so nothing is painted inside the ring.
+                        Some(stroke) => dot.border(px(stroke)).border_color(BUTTON_FG),
+                    }))))
         .into_any_element()
 }
 
@@ -1125,6 +1157,31 @@ mod tests {
         let circuit = cx.new(|_| crate::models::Circuit::default());
         let (view, cx) = cx.add_window_view(|window, cx| super::CircuitView::new(circuit.clone(), window, cx));
         (circuit, view, cx)
+    }
+
+    /// The canvas and the settings panel draw every kind of open control, with
+    /// each gate selected in turn. A smoke test: pixels are not inspected.
+    #[gpui::test]
+    fn open_controls_draw_on_the_canvas_and_in_the_settings_panel(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        let ids: Vec<_> = circuit.update(cx, |circuit, cx| {
+            circuit.replace_document(crate::test_circuits::open_controls(), cx);
+            cx.notify();
+            circuit.document().gates().map(|gate| gate.id()).collect()
+        });
+        settle(&view, cx);
+        let model = circuit.clone();
+        let (_settings, cx) = cx.add_window_view(|window, cx| crate::views::GateSettingsView::new(model, window, cx));
+        for id in ids {
+            circuit.update(cx, |circuit, cx| { circuit.select_gate(id); cx.notify(); });
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        }
+        for zoom in [0.25, 2.0] {
+            view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

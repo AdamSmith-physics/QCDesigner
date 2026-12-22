@@ -74,6 +74,34 @@ pub struct Circle {
     pub radius: f32,
 }
 
+/// A control dot: filled (acts on 1), or a ring when `open` (acts on 0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlDot {
+    pub center: Point,
+    pub radius: f32,
+    pub open: bool,
+}
+
+/// Stroke of an open control's ring, whose outer radius is the filled dot's:
+/// the line thickness, capped so that a hole stays visible.
+pub fn ring_stroke(radius: f32, line_thickness: f32) -> f32 {
+    line_thickness.min(radius / 2.0)
+}
+
+/// How far from a ring's centre a line must stop, measured along the line, so
+/// that nothing shows inside the ring. The line is `width` wide and runs
+/// `offset` to the side of the centre. It ends within the ring's own stroke
+/// where that is possible, so it meets the ring without a gap.
+pub fn ring_reach(radius: f32, line_thickness: f32, offset: f32, width: f32) -> f32 {
+    let stroke = ring_stroke(radius, line_thickness);
+    let along = |circle: f32, side: f32| (circle * circle - side * side).max(0.0).sqrt();
+    let near = (offset.abs() - width / 2.0).max(0.0);
+    let far = offset.abs() + width / 2.0;
+    along(radius - stroke / 2.0, offset)
+        .min(along(radius, far))
+        .max(along(radius - stroke, near))
+}
+
 /// Vertical line segment at `x` from `y_start` (control) to `y_end` (target).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Segment {
@@ -88,18 +116,40 @@ pub struct Segment {
 pub struct CnotGeometry {
     /// The CNOT's element: `gate_size` wide, spanning its rows.
     pub bounds: Rect,
-    pub controls: Vec<Circle>,
+    pub controls: Vec<ControlDot>,
     pub targets: Vec<Circle>,
     pub connector: Segment,
     pub stroke: f32,
 }
 
 impl CnotGeometry {
+    /// Mark as open the controls on the `open` wires. `wires` names the wire of
+    /// each of `controls`, in order.
+    pub fn with_open(mut self, wires: &[usize], open: &[usize]) -> Self {
+        for (dot, wire) in self.controls.iter_mut().zip(wires) {
+            dot.open = open.contains(wire);
+        }
+        self
+    }
+
+    /// The pieces of the connector that are drawn: all of it, less the inside
+    /// of each open control.
+    pub fn connector_runs(&self) -> Vec<(f32, f32)> {
+        let cuts: Vec<(f32, f32)> = self.controls.iter().filter(|dot| dot.open).map(|dot| {
+            let reach = ring_reach(dot.radius, self.stroke, 0.0, self.stroke);
+            (dot.center.y - reach, dot.center.y + reach)
+        }).collect();
+        if cuts.is_empty() {
+            return vec![(self.connector.y_start, self.connector.y_end)];
+        }
+        subtract_ranges(self.connector.y_start, self.connector.y_end, &cuts)
+    }
+
     pub fn translate(self, dx: f32, dy: f32) -> Self {
         let mv = |c: Circle| Circle { center: Point { x: c.center.x + dx, y: c.center.y + dy }, ..c };
         Self {
             bounds: self.bounds.translate(dx, dy),
-            controls: self.controls.into_iter().map(mv).collect(),
+            controls: self.controls.into_iter().map(|c| ControlDot { center: Point { x: c.center.x + dx, y: c.center.y + dy }, ..c }).collect(),
             targets: self.targets.into_iter().map(mv).collect(),
             connector: Segment {
                 x: self.connector.x + dx,
@@ -166,7 +216,33 @@ pub struct FeedbackConnector {
     pub rails: [Rect; 2],
     pub control: Point,
     pub radius: f32,
+    /// Stroke of the ring when the condition is open; `None` for a filled dot.
+    pub ring: Option<f32>,
     pub hit_bounds: Rect,
+}
+
+impl FeedbackConnector {
+    /// The connector of an open condition: a ring, with the rails stopped at it.
+    pub fn with_open(mut self, settings: &RenderSettings, open: bool) -> Self {
+        if !open {
+            return self;
+        }
+        let control = self.control;
+        for rail in &mut self.rails {
+            let offset = rail.x + rail.width / 2.0 - control.x;
+            let reach = ring_reach(self.radius, settings.line_thickness, offset, rail.width);
+            // The dot is at one end of the rail.
+            let bottom = rail.y + rail.height;
+            if (rail.y - control.y).abs() < (bottom - control.y).abs() {
+                rail.y = (control.y + reach).min(bottom);
+                rail.height = bottom - rail.y;
+            } else {
+                rail.height = (control.y - reach - rail.y).max(0.0);
+            }
+        }
+        self.ring = Some(ring_stroke(self.radius, settings.line_thickness));
+        self
+    }
 }
 
 pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: f32) -> FeedbackConnector {
@@ -181,6 +257,7 @@ pub fn feedback_connector(settings: &RenderSettings, gate_box: Rect, control_y: 
         rails: [-offset, offset].map(|dx| Rect { x: x + dx - stroke / 2.0, y: top, width: stroke, height }),
         control: Point { x, y: control_y },
         radius,
+        ring: None,
         hit_bounds: Rect {
             x: x - hit_half_width,
             y: top.min(control_y - radius),
@@ -548,12 +625,15 @@ pub fn cnot_symbol(settings: &RenderSettings, controls: &[usize], targets: &[usi
     let gs = settings.gate_size;
     let center_y = |wire: usize| (wire - top) as f32 * row_pitch(settings) + gs / 2.0;
     let x = gs / 2.0;
-    let circles = |wires: &[usize], radius: f32| {
+    let circles = |wires: &[usize], radius: f32| -> Vec<Circle> {
         wires.iter().map(|&wire| Circle { center: Point { x, y: center_y(wire) }, radius }).collect()
     };
     CnotGeometry {
         bounds: Rect { x: 0.0, y: 0.0, width: gs, height: span_height(settings, bottom - top + 1) },
-        controls: circles(controls, CNOT_CONTROL_RADIUS_FRAC * gs),
+        controls: circles(controls, CNOT_CONTROL_RADIUS_FRAC * gs)
+            .into_iter()
+            .map(|Circle { center, radius }| ControlDot { center, radius, open: false })
+            .collect(),
         targets: circles(targets, CNOT_TARGET_RADIUS_FRAC * gs),
         connector: Segment { x, y_start: center_y(top), y_end: center_y(bottom) },
         stroke: settings.line_thickness,
@@ -662,7 +742,12 @@ pub fn swap_symbol(settings: &RenderSettings, wires: [usize; 2], style: SwapStyl
 /// distinct wires to the bottommost: a control dot on each wire joined by a
 /// connector, as a CNOT without targets. Operand order carries no meaning.
 pub fn cz_symbol(settings: &RenderSettings, wires: [usize; 2]) -> CnotGeometry {
-    cnot_symbol(settings, &[wires[0].min(wires[1]), wires[0].max(wires[1])], &[])
+    cnot_symbol(settings, &cz_wires(wires), &[])
+}
+
+/// The order of a CZ symbol's dots: top wire first.
+pub fn cz_wires(wires: [usize; 2]) -> [usize; 2] {
+    [wires[0].min(wires[1]), wires[0].max(wires[1])]
 }
 
 /// Controlled-phase geometry: a control dot on one wire joined by a connector
@@ -888,13 +973,15 @@ pub fn layout_with_connector_labels(
             }
             GateShape::Box(rect)
         } else if is_controlled_phase(gate) {
-            let geometry = controlled_phase_symbol(settings, gate.pair_wires(), label_of(gate.id()));
+            let mut geometry = controlled_phase_symbol(settings, gate.pair_wires(), label_of(gate.id()));
+            geometry.symbol = geometry.symbol.with_open(gate.control_wires(), gate.open_controls());
             let width = geometry.symbol.bounds.width;
             let geometry = geometry.translate(column.x + (column.width - width) / 2.0, top);
             hit_regions.push((geometry.symbol.bounds, gate.id()));
             GateShape::ControlledPhase(geometry)
         } else if *gate.operation() == GateType::CZ {
             let geometry = cz_symbol(settings, gate.pair_wires())
+                .with_open(&cz_wires(gate.pair_wires()), gate.open_controls())
                 .translate(column.x + (column.width - gs) / 2.0, top);
             hit_regions.push((geometry.bounds, gate.id()));
             GateShape::Cz(geometry)
@@ -906,6 +993,7 @@ pub fn layout_with_connector_labels(
         } else {
             let (controls, targets) = gate.cnot_wires();
             let geometry = cnot_symbol(settings, controls, targets)
+                .with_open(controls, gate.open_controls())
                 .translate(column.x + (column.width - gs) / 2.0, top);
             // The whole element is clickable, as on the canvas.
             hit_regions.push((geometry.bounds, gate.id()));
@@ -1509,5 +1597,28 @@ mod tests {
         let layout = layout(&doc, &HashMap::new());
         let GateShape::Box(bounds) = layout.gates.iter().find(|g| g.id == meter).unwrap().shape else { panic!() };
         assert_eq!(wire_transitions(&doc, &layout)[0], [(bounds.x + bounds.width, WireState::Classical)]);
+    }
+
+    /// A line stopped `ring_reach` from a ring never enters its hole, and ends
+    /// within the ring's stroke when the line is narrow enough to allow it.
+    #[test]
+    fn lines_stop_at_an_open_ring_without_entering_it() {
+        for radius in [1.2_f32, 3.0, 4.8, 6.0, 12.0] {
+            for thickness in [0.1, 1.0, 2.0, 5.0] {
+                let stroke = ring_stroke(radius, thickness);
+                let hole = radius - stroke;
+                assert!(hole >= radius / 2.0, "the ring stays hollow");
+                let rail = (thickness.min(5.0) + 2.0) / 2.0;
+                for (offset, width) in [(0.0, thickness), (rail, thickness), (-rail, thickness)] {
+                    let reach = ring_reach(radius, thickness, offset, width);
+                    let near = (f32::abs(offset) - width / 2.0).max(0.0);
+                    assert!(near.hypot(reach) >= hole - 1e-4, "r {radius} t {thickness} offset {offset}");
+                    let far = f32::abs(offset) + width / 2.0;
+                    if far.hypot(hole) <= radius {
+                        assert!(far.hypot(reach) <= radius + 1e-4, "no notch at r {radius} t {thickness} offset {offset}");
+                    }
+                }
+            }
+        }
     }
 }

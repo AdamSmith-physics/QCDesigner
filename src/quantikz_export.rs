@@ -24,6 +24,8 @@
 //!   stop it at the near rail's outer edge. Quantikz cannot open a gap in the
 //!   destination rail, so the Join style is exported as the plain classical
 //!   connector ending on the destination.
+//! * An open control or condition is `\octrl`/`\ocontrol` in place of
+//!   `\ctrl`/`\control`.
 //! * `\ctrl{k}` joins its cell to the cell `k` rows away (positive down,
 //!   negative up). The cells crossed in between keep their ordinary wire.
 //! * Connector labels use a phantom arrow to the next cell so that the text is
@@ -175,6 +177,18 @@ fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(u
     best.map(|(_, drawn)| drawn)
 }
 
+/// `\ctrl` to the cell `offset` rows away, `\octrl` for an open control.
+fn control(gate: &Gate, wire: usize, offset: isize) -> String {
+    let command = if gate.is_open(wire) { "octrl" } else { "ctrl" };
+    format!(r"\{command}{{{offset}}}")
+}
+
+/// A control that draws no line of its own.
+fn bare_control(gate: &Gate, wire: usize) -> String {
+    let command = if gate.is_open(wire) { "ocontrol" } else { "control" };
+    format!(r"\{command}{{}}")
+}
+
 /// An `\lstick` for `text`, or nothing when it is blank.
 fn lstick(text: &str, latex: bool) -> String {
     let label = label_math(text, latex);
@@ -213,7 +227,8 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 put(operands[0], format!(r"\gate{{{label}}}"));
                 if let Some(wire) = document.condition_wire(gate) {
                     let offset = operands[0] as isize - wire as isize;
-                    put(wire, format!(r"\ctrl[vertical wire=c]{{{offset}}}"));
+                    let command = if gate.condition_open() { "octrl" } else { "ctrl" };
+                    put(wire, format!(r"\{command}[vertical wire=c]{{{offset}}}"));
                 }
             },
             GateType::Measurement => {
@@ -255,8 +270,8 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 };
                 for (wire, offset) in drawn {
                     put(wire, match offset {
-                        Some(offset) => format!(r"\ctrl{{{offset}}}"),
-                        None => r"\control{}".into(),
+                        Some(offset) => control(gate, wire, offset),
+                        None => bare_control(gate, wire),
                     });
                 }
                 for &wire in targets {
@@ -264,8 +279,8 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 }
             }
             GateType::CZ => {
-                put(top, format!(r"\ctrl{{{}}}", bottom - top));
-                put(bottom, r"\control{}".into());
+                put(top, control(gate, top, (bottom - top) as isize));
+                put(bottom, bare_control(gate, bottom));
             }
             GateType::Swap => {
                 if gate.swap_style() != SwapStyle::default() {
@@ -275,8 +290,8 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
                 put(bottom, r"\targX{}".into());
             }
             GateType::ControlledPhase => {
-                let [control, target] = gate.pair_wires();
-                put(control, format!(r"\ctrl{{{}}}", target as isize - control as isize));
+                let [source, target] = gate.pair_wires();
+                put(source, control(gate, source, target as isize - source as isize));
                 put(target, format!(r"\gate{{{label}}}"));
             }
             GateType::TwoQubit | GateType::RXX | GateType::RYY | GateType::RZZ | GateType::MultiQubit => {
@@ -813,6 +828,15 @@ mod tests {
             // Computer Modern may draw an underscore as a rule that text extraction omits.
             assert!(text.replace('_', " ").contains("result 1 & 2"), "{text}");
             assert!(text.contains("yes") && text.contains("[1]"), "{text}");
+        }
+    }
+
+    #[test]
+    fn open_controls_and_conditions_use_the_open_commands() {
+        let _guard = lock_ids();
+        let out = export_quantikz(&crate::test_circuits::open_controls()).unwrap();
+        for wanted in [r"\octrl{1}", r"\octrl{-2}", r"\octrl{2}", r"\ocontrol{}", r"\octrl[vertical wire=c]{-3}", r"\ctrl[vertical wire=c]{-2}"] {
+            assert!(out.contains(wanted), "missing {wanted} in {out}");
         }
     }
 }

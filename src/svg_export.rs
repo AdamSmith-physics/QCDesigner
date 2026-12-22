@@ -9,7 +9,7 @@ use gpui_kit::{App, TextStyle, Window, px};
 use crate::layout::layout;
 
 use crate::{
-    layout::{CnotGeometry, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
+    layout::{CnotGeometry, ControlDot, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
@@ -320,12 +320,32 @@ fn write_box_outline(svg: &mut String, Rect { x, y, width, height }: Rect, setti
     writeln!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{radius}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, x + inset, y + inset, width - stroke, height - stroke).unwrap();
 }
 
+/// The path data of a symbol's connector, broken at its open controls.
+fn connector_path(g: &CnotGeometry) -> String {
+    let x = g.connector.x;
+    let runs: Vec<String> = g.connector_runs().iter().map(|(from, to)| format!("M{x} {from}V{to}")).collect();
+    runs.join(" ")
+}
+
+/// A control dot, or a ring with the same outer radius when `ring` gives its stroke.
+fn write_dot(svg: &mut String, x: f32, y: f32, radius: f32, ring: Option<f32>) {
+    match ring {
+        None => writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{radius}"/>"#),
+        Some(stroke) => writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, radius - stroke / 2.0),
+    }
+    .unwrap();
+}
+
+fn write_control(svg: &mut String, dot: &ControlDot, line_thickness: f32) {
+    let ring = dot.open.then(|| crate::layout::ring_stroke(dot.radius, line_thickness));
+    write_dot(svg, dot.center.x, dot.center.y, dot.radius, ring);
+}
+
 /// The connector and control dots of a CNOT-style symbol without targets.
 fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
-    let x = g.connector.x;
-    writeln!(svg, r#"<path d="M{x} {}V{}" stroke="black" stroke-width="{stroke}"/>"#, g.connector.y_start, g.connector.y_end).unwrap();
+    writeln!(svg, r#"<path d="{}" stroke="black" stroke-width="{stroke}"/>"#, connector_path(g)).unwrap();
     for dot in &g.controls {
-        writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
+        write_control(svg, dot, stroke);
     }
 }
 
@@ -513,8 +533,39 @@ pub(crate) fn scene<'a>(
         )));
     }
     let transitions = crate::layout::wire_transitions(document, &layout);
+    // Open controls and conditions, which wires stop at: centre and outer radius.
+    let mut rings: Vec<(crate::layout::Point, f32)> = Vec::new();
+    for placed in &layout.gates {
+        let dots = match &placed.shape {
+            GateShape::Cnot(geometry) | GateShape::Cz(geometry) => &geometry.controls,
+            GateShape::ControlledPhase(geometry) => &geometry.symbol.controls,
+            GateShape::Box(bounds) => {
+                let Some(gate) = gates_by_id.get(&placed.id).filter(|gate| gate.condition_open()) else { continue };
+                let Some(wire) = document.condition_wire(gate) else { continue };
+                let connector = crate::layout::feedback_connector(&settings, *bounds, layout.wire_ys[wire]);
+                rings.push((connector.control, connector.radius));
+                continue;
+            }
+            _ => continue,
+        };
+        rings.extend(dots.iter().filter(|dot| dot.open).map(|dot| (dot.center, dot.radius)));
+    }
     let mut wire_strokes = Vec::new();
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
+        let rings: Vec<_> = rings.iter().filter(|(center, _)| (center.y - y).abs() < 0.5).collect();
+        let mut draw = |y_stroke: f32, start: f32, end: f32, width: f32| {
+            if rings.is_empty() {
+                wire_strokes.push(WireStroke { y: y_stroke, start, end, width });
+                return;
+            }
+            let cuts: Vec<(f32, f32)> = rings.iter().map(|(center, radius)| {
+                let reach = crate::layout::ring_reach(*radius, stroke, y_stroke - center.y, width);
+                (center.x - reach, center.x + reach)
+            }).collect();
+            for (start, end) in crate::layout::subtract_ranges(start, end, &cuts) {
+                wire_strokes.push(WireStroke { y: y_stroke, start, end, width });
+            }
+        };
         let runs = crate::layout::wire_runs(left, right, document.initial_wire_state(row), &transitions[row]);
         for segment in crate::layout::wire_segments(left, right, crate::layout::box_connection_padding(&settings), &wire_gaps[row], &occupied[row]) {
             for run in crate::layout::clip_runs(segment, &runs) {
@@ -522,14 +573,14 @@ pub(crate) fn scene<'a>(
                 match run.state {
                     // An ended wire is not drawn.
                     crate::utils::WireState::Inactive => {}
-                    crate::utils::WireState::Quantum => wire_strokes.push(WireStroke { y, start, end, width: stroke }),
+                    crate::utils::WireState::Quantum => draw(y, start, end, stroke),
                     crate::utils::WireState::Classical => {
                         let (offset, rail_stroke) = crate::layout::classical_rail_geometry(&settings);
                         for rail_y in [y - offset, y + offset] {
                             // The rail nearest a routed meter is opened between the connector rails.
                             let cuts: Vec<(f32, f32)> = connectors.iter().filter(|(dest, c)| *dest == row && c.cut.is_some() && c.near_rail_y == rail_y).filter_map(|(_, c)| c.cut).collect();
                             for (a, b) in crate::layout::subtract_ranges(start, end, &cuts) {
-                                wire_strokes.push(WireStroke { y: rail_y, start: a, end: b, width: rail_stroke });
+                                draw(rail_y, a, b, rail_stroke);
                             }
                         }
                     }
@@ -602,12 +653,13 @@ fn write_svg_with_connectors(
                 } else {
                     let bounds = Rect { x, y, width, height };
                     if let Some(wire) = gates_by_id.get(&gate.id).and_then(|gate| document.condition_wire(gate)) {
-                        let connector = crate::layout::feedback_connector(&settings, bounds, layout.wire_ys[wire]);
+                        let open = gates_by_id[&gate.id].condition_open();
+                        let connector = crate::layout::feedback_connector(&settings, bounds, layout.wire_ys[wire]).with_open(&settings, open);
                         for Rect { x, y, width, height } in connector.rails {
                             writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
                         }
                         let crate::layout::Point { x, y } = connector.control;
-                        writeln!(svg, r#"<circle cx="{x}" cy="{y}" r="{}"/>"#, connector.radius).unwrap();
+                        write_dot(&mut svg, x, y, connector.radius, connector.ring);
                     }
                     write_box(&mut svg, bounds, &settings);
                     if let Some(label) = labels.get(&gate.id) {
@@ -655,7 +707,7 @@ fn write_svg_with_connectors(
             }
             GateShape::Cnot(g) => {
                 let x = g.connector.x;
-                write!(svg, r#"<path d="M{x} {}V{}"#, g.connector.y_start, g.connector.y_end).unwrap();
+                write!(svg, r#"<path d="{}"#, connector_path(&g)).unwrap();
                 for target in &g.targets {
                     let y = target.center.y;
                     let r = target.radius;
@@ -663,7 +715,7 @@ fn write_svg_with_connectors(
                 }
                 writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
                 for dot in &g.controls {
-                    writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}"/>"#, dot.center.y, dot.radius).unwrap();
+                    write_control(&mut svg, dot, stroke);
                 }
                 for target in &g.targets {
                     writeln!(svg, r#"<circle cx="{x}" cy="{}" r="{}" fill="none" stroke="black" stroke-width="{stroke}"/>"#, target.center.y, target.radius).unwrap();
@@ -1886,5 +1938,48 @@ mod tests {
         assert!(parsed.root_element().has_tag_name("svg"));
         let height: f32 = parsed.root_element().attribute("height").unwrap().trim_end_matches("pt").parse().unwrap();
         assert!(height > 40.0 * document.render_settings.gate_size, "{height}");
+    }
+
+    /// Every open ring in the figure has no other ink within its hole.
+    #[test]
+    fn open_rings_are_hollow_on_a_transparent_background() {
+        let _guard = crate::models::test_support::lock_ids();
+        for (gate_size, thickness) in [(10.0, 0.5), (10.0, 5.0), (40.0, 2.0), (40.0, 5.0), (100.0, 1.0)] {
+            let mut document = crate::test_circuits::open_controls();
+            document.render_settings.gate_size = gate_size;
+            document.render_settings.line_thickness = thickness;
+            let sources = crate::test_circuits::labels(&document);
+            let svg = write_svg_with_connectors(&document, &sources.gates, &sources.wires, &sources.connectors).unwrap();
+            let xml = roxmltree::Document::parse(&svg).unwrap();
+            // Label fitting can enlarge the gates, so use the size drawn.
+            let drawn = scene(&document, &sources.gates, &sources.wires, &sources.connectors).settings.gate_size;
+            let number = |node: roxmltree::Node, name: &str| node.attribute(name).unwrap().parse::<f32>().unwrap();
+            let rings: Vec<_> = xml.descendants()
+                .filter(|node| node.has_tag_name("circle") && node.attribute("fill") == Some("none"))
+                // CNOT targets are rings too, and much larger.
+                .filter(|node| (number(*node, "r") - drawn * crate::layout::CNOT_TARGET_RADIUS_FRAC).abs() > 1e-3)
+                .map(|node| (number(node, "cx"), number(node, "cy"), number(node, "r") - number(node, "stroke-width") / 2.0))
+                .collect();
+            // Six controls and one condition.
+            assert_eq!(rings.len(), 7, "gs {gate_size} lt {thickness}: {svg}");
+            let scale = if gate_size > 50.0 { 4.0 } else { 8.0 };
+            // A margin equal to the SVG's own keeps the raster on its view box.
+            let options = crate::figure_export::RasterOptions { scale, margin: EXPORT_MARGIN, ..Default::default() };
+            let png = crate::figure_export::render_figure(&svg, crate::figure_export::FigureFormat::Png, &options).unwrap();
+            let pixels = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+            let view: Vec<f32> = xml.root_element().attribute("viewBox").unwrap().split(' ').map(|v| v.parse().unwrap()).collect();
+            for (cx, cy, hole) in rings {
+                // A pixel in from the edge of the hole, past its anti-aliasing.
+                let limit = hole * scale - 1.5;
+                let (px, py) = ((cx - view[0]) * scale, (cy - view[1]) * scale);
+                for y in (py - limit).floor() as u32..=(py + limit).ceil() as u32 {
+                    for x in (px - limit).floor() as u32..=(px + limit).ceil() as u32 {
+                        if (x as f32 + 0.5 - px).hypot(y as f32 + 0.5 - py) < limit {
+                            assert_eq!(pixels.pixel(x, y).unwrap().alpha(), 0, "ink in ring at ({cx},{cy}), gs {gate_size} lt {thickness}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

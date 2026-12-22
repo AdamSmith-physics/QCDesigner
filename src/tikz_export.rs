@@ -29,7 +29,7 @@ use anyhow::Result;
 use gpui_kit::{App, TextStyle, Window};
 
 use crate::{
-    layout::{CONNECTOR_LABEL_FONT_SIZE, ControlledPhaseGeometry, CnotGeometry, GateShape, Rect, SWAP_ERASE_MARGIN},
+    layout::{CONNECTOR_LABEL_FONT_SIZE, ControlDot, ControlledPhaseGeometry, CnotGeometry, GateShape, Rect, SWAP_ERASE_MARGIN},
     models::{Circuit, CircuitDocument, Gate},
     quantikz_export::escape_text,
     svg_export::{Label, LabelSet, WireStroke, measure_labels, scene},
@@ -318,11 +318,29 @@ impl Writer {
         self.line(format!("\\draw[qcink, {}] {} -- {};", line_width(stroke), at(from.0, from.1), at(to.0, to.1)));
     }
 
+    /// A control dot, or a ring with the same outer radius when `ring` gives its stroke.
+    fn dot(&mut self, x: f32, y: f32, radius: f32, ring: Option<f32>) {
+        match ring {
+            None => self.line(format!("\\fill[qcink] {} circle ({});", at(x, y), n(radius))),
+            Some(stroke) => self.line(format!("\\draw[qcink, {}] {} circle ({});", line_width(stroke), at(x, y), n(radius - stroke / 2.0))),
+        }
+    }
+
+    fn control(&mut self, dot: &ControlDot, line_thickness: f32) {
+        let ring = dot.open.then(|| crate::layout::ring_stroke(dot.radius, line_thickness));
+        self.dot(dot.center.x, dot.center.y, dot.radius, ring);
+    }
+
+    fn connector(&mut self, g: &CnotGeometry, stroke: f32) {
+        for (from, to) in g.connector_runs() {
+            self.segment(stroke, (g.connector.x, from), (g.connector.x, to));
+        }
+    }
+
     fn dots_and_connector(&mut self, g: &CnotGeometry, stroke: f32) {
-        let x = g.connector.x;
-        self.segment(stroke, (x, g.connector.y_start), (x, g.connector.y_end));
+        self.connector(g, stroke);
         for dot in &g.controls {
-            self.line(format!("\\fill[qcink] {} circle ({});", at(x, dot.center.y), n(dot.radius)));
+            self.control(dot, stroke);
         }
     }
 }
@@ -475,11 +493,12 @@ pub(crate) fn write_tikz(
                     w.segment(sw, (mx + 12.0 * k, my + 19.0 * k), (mx + 17.0 * k, my + 12.0 * k));
                 } else {
                     if let Some(wire) = source.and_then(|gate| document.condition_wire(gate)) {
-                        let connector = crate::layout::feedback_connector(&settings, *bounds, sc.layout.wire_ys[wire]);
+                        let open = source.is_some_and(Gate::condition_open);
+                        let connector = crate::layout::feedback_connector(&settings, *bounds, sc.layout.wire_ys[wire]).with_open(&settings, open);
                         for Rect { x, y, width, height } in connector.rails {
                             w.line(format!("\\fill[qcink] {} rectangle {};", at(x, y), at(x + width, y + height)));
                         }
-                        w.line(format!("\\fill[qcink] {} circle ({});", at(connector.control.x, connector.control.y), n(connector.radius)));
+                        w.dot(connector.control.x, connector.control.y, connector.radius, connector.ring);
                     }
                     w.gate_box(*bounds, stroke, settings.corner_radius);
                     gate_label(&mut w, x + width / 2.0, y + height / 2.0);
@@ -514,9 +533,9 @@ pub(crate) fn write_tikz(
             }
             GateShape::Cnot(g) => {
                 let x = g.connector.x;
-                w.segment(stroke, (x, g.connector.y_start), (x, g.connector.y_end));
+                w.connector(g, stroke);
                 for dot in &g.controls {
-                    w.line(format!("\\fill[qcink] {} circle ({});", at(x, dot.center.y), n(dot.radius)));
+                    w.control(dot, stroke);
                 }
                 for target in &g.targets {
                     let (y, r) = (target.center.y, target.radius);
