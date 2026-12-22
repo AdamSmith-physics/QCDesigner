@@ -314,6 +314,28 @@ impl Writer {
         self.line(format!("\\node[{style}{align}] at {} {{{}}};", at(x, y), content.text));
     }
 
+    fn brace(&mut self, brace: &crate::end_labels::Brace, stroke: f32) {
+        use crate::end_labels::BraceSegment;
+        let mut from = brace.start;
+        let mut path = format!("\\draw[qcink, {}] {}", line_width(stroke), at(from.x, from.y));
+        for segment in brace.segments {
+            from = match segment {
+                BraceSegment::Line(to) => {
+                    let _ = write!(path, " -- {}", at(to.x, to.y));
+                    to
+                }
+                // TikZ curves are cubic: the same quadratic curve, raised.
+                BraceSegment::Curve { control, to } => {
+                    let raised = |end: crate::layout::Point| at(end.x + 2.0 / 3.0 * (control.x - end.x), end.y + 2.0 / 3.0 * (control.y - end.y));
+                    let _ = write!(path, " .. controls {} and {} .. {}", raised(from), raised(to), at(to.x, to.y));
+                    to
+                }
+            };
+        }
+        path.push(';');
+        self.line(path);
+    }
+
     fn segment(&mut self, stroke: f32, from: (f32, f32), to: (f32, f32)) {
         self.line(format!("\\draw[qcink, {}] {} -- {};", line_width(stroke), at(from.0, from.1), at(to.0, to.1)));
     }
@@ -395,6 +417,18 @@ pub(crate) fn write_tikz(
                 .map_err(|reason| TikzError { feature: feature.into(), column: None, wire: wire + 1, reason })?;
             if let Some(content) = content {
                 wire_text.insert(wire, content);
+            }
+        }
+    }
+
+    for (index, label) in document.span_labels().iter().enumerate() {
+        let key = crate::end_labels::span_key(index);
+        if wire_labels.contains_key(&key) {
+            let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
+            let content = typeset(&label.text, label.render_latex, &mut needs)
+                .map_err(|reason| TikzError { feature: feature.into(), column: None, wire: label.first + 1, reason })?;
+            if let Some(content) = content {
+                wire_text.insert(key, content);
             }
         }
     }
@@ -595,6 +629,18 @@ pub(crate) fn write_tikz(
     for wire in 0..document.rows() {
         if let Some(content) = wire_text.get(&wire) {
             w.label("qc wire label, anchor=east", content, sc.label_right, sc.layout.wire_ys[wire]);
+        }
+    }
+    for placed in &sc.span_labels {
+        if let Some(brace) = &placed.brace {
+            w.brace(brace, stroke);
+        }
+        if let Some(content) = wire_text.get(&placed.key) {
+            let anchor = match placed.side {
+                crate::models::LabelSide::Left => "east",
+                crate::models::LabelSide::Right => "west",
+            };
+            w.label(&format!("qc wire label, anchor={anchor}"), content, placed.x, placed.y);
         }
     }
     w.out.push_str("\\end{tikzpicture}\n\\end{document}\n");

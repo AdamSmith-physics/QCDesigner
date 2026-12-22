@@ -1,7 +1,7 @@
 use std::{collections::HashSet, ops::RangeInclusive};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Gate, RenderSettings};
+use crate::models::{Gate, LabelSide, RenderSettings, SpanLabel};
 use crate::utils::{ConnectionStyle, Coordinate, GateId, GateType, MeterOutput, ResultStyle, SwapStyle, WireState};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -18,7 +18,8 @@ pub struct CircuitDocument {
     rows: usize,
     columns: usize,
     gates: Vec<Gate>,
-    wire_labels: Vec<WireLabel>,
+    pub(super) wire_labels: Vec<WireLabel>,
+    pub(super) span_labels: Vec<SpanLabel>,
     pub render_settings: RenderSettings,
     name: String,
     text_font: String,
@@ -112,6 +113,7 @@ impl CircuitDocument {
             columns,
             gates: Vec::new(),
             wire_labels: vec![WireLabel::default(); rows],
+            span_labels: Vec::new(),
             render_settings: RenderSettings::default(),
             name: String::new(),
             text_font: crate::utils::defaults::render_settings::TEXT_FONT.to_string(),
@@ -316,6 +318,8 @@ impl CircuitDocument {
     }
 
     pub(crate) fn set_wire_label(&mut self, wire: usize, label: WireLabel) -> bool {
+        // A wire under a left-hand brace has no label of its own.
+        if !label.text.is_empty() && self.span_label_at(LabelSide::Left, wire).is_some() { return false; }
         let Some(current) = self.wire_labels.get_mut(wire) else { return false };
         *current = label; true
     }
@@ -350,9 +354,10 @@ impl CircuitDocument {
         {
             return false;
         }
-        if rows < self.rows && self.wire_labels[rows..].iter().any(|label| !label.text.is_empty()) { return false; }
+        if rows < self.rows && self.removes_a_label(rows) { return false; }
         self.wire_labels.resize_with(rows, WireLabel::default);
         self.rows = rows;
+        self.fit_span_labels();
         true
     }
 

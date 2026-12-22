@@ -2,7 +2,8 @@ use gpui_kit::{App, AppContext, Entity, SharedString};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut, RangeInclusive};
 
-use super::circuit_document::{CircuitDocument, WireLabel};
+use super::circuit_document::CircuitDocument;
+use super::LabelSide;
 use super::editor_state::EditorState;
 use super::history::History;
 use crate::components::LatexLabel;
@@ -984,20 +985,18 @@ impl Circuit {
         self.resize_notice.as_ref()
     }
 
-    pub fn set_wire_label(&mut self, wire: usize, text: String, render_latex: bool) -> bool {
-        let Some(old) = self.document.wire_label(wire) else { return false };
-        let classical = self.document.wire_label(wire).is_some_and(|label| label.classical);
-        let next = WireLabel { text, render_latex, classical };
-        if old == &next { return true; }
+    /// Add, edit, resize or (with blank text) remove a label on a wire end, as
+    /// one undo step. See `CircuitDocument::set_end_label`.
+    pub fn set_end_label(&mut self, side: LabelSide, first: usize, last: usize, text: &str, render_latex: bool, replacing: Option<usize>) -> Result<(), String> {
         let before = self.document.clone();
-        self.document.set_wire_label(wire, next);
-        self.record(before);
-        true
+        self.document.set_end_label(side, first, last, text, render_latex, replacing)?;
+        if self.document != before { self.record(before); }
+        Ok(())
     }
 
     pub fn set_rows(&mut self, rows: i64) {
         let before = self.document.clone();
-        let removes_label = usize::try_from(rows).ok().is_some_and(|rows| rows < before.rows() && before.wire_labels()[rows..].iter().any(|label| !label.text.is_empty()));
+        let removes_label = usize::try_from(rows).ok().is_some_and(|rows| rows < before.rows() && before.removes_a_label(rows));
         let applied = usize::try_from(rows)
             .is_ok_and(|rows| self.editor.set_rows(&mut self.document, rows));
         if applied && self.document != before {
@@ -1547,11 +1546,11 @@ mod tests {
     #[test]
     fn labeled_wire_cannot_be_removed_until_cleared_and_resize_is_undoable() {
         let mut circuit = Circuit::default();
-        assert!(circuit.set_wire_label(2, "ancilla".into(), false));
+        assert!(circuit.set_end_label(LabelSide::Left, 2, 2, "ancilla", false, Some(2)).is_ok());
         circuit.set_rows(2);
         assert_eq!(circuit.document.rows(), 3);
         assert!(circuit.resize_notice().unwrap().contains("Clear its label"));
-        circuit.set_wire_label(2, String::new(), false);
+        circuit.set_end_label(LabelSide::Left, 2, 2, "", false, Some(2)).unwrap();
         circuit.set_rows(2);
         assert_eq!(circuit.document.rows(), 2);
         assert!(circuit.restore(true));
@@ -1573,7 +1572,7 @@ mod tests {
         });
         circuit.select_gate(id);
         assert_round_trip(&mut circuit, |c| { c.apply_render_latex(true); });
-        assert_round_trip(&mut circuit, |c| { c.set_wire_label(1, r"\frac{0}{1}".to_string(), true); });
+        assert_round_trip(&mut circuit, |c| { c.set_end_label(LabelSide::Left, 1, 1, r"\frac{0}{1}", true, None).unwrap(); });
         assert_round_trip(&mut circuit, |c| {
             c.apply_label("X");
         });
@@ -2542,5 +2541,113 @@ mod tests {
         let note = circuit.duplicate_gates().unwrap().unwrap();
         assert!(note.contains("could not be kept"), "{note}");
         assert_eq!(circuit.selected_gate().unwrap().condition_source(), None);
+    }
+
+    #[test]
+    fn end_label_edits_are_single_undo_steps_and_row_changes_undo_exactly() {
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(4, 3).unwrap();
+        for side in [LabelSide::Left, LabelSide::Right] {
+            // Add, edit, resize, shrink to one wire and remove.
+            for (first, last, text, replacing) in [(0, 1, "a", None), (0, 1, "b", Some(0)), (0, 3, "b", Some(0)), (0, 0, "b", Some(0)), (0, 0, "", Some(0))] {
+                let before = circuit.document.clone();
+                let steps = circuit.history.undo_len();
+                circuit.set_end_label(side, first, last, text, false, replacing).unwrap();
+                assert_eq!(circuit.history.undo_len(), steps + 1);
+                let after = circuit.document.clone();
+                assert!(circuit.restore(true));
+                assert_eq!(circuit.document, before);
+                assert!(circuit.restore(false));
+                assert_eq!(circuit.document, after);
+                // Saying the same again records nothing.
+                circuit.set_end_label(side, first, last, text, false, (!text.is_empty()).then_some(0)).unwrap();
+                assert_eq!(circuit.history.undo_len(), steps + 1);
+            }
+        }
+        circuit.set_end_label(LabelSide::Left, 1, 3, "register", false, None).unwrap();
+        let before = circuit.document.clone();
+        circuit.set_rows(2);
+        assert_eq!(circuit.document.wire_label(1).map(|label| label.text.as_str()), Some("register"));
+        assert!(circuit.restore(true));
+        assert_eq!(circuit.document, before);
+        circuit.set_rows(1);
+        assert_eq!(circuit.document, before);
+        assert!(circuit.resize_notice.as_ref().is_some_and(|notice| notice.contains("labeled wire")));
+    }
+
+    /// Random label, row and wire-type edits: no wire end ever holds two things,
+    /// every state saves and reopens, and undo and redo are exact.
+    #[test]
+    fn random_label_edits_keep_one_thing_per_wire_end() {
+        let _guard = lock_ids();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(5, 3).unwrap();
+        let mut states = vec![circuit.document.clone()];
+        let (mut refused, mut braced) = (0, 0);
+        for _ in 0..2000 {
+            let rows = circuit.document.rows();
+            let steps = circuit.history.undo_len();
+            match next(10) {
+                0 => circuit.set_rows(1 + next(7) as i64),
+                1 => circuit.set_wire_classical(next(rows), next(2) == 0),
+                _ => {
+                    let side = [LabelSide::Left, LabelSide::Right][next(2)];
+                    let first = next(rows);
+                    let last = first + next(4).min(rows - 1 - first);
+                    let text = ["", "a", "b", r"|0\rangle"][next(4)];
+                    let replacing = (next(2) == 0).then(|| next(rows));
+                    let held = |wire: usize| circuit.document.end_label(side, wire);
+                    let replaced = replacing.and_then(held);
+                    let free = (first..=last).all(|wire| held(wire).is_none_or(|label| Some(label) == replaced));
+                    let before = circuit.document.clone();
+                    let result = circuit.set_end_label(side, first, last, text, next(2) == 0, replacing);
+                    assert_eq!(result.is_ok(), free);
+                    if result.is_err() {
+                        assert_eq!(circuit.document, before);
+                        refused += 1;
+                    }
+                }
+            }
+            let document = &circuit.document;
+            for side in [LabelSide::Left, LabelSide::Right] {
+                for wire in 0..document.rows() {
+                    let spans = document.span_labels().iter()
+                        .filter(|label| label.side == side && (label.first..=label.last).contains(&wire)).count();
+                    let plain = side == LabelSide::Left && !document.wire_label(wire).unwrap().text.is_empty();
+                    assert!(spans + usize::from(plain) <= 1, "wire {wire}: {document:?}");
+                }
+            }
+            for label in document.span_labels() {
+                assert!(label.first <= label.last && label.last < document.rows() && !label.text.trim().is_empty());
+                assert!(label.side == LabelSide::Right || label.first < label.last);
+                braced += usize::from(label.is_braced());
+            }
+            let saved = crate::project_file::Project::capture(document).to_bytes().unwrap();
+            let reopened = crate::project_file::Project::from_bytes(&saved).unwrap();
+            assert_eq!(reopened.span_labels(), document.span_labels());
+            assert_eq!(reopened.wire_labels(), document.wire_labels());
+            if circuit.history.undo_len() > steps {
+                states.push(circuit.document.clone());
+            }
+        }
+        assert!(refused > 100 && braced > 100, "{refused} {braced}");
+        // History keeps the latest 500 steps.
+        let kept = circuit.history.undo_len();
+        assert!(kept > 100);
+        for expected in states.iter().rev().skip(1).take(kept) {
+            assert!(circuit.restore(true));
+            assert_eq!(&circuit.document, expected);
+        }
+        for expected in states.iter().skip(states.len() - kept) {
+            assert!(circuit.restore(false));
+            assert_eq!(&circuit.document, expected);
+        }
     }
 }

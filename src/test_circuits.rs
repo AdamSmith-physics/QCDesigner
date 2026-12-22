@@ -32,12 +32,15 @@ pub fn labels(document: &CircuitDocument) -> Labels {
         .filter(|gate| crate::layout::has_gate_label(gate))
         .map(|gate| (gate.id(), text(&gate.label, size)))
         .collect();
+    let wire_size = crate::utils::defaults::render_settings::WIRE_LABEL_FONT_SIZE;
     let wires = document
         .wire_labels()
         .iter()
         .enumerate()
         .filter(|(_, label)| !label.text.is_empty())
-        .map(|(wire, label)| (wire, text(&label.text, crate::utils::defaults::render_settings::WIRE_LABEL_FONT_SIZE)))
+        .map(|(wire, label)| (wire, text(&label.text, wire_size)))
+        .chain(document.span_labels().iter().enumerate()
+            .map(|(index, label)| (crate::end_labels::span_key(index), text(&label.text, wire_size))))
         .collect();
     let connectors = document
         .gates()

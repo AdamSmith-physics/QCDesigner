@@ -14,7 +14,7 @@ use super::{
     lex::short,
 };
 use crate::{
-    models::{CircuitDocument, WireLabel},
+    models::{CircuitDocument, LabelSide, SpanLabel, WireLabel},
     utils::{GateType, MeterOutput, ResultStyle},
 };
 
@@ -493,8 +493,17 @@ struct Cell {
     connector_label: Option<String>,
     /// The cell also hides the wire entering it.
     reset_hidden: bool,
-    /// Its `\lstick` spans several wires.
-    spanning: bool,
+    /// How many wires its `\lstick` spans, when more than one.
+    spanning: Option<usize>,
+    /// Its `\rstick`.
+    end: Option<Stick>,
+}
+
+/// An `\rstick` waiting to be placed.
+struct Stick {
+    wires: usize,
+    label: String,
+    latex: bool,
 }
 
 fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
@@ -504,8 +513,20 @@ fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
         .ok_or_else(|| ImportError::at(line, "A control, swap or wire reaches outside the circuit."))
 }
 
+/// The number of wires of an `\lstick` or `\rstick`. Its brace settings are not
+/// kept, so any but the default is noted.
+fn stick_wires(command: &Command, line: usize, notes: &mut Notes) -> Result<usize, ImportError> {
+    let other_brackets = command.options.iter()
+        .flat_map(|group| split_options(group))
+        .any(|(key, value)| key == "brackets" && value.trim() != "both");
+    if other_brackets {
+        notes.add(line, "The brackets= setting of a label is not kept; a label over several wires has one brace, beside the wires.");
+    }
+    Ok(options(command, &["wires", "label"], line, notes)?.wires.unwrap_or(1))
+}
+
 fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<Cell, ImportError> {
-    let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: false };
+    let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: None, end: None };
     for mut command in commands {
         // `\gate[wires][width][height]`: only the first may give the wires.
         let later_count = command.options.iter().skip(1).any(|group| {
@@ -627,15 +648,18 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
                 set(&mut cell, Item::Meter)?;
             }
             "lstick" => {
-                let wires = options(&command, &["wires", "label"], line, notes)?.wires.unwrap_or(1);
-                if wires > 1 {
-                    notes.add(line, "A label spanning several wires is put on the first of them.");
-                    cell.spanning = true;
-                }
+                let wires = stick_wires(&command, line, notes)?;
+                cell.spanning = (wires > 1).then_some(wires);
                 let (label, latex) = label(command.argument(), true, line)?;
                 set(&mut cell, Item::Reset { label, latex })?;
             }
-            "rstick" => notes.add(line, "Labels at the end of wires (\\rstick) are ignored."),
+            "rstick" => {
+                let wires = stick_wires(&command, line, notes)?;
+                let (label, latex) = label(command.argument(), true, line)?;
+                if cell.end.replace(Stick { wires, label, latex }).is_some() {
+                    return Err(ImportError::at(line, "Two labels share one cell."));
+                }
+            }
             "wire" | "vcw" => {
                 let option = |i: usize| command.options.get(i).map_or("", |option| option.trim());
                 let (direction, length, style, kind) = if name == "vcw" {
@@ -797,7 +821,8 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
                     arrow: None,
                     connector_label: None,
                     reset_hidden: false,
-                    spanning: false,
+                    spanning: None,
+                    end: None,
                 }
             } else {
                 let parsed = commands(&raw)?.ok_or_else(|| {
@@ -814,17 +839,23 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
     let offset = usize::from(grid.iter().all(|cells| {
         cells.first().is_none_or(|cell| matches!(cell.item, None | Some(Item::Reset { .. })))
     }));
+    let mut braces = Vec::new();
     for (row, cells) in grid.iter_mut().enumerate() {
         if let Some(cell) = cells.first_mut() {
             // In the first column, `\lstick` names the wire.
             if let Some(Item::Reset { .. }) = cell.item {
                 if let Some(Item::Reset { label, latex }) = cell.item.take() {
-                    labels[row].text = label;
-                    labels[row].render_latex = latex;
+                    if let Some(wires) = cell.spanning {
+                        braces.push((LabelSide::Left, row, Stick { wires, label, latex }, cell.line));
+                    } else {
+                        labels[row].text = label;
+                        labels[row].render_latex = latex;
+                    }
                 }
             }
         }
     }
+    let spans = span_labels(&mut grid, braces, &labels, notes)?;
     let grid = Grid {
         cells: grid,
         offset,
@@ -834,7 +865,60 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
         measured: vec![None; rows],
         ours,
     };
-    grid.read(labels, &types, notes)
+    let mut layout = grid.read(labels, &types, notes)?;
+    layout.spans = spans;
+    Ok(layout)
+}
+
+/// The braces of the first column and the labels of the `\rstick`s that end their
+/// wires. `labels` holds the plain left-hand labels.
+fn span_labels(
+    grid: &mut [Vec<Cell>],
+    mut found: Vec<(LabelSide, usize, Stick, usize)>,
+    labels: &[WireLabel],
+    notes: &mut Notes,
+) -> Result<Vec<SpanLabel>, ImportError> {
+    let rows = grid.len();
+    let middle = "A label on several wires in the middle of the circuit is not supported.";
+    // For each row, one past the last cell that holds anything.
+    let used: Vec<usize> = grid.iter().map(|cells| {
+        cells.iter().rposition(|cell| cell.item.is_some() || cell.route.is_some() || cell.end.is_some())
+            .map_or(0, |last| last + 1)
+    }).collect();
+    for (row, cells) in grid.iter_mut().enumerate() {
+        for (column, cell) in cells.iter_mut().enumerate() {
+            let Some(stick) = cell.end.take() else { continue };
+            // It ends its wires when nothing follows on any of them.
+            let ends = used.iter().skip(row).take(stick.wires).all(|&used| used <= column + 1);
+            if ends {
+                found.push((LabelSide::Right, row, stick, cell.line));
+            } else if stick.wires > 1 {
+                return Err(ImportError::at(cell.line, middle));
+            } else {
+                notes.add(cell.line, "Labels in the middle of the circuit (\\rstick) are ignored.");
+            }
+        }
+    }
+    let mut spans: Vec<SpanLabel> = Vec::new();
+    for (side, first, Stick { wires, label, latex }, line) in found {
+        if first + wires > rows {
+            return Err(ImportError::at(line, "This label reaches past the last wire."));
+        }
+        let last = first + wires - 1;
+        if label.trim().is_empty() {
+            if wires > 1 {
+                notes.add(line, "A brace with no label text is not kept.");
+            }
+            continue;
+        }
+        let taken = spans.iter().any(|other| other.side == side && other.first <= last && first <= other.last)
+            || side == LabelSide::Left && labels.iter().skip(first).take(wires).any(|label| !label.text.is_empty());
+        if taken {
+            return Err(ImportError::at(line, "Two labels are on the same wire end."));
+        }
+        spans.push(SpanLabel { side, first, last, text: label, render_latex: latex });
+    }
+    Ok(spans)
 }
 
 struct Grid {
@@ -880,7 +964,7 @@ fn finish(mut wires: Vec<WireLabel>, mut gates: Vec<Placed>, notes: &mut Notes) 
     if changed {
         spread(&wires, &mut gates)?;
     }
-    Ok(Layout { wires, gates })
+    Ok(Layout { wires, spans: Vec::new(), gates })
 }
 
 /// Reassign columns, keeping their order: each old column becomes as many as
@@ -1040,11 +1124,11 @@ impl Grid {
                         self.measured[row] = Some(index);
                     }
                     Item::Reset { label, latex } => {
+                        if cell.spanning.is_some() {
+                            return Err(ImportError::at(line, "A label on several wires in the middle of the circuit is not supported."));
+                        }
                         if state == Wire::Classical {
                             return Err(ImportError::at(line, "A Reset is on a classical wire."));
-                        }
-                        if cell.spanning {
-                            return Err(ImportError::at(line, "A label on several wires in the middle of the circuit is not supported."));
                         }
                         if !(self.ours || cell.reset_hidden) {
                             notes.add(line, "\\lstick in the middle of a wire is read as a Reset.");

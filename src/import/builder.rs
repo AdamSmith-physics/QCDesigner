@@ -7,7 +7,7 @@
 
 use super::{ImportError, MAX_GATES};
 use crate::{
-    models::{CircuitDocument, PlacementError, WireLabel},
+    models::{CircuitDocument, PlacementError, SpanLabel, WireLabel},
     utils::{GateId, GateType, MeterOutput, ResultStyle},
 };
 
@@ -79,6 +79,8 @@ pub(super) struct Placed {
 
 pub(super) struct Layout {
     pub wires: Vec<WireLabel>,
+    /// Right-hand labels and braces.
+    pub spans: Vec<SpanLabel>,
     pub gates: Vec<Placed>,
 }
 
@@ -217,12 +219,12 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
             connector_label: String::new(),
         });
     }
-    Ok(Layout { wires: (0..rows).map(|row| WireLabel { classical: row >= qubits, ..Default::default() }).collect(), gates })
+    Ok(Layout { wires: (0..rows).map(|row| WireLabel { classical: row >= qubits, ..Default::default() }).collect(), spans: Vec::new(), gates })
 }
 
 /// Create the document, refusing what the editor cannot draw.
 pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
-    let Layout { wires, gates } = layout;
+    let Layout { wires, spans, gates } = layout;
     let first_line = gates.first().map_or(1, |gate| gate.line);
     let rows = wires.len();
     if rows > CircuitDocument::MAX_ROWS {
@@ -243,6 +245,10 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
         .ok_or_else(|| too_large(first_line))?;
     for (row, label) in wires.into_iter().enumerate() {
         document.set_wire_label(row, label);
+    }
+    for label in spans {
+        document.set_end_label(label.side, label.first, label.last, &label.text, label.render_latex, None)
+            .map_err(ImportError::general)?;
     }
     // Columns order every meter before what depends on it.
     let mut order: Vec<usize> = (0..gates.len()).collect();
