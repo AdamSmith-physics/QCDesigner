@@ -778,3 +778,114 @@ fn qiskits_definitions_and_controlled_library_gates_are_read() {
         assert!(import(&format!("qc = QuantumCircuit(3)\n{call}\n"), Format::Qiskit, None).is_err(), "{call}");
     }
 }
+
+/// What `source` draws, or why it is refused.
+fn read(source: &str, format: Format) -> Result<Vec<String>, String> {
+    import(source, format, None)
+        .map(|imported| crate::import::tests::describe(&imported.document))
+        .map_err(|error| error.to_string())
+}
+
+fn qasm(body: &str) -> Result<Vec<String>, String> {
+    read(&format!("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n{body}"), Format::OpenQasm)
+}
+
+/// Definitions that match a library's only up to a global phase, which a
+/// control would make a relative one.
+#[test]
+fn a_modifier_needs_a_definition_that_is_exact_including_phase() {
+    let _guard = lock_ids();
+    let definitions = [
+        ("rz(0.5)", "gate rz(f) a { u1(f) a; }", "q[1]"),
+        ("sx", "gate sx a { sdg a; h a; sdg a; }", "q[1]"),
+        ("sxdg", "gate sxdg a { s a; h a; s a; }", "q[1]"),
+        ("rzz(0.5)", "gate rzz(t) a,b { cx a,b; u1(t) b; cx a,b; }", "q[1], q[2]"),
+        ("rxx(0.5)", "gate rxx(t) a,b { u3(pi/2,t,0) a; h b; cx a,b; u1(-t) b; cx a,b; h b; u2(-pi,pi-t) a; }", "q[1], q[2]"),
+        ("iswap", "gate iswap a,b { x a; }", "q[1], q[2]"),
+        ("ch", "gate ch a,b { h b; sdg b; cx a,b; h b; t b; cx a,b; t b; h b; s b; x b; s a; }", "q[1], q[2]"),
+        ("oracle", "opaque oracle a;", "q[1]"),
+    ];
+    for (name, definition, wires) in definitions {
+        for modifier in ["ctrl @ ", "negctrl @ ", "inv @ ", "ctrl @ inv @ ", "ctrl @ ctrl @ "] {
+            let source = format!("{definition}\nqubit[4] q;\n{modifier}{name} q[0], {wires};");
+            let found = qasm(&source);
+            assert!(found.is_err(), "{source}: {found:?}");
+        }
+    }
+    // A controlled phase with no gate is not a global one either.
+    assert!(qasm("qubit q;\nctrl @ gphase(0.5) q;").is_err());
+    let sub = "from qiskit import QuantumCircuit\nsub = QuantumCircuit(1)\nsub.global_phase = 0.5\nqc = QuantumCircuit(2)\nqc.append(sub.to_gate().control(1), [0, 1])\n";
+    assert!(read(sub, Format::Qiskit).is_err());
+    // Without a modifier the phase cannot be seen.
+    let plain = "gate rz(f) a { u1(f) a; }\nqubit q;\nrz(0.5) q;";
+    assert_eq!(qasm(plain), Ok(vec!["0 Rz(0.5) 0".to_string()]));
+    // An exact definition keeps the modifier.
+    let exact = "gate rzz(t) a,b { cx a,b; rz(t) b; cx a,b; }\nqubit[3] q;\nctrl @ rzz(0.5) q[0], q[1], q[2];";
+    assert_eq!(qasm(exact), Ok(vec!["0 RZZ(0.5) 1,2 controls 0".to_string()]));
+}
+
+#[test]
+fn a_definition_is_no_more_exact_than_what_it_calls() {
+    let _guard = lock_ids();
+    // An exact body over an inexact `rz`, and over OpenQASM 3's `U`.
+    for definitions in [
+        "gate rz(f) a { u1(f) a; }\ngate rzz(t) a,b { cx a,b; rz(t) b; cx a,b; }",
+        "gate rzz(t) a,b { cx a,b; U(t,0,0) b; cx a,b; }",
+        "gate u1(a) q { U(0,0,a) q; }\ngate rz(f) a { u1(f) a; }\ngate rzz(t) a,b { cx a,b; rz(t) b; cx a,b; }",
+    ] {
+        let found = qasm(&format!("{definitions}\nqubit[3] q;\nctrl @ rzz(0.5) q[0], q[1], q[2];"));
+        assert!(found.is_err(), "{definitions}: {found:?}");
+    }
+    // A redefinition of what a library body calls, even one otherwise ignored,
+    // makes the caller the source's own.
+    let own = "gate sxdg a { x a; }\ngate ryy(t) a,b { sxdg a; sxdg b; cx a,b; rz(t) b; cx a,b; sx a; sx b; }\nqubit[2] q;\nryy(0.5) q[0], q[1];";
+    assert_eq!(qasm(own), Ok(vec!["0 box(ryy(0.5)) 0,1".to_string()]));
+    // The open form Qiskit writes takes no modifier of its own.
+    let open = "gate cz_o0 a,b { x a; cz a,b; x a; }\nqubit[3] q;\n";
+    assert!(qasm(&format!("{open}cz_o0 q[0], q[1];")).is_ok());
+    assert!(qasm(&format!("{open}ctrl @ cz_o0 q[2], q[0], q[1];")).is_err());
+}
+
+#[test]
+fn every_definition_that_would_be_drawn_is_compared() {
+    let _guard = lock_ids();
+    for (definition, call) in [
+        ("gate ccz a,b,c { ccx a,b,c; }", "ccz q[0], q[1], q[2];"),
+        ("gate csx a,b { cx a,b; }", "csx q[0], q[1];"),
+        ("gate cu3(a,b,l) c,t { cx c,t; }", "cu3(1,2,3) q[0], q[1];"),
+    ] {
+        let found = qasm(&format!("{definition}\nqubit[3] q;\n{call}")).unwrap();
+        assert!(found[0].starts_with("0 box("), "{definition}: {found:?}");
+    }
+    // Qiskit's own bodies are still read as the gates.
+    for definitions in [
+        "gate ccz a,b,c { h c; ccx a,b,c; h c; }\nqubit[3] q;\nccz q[0], q[1], q[2];",
+        "gate cs a,b { t a; cx a,b; tdg b; cx a,b; t b; }\ngate csx a,b { h b; cs a,b; h b; }\nqubit[2] q;\ncsx q[0], q[1];",
+        "gate cu3(p0, p1, p2) a,b { p(0.5*p2 + 0.5*p1) a; p(0.5*p2 - 0.5*p1) b; cx a,b; U((-0.5)*p0, 0, (-0.5)*p1 - 0.5*p2) b; cx a,b; U(0.5*p0, p1, 0) b; }\nqubit[2] q;\ncu3(1,2,3) q[0], q[1];",
+    ] {
+        let found = qasm(definitions).unwrap();
+        assert!(!found[0].contains("box(") && found[0].contains("controls"), "{definitions}: {found:?}");
+    }
+}
+
+#[test]
+fn a_symbolic_angle_read_as_a_box_is_noted() {
+    let _guard = lock_ids();
+    let notes = |label: &str| {
+        let source = format!("\\begin{{quantikz}}\n& \\ctrl{{1}} \\\\\n& \\gate{{{label}}}\n\\end{{quantikz}}");
+        import(&source, Format::Quantikz, None).unwrap().notes
+    };
+    for label in [r"\theta", r"2\phi", r"\frac{\gamma}{2}", "θ/2"] {
+        assert!(notes(label).iter().any(|note| note.contains("not as a phase")), "{label}");
+    }
+    for label in ["U", r"R_x(\theta)", r"U(\theta)", "H"] {
+        assert!(notes(label).is_empty(), "{label}: {:?}", notes(label));
+    }
+}
+
+#[test]
+fn a_malformed_mcp_is_named() {
+    let _guard = lock_ids();
+    let found = read("qc = QuantumCircuit(3)\nqc.mcp(pi, [0, 1])\n", Format::Qiskit).unwrap_err();
+    assert!(found.contains("This form of mcp"), "{found}");
+}

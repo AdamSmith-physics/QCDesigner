@@ -1657,7 +1657,7 @@ impl Script {
                     controls.append(target);
                     vec![std::mem::take(controls)]
                 }
-                _ => return Err(refused(line, "This form of mcx")),
+                _ => return Err(refused(line, &format!("This form of {name}"))),
             }
         } else {
             let times = targets.iter().map(Vec::len).max().unwrap_or(0);

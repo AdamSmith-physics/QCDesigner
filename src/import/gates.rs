@@ -115,6 +115,11 @@ pub(super) fn is_standard(name: &str) -> bool {
     standard(name).is_some()
 }
 
+/// Whether `name` is drawn as a gate of the editor's, not as a labelled box.
+pub(super) fn is_drawn(name: &str) -> bool {
+    standard(name).is_some_and(|(.., shape)| !matches!(shape, Shape::Box(_)))
+}
+
 /// Keep a box's label from reading as a gate the code exporters know.
 fn box_label(label: String) -> String {
     let compact: String = label.chars().filter(|c| !c.is_whitespace()).collect();

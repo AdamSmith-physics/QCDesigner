@@ -43,6 +43,8 @@
 
 use std::fmt;
 
+use std::collections::BTreeMap;
+
 use crate::{
     models::{LabelSide, CircuitDocument, Gate, LifetimeEvent},
     utils::{ConnectionStyle, GateType, SwapStyle, WireState},
@@ -115,66 +117,186 @@ fn unsupported(gate: &Gate, wire: usize, reason: &str) -> QuantikzError {
 /// reach. `None` overall means no assignment covers the span (for example a lone
 /// control between two targets).
 fn control_offsets(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(usize, Option<isize>)>> {
-    let mut sorted = operands.to_vec();
-    sorted.sort_unstable();
-    let links = sorted.len() - 1;
-    let mut controls: Vec<usize> = control_wires.to_vec();
-    controls.sort_unstable();
-    let positions: Vec<usize> = controls.iter().map(|wire| sorted.iter().position(|w| w == wire).unwrap()).collect();
+    let connector = Connector::new(operands, control_wires);
+    connector.draw(connector.directions()?)
+}
 
-    let mut best: Option<((usize, usize), Vec<(usize, Option<isize>)>)> = None;
-    for mask in 0..(1u32 << controls.len()) {
-        let down = |k: usize| mask & (1 << k) != 0;
-        // Links each control must reach: `reach[k]` neighbour links in its direction.
-        let mut reach = vec![0usize; controls.len()];
-        let mut covered = vec![false; links];
-        for (k, &p) in positions.iter().enumerate() {
-            if down(k) && p < links {
-                reach[k] = 1;
-                covered[p] = true;
-            } else if !down(k) && p > 0 {
-                reach[k] = 1;
-                covered[p - 1] = true;
+/// The wires a connector joins and which of them hold its controls. Positions
+/// are indices into `sorted`; link `p` joins positions `p` and `p + 1`.
+struct Connector {
+    sorted: Vec<usize>,
+    controls: Vec<usize>,
+    positions: Vec<usize>,
+}
+
+/// `(bare controls, total reach, directions)`, the smallest being the best. Bit
+/// `k` of the directions is set when control `k` reaches down; there are fewer
+/// controls than the [`CircuitDocument::MAX_ROWS`](crate::models::CircuitDocument) bits.
+type Choice = (usize, usize, u128);
+
+impl Connector {
+    fn new(operands: &[usize], control_wires: &[usize]) -> Self {
+        let mut sorted = operands.to_vec();
+        sorted.sort_unstable();
+        let mut controls: Vec<usize> = control_wires.to_vec();
+        controls.sort_unstable();
+        let positions = controls.iter().map(|wire| sorted.iter().position(|w| w == wire).unwrap()).collect();
+        Self { sorted, controls, positions }
+    }
+
+    fn links(&self) -> usize {
+        self.sorted.len() - 1
+    }
+
+    /// The reach control `k` has before any gap asks for more.
+    fn base_reach(&self, k: usize, down: bool) -> usize {
+        let p = self.positions[k];
+        usize::from(if down { p < self.links() } else { p > 0 })
+    }
+
+    /// Which control covers `link`, which none does by reaching one row, given
+    /// the nearest one reaching down from above and up from below.
+    fn cover(&self, link: usize, above: Option<usize>, below: Option<usize>) -> Option<(usize, usize)> {
+        let from_above = |a: usize| (a, link + 1 - self.positions[a]);
+        let from_below = |b: usize| (b, self.positions[b] - link);
+        match (above, below) {
+            (Some(a), Some(b)) if from_above(a).1 <= from_below(b).1 => Some(from_above(a)),
+            (_, Some(b)) => Some(from_below(b)),
+            (above, None) => above.map(from_above),
+        }
+    }
+
+    /// Add the bare control or reach of control `k` to a choice.
+    fn tally(&self, choice: &mut Choice, k: usize, down: bool, reach: usize) {
+        if down {
+            choice.2 |= 1 << k;
+        }
+        if reach == 0 {
+            choice.0 += 1;
+        } else {
+            let p = self.positions[k];
+            let end = if down { self.sorted[p + reach] } else { self.sorted[p - reach] };
+            choice.1 += end.abs_diff(self.controls[k]);
+        }
+    }
+
+    /// The best directions over all assignments. They are chosen from one
+    /// upward control to the next: every control between two of those reaches
+    /// down, so the only thing carried over is the last downward control and how
+    /// far it reaches. That keeps the search polynomial in the number of controls.
+    fn directions(&self) -> Option<u128> {
+        let count = self.controls.len();
+        // By the last upward control: the best choice for each state of the
+        // last downward one, as `(control, reach)`.
+        let mut states: Vec<BTreeMap<Option<(usize, usize)>, Choice>> = vec![BTreeMap::new(); count];
+        let mut best: Option<Choice> = None;
+        for last in std::iter::once(None).chain((0..count).map(Some)) {
+            let here = match last {
+                None => vec![(None, (0, 0, 0))],
+                Some(k) => std::mem::take(&mut states[k]).into_iter().collect(),
+            };
+            let first = last.map_or(0, |k| k + 1);
+            for (held, choice) in here {
+                // The next upward control, or none.
+                for next in (first..count).map(Some).chain([None]) {
+                    let Some((choice, held)) = self.segment(last, held, choice, next) else { continue };
+                    match next {
+                        Some(next) => {
+                            let entry = states[next].entry(held).or_insert(choice);
+                            *entry = (*entry).min(choice);
+                        }
+                        None => best = Some(best.map_or(choice, |best| best.min(choice))),
+                    }
+                }
             }
         }
-        let mut valid = true;
-        for link in 0..links {
-            if covered[link] {
+        best.map(|(.., directions)| directions)
+    }
+
+    /// Cover the links from the upward control `last` to `next`, with every
+    /// control between them reaching down, and settle the reaches that can no
+    /// longer change.
+    fn segment(
+        &self,
+        last: Option<usize>,
+        held: Option<(usize, usize)>,
+        mut choice: Choice,
+        next: Option<usize>,
+    ) -> Option<(Choice, Option<(usize, usize)>)> {
+        let first = last.map_or(0, |k| k + 1);
+        let end = next.unwrap_or(self.controls.len());
+        let from = last.map_or(0, |k| self.positions[k]);
+        let to = next.map_or(self.links(), |k| self.positions[k]);
+        let mut held = held;
+        let mut up_reach = next.map(|k| self.base_reach(k, false));
+        let mut downs = (first..end).peekable();
+        let mut link = from;
+        loop {
+            // A control reaching down from here takes over from the one above.
+            while let Some(k) = downs.next_if(|&k| self.positions[k] <= link) {
+                if let Some((above, reach)) = held {
+                    self.tally(&mut choice, above, true, reach);
+                }
+                held = Some((k, self.base_reach(k, true)));
+            }
+            if link >= to {
+                break;
+            }
+            let covered = held.is_some_and(|(k, _)| self.positions[k] == link)
+                || next.is_some_and(|k| self.positions[k] == link + 1);
+            if !covered {
+                let (k, needed) = self.cover(link, held.map(|(k, _)| k), next)?;
+                match (&mut held, &mut up_reach) {
+                    (_, Some(reach)) if next == Some(k) => *reach = (*reach).max(needed),
+                    (Some((_, reach)), _) => *reach = (*reach).max(needed),
+                    _ => {}
+                }
+            }
+            link += 1;
+        }
+        // A downward control on the last wire has no link of its own.
+        for k in downs {
+            if let Some((above, reach)) = held {
+                self.tally(&mut choice, above, true, reach);
+            }
+            held = Some((k, self.base_reach(k, true)));
+        }
+        match next {
+            Some(k) => self.tally(&mut choice, k, false, up_reach.unwrap_or(0)),
+            None => {
+                if let Some((above, reach)) = held.take() {
+                    self.tally(&mut choice, above, true, reach);
+                }
+            }
+        }
+        Some((choice, held))
+    }
+
+    /// The controls drawn with these directions, or `None` if they leave a gap.
+    fn draw(&self, directions: u128) -> Option<Vec<(usize, Option<isize>)>> {
+        let down = |k: usize| directions & (1 << k) != 0;
+        let count = self.controls.len();
+        let mut reach: Vec<usize> = (0..count).map(|k| self.base_reach(k, down(k))).collect();
+        for link in 0..self.links() {
+            let covered = (0..count).any(|k| self.positions[k] == link + usize::from(!down(k)));
+            if covered {
                 continue;
             }
             // Nearest control reaching down past this link, or up past it.
-            let from_above = (0..controls.len()).filter(|&k| down(k) && positions[k] <= link).max_by_key(|&k| positions[k]);
-            let from_below = (0..controls.len()).filter(|&k| !down(k) && positions[k] > link).min_by_key(|&k| positions[k]);
-            let choice = match (from_above, from_below) {
-                (Some(a), Some(b)) if link + 1 - positions[a] <= positions[b] - link => Some((a, link + 1 - positions[a])),
-                (_, Some(b)) => Some((b, positions[b] - link)),
-                (Some(a), None) => Some((a, link + 1 - positions[a])),
-                (None, None) => None,
-            };
-            let Some((k, needed)) = choice else { valid = false; break };
+            let above = (0..count).filter(|&k| down(k) && self.positions[k] <= link).max_by_key(|&k| self.positions[k]);
+            let below = (0..count).filter(|&k| !down(k) && self.positions[k] > link).min_by_key(|&k| self.positions[k]);
+            let (k, needed) = self.cover(link, above, below)?;
             reach[k] = reach[k].max(needed);
         }
-        if !valid {
-            continue;
-        }
-        let mut cost = 0;
-        let bare = reach.iter().filter(|&&r| r == 0).count();
-        let drawn: Vec<(usize, Option<isize>)> = controls.iter().enumerate().map(|(k, &wire)| {
-            let p = positions[k];
+        Some(self.controls.iter().enumerate().map(|(k, &wire)| {
+            let p = self.positions[k];
             if reach[k] == 0 {
                 return (wire, None);
             }
-            let end = if down(k) { sorted[p + reach[k]] } else { sorted[p - reach[k]] };
-            let offset = end as isize - wire as isize;
-            cost += offset.unsigned_abs();
-            (wire, Some(offset))
-        }).collect();
-        // Prefer fewer bare controls, then the shortest total reach.
-        if best.as_ref().is_none_or(|(c, _)| (bare, cost) < *c) {
-            best = Some(((bare, cost), drawn));
-        }
+            let end = if down(k) { self.sorted[p + reach[k]] } else { self.sorted[p - reach[k]] };
+            (wire, Some(end as isize - wire as isize))
+        }).collect())
     }
-    best.map(|(_, drawn)| drawn)
 }
 
 /// `\ctrl` to the cell `offset` rows away, `\octrl` for an open control.
@@ -488,6 +610,57 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every assignment of directions, the first of the best being kept.
+    fn exhaustive(operands: &[usize], control_wires: &[usize]) -> Option<Vec<(usize, Option<isize>)>> {
+        let connector = Connector::new(operands, control_wires);
+        let mut best: Option<((usize, usize), Vec<(usize, Option<isize>)>)> = None;
+        for mask in 0..(1u128 << control_wires.len()) {
+            let Some(drawn) = connector.draw(mask) else { continue };
+            let bare = drawn.iter().filter(|(_, offset)| offset.is_none()).count();
+            let cost = drawn.iter().filter_map(|(_, offset)| offset.map(isize::unsigned_abs)).sum();
+            if best.as_ref().is_none_or(|(c, _)| (bare, cost) < *c) {
+                best = Some(((bare, cost), drawn));
+            }
+        }
+        best.map(|(_, drawn)| drawn)
+    }
+
+    #[test]
+    fn control_directions_match_the_exhaustive_search() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut below = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for _ in 0..20_000 {
+            let mut operands: Vec<usize> = (0..14).filter(|_| below(3) > 0).collect();
+            operands.extend([14, 15]);
+            let share = 1 + below(4);
+            let controls: Vec<usize> = operands.iter().copied().filter(|_| below(share + 1) > 0).take(12).collect();
+            assert_eq!(control_offsets(&operands, &controls), exhaustive(&operands, &controls), "{operands:?} {controls:?}");
+        }
+        // Every subset of controls on every set of up to seven wires.
+        for operands in 1u32..128 {
+            let operands: Vec<usize> = (0..7).filter(|wire| operands >> wire & 1 == 1).collect();
+            for chosen in 0u32..1 << operands.len() {
+                let controls: Vec<usize> = (0..operands.len()).filter(|k| chosen >> k & 1 == 1).map(|k| operands[k]).collect();
+                assert_eq!(control_offsets(&operands, &controls), exhaustive(&operands, &controls), "{operands:?} {controls:?}");
+            }
+        }
+    }
+
+    /// Time doubled with each dot: two dozen took seconds, and a hundred never ended.
+    #[test]
+    fn a_hundred_dots_are_drawn_at_once() {
+        let wires: Vec<usize> = (0..100).collect();
+        let started = std::time::Instant::now();
+        assert!(control_offsets(&wires, &wires).is_some());
+        assert!(control_offsets(&wires, &wires[..99]).is_some());
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
     use crate::models::{WireLabel, test_support::lock_ids};
 
     /// Cells of each body row, trimmed, without the `\\` row end.
