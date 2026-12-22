@@ -32,6 +32,12 @@ pub struct Gate {
     pub(super) connector_label: String,
     /// Measurement whose routed classical result controls this gate.
     pub(super) condition_source: Option<GateId>,
+    /// Wires whose control is open (acts on 0), sorted. Always a subset of
+    /// [`Gate::control_wires`].
+    pub(super) open_controls: Vec<usize>,
+    /// Whether the classical condition is open: the gate acts when the bit is 0.
+    /// False whenever there is no condition source.
+    pub(super) condition_open: bool,
 }
 
 impl Gate {
@@ -70,6 +76,56 @@ impl Gate {
     pub fn result_style(&self) -> ResultStyle { self.result_style }
 
     pub fn condition_source(&self) -> Option<GateId> { self.condition_source }
+
+    pub fn condition_open(&self) -> bool { self.condition_open }
+
+    /// The wires drawn as control dots, in operand order. Both ends of a CZ count.
+    pub fn control_wires(&self) -> &[usize] {
+        let count = match self.operation {
+            GateType::CNOT => self.control_count,
+            GateType::ControlledPhase => 1,
+            GateType::CZ | GateType::Toffoli => 2,
+            _ => 0,
+        };
+        &self.operands[..count]
+    }
+
+    /// Wires whose control is open, sorted.
+    pub fn open_controls(&self) -> &[usize] { &self.open_controls }
+
+    pub fn is_open(&self, wire: usize) -> bool { self.open_controls.contains(&wire) }
+
+    /// The open controls after the operands change to `operands`. A two-wire
+    /// gate's state follows the end; a CNOT's stays with its wire, and follows
+    /// a control that moves to another wire.
+    pub(super) fn open_controls_after(&self, operands: &[usize], control_count: usize) -> Vec<usize> {
+        let old = self.control_wires();
+        let mut open: Vec<usize> = if self.operation == GateType::CNOT {
+            let new = &operands[..control_count.min(operands.len())];
+            let added: Vec<usize> = new.iter().copied().filter(|wire| !old.contains(wire)).collect();
+            let removed: Vec<usize> = old.iter().copied().filter(|wire| !new.contains(wire)).collect();
+            let moved = match (removed.as_slice(), added.as_slice()) {
+                (&[from], &[to]) => Some((from, to)),
+                _ => None,
+            };
+            self.open_controls
+                .iter()
+                .filter_map(|&wire| match moved {
+                    Some((from, to)) if wire == from => Some(to),
+                    _ => new.contains(&wire).then_some(wire),
+                })
+                .collect()
+        } else {
+            old.iter()
+                .zip(operands)
+                .filter(|(wire, _)| self.is_open(**wire))
+                .map(|(_, &wire)| wire)
+                .collect()
+        };
+        open.sort_unstable();
+        open
+    }
+
     pub fn has_connector(&self) -> bool {
         self.result_wire.is_some() || self.condition_source.is_some()
     }

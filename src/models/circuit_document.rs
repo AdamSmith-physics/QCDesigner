@@ -465,6 +465,8 @@ impl CircuitDocument {
             result_style: ResultStyle::default(),
             condition_source: None,
             connector_label: String::new(),
+            open_controls: Vec::new(),
+            condition_open: false,
         };
         // A new measurement starts with its classical output on, unless that
         // would strand a later gate on its wire: then it is placed with its
@@ -656,6 +658,9 @@ impl CircuitDocument {
         }
         let target = self.gate_mut(target).ok_or(PlacementError::UnknownGate)?;
         target.condition_source = source;
+        if source.is_none() {
+            target.condition_open = false;
+        }
         if source.is_none() && *target.operation() == GateType::SingleQubit {
             target.connector_label.clear();
         }
@@ -673,9 +678,37 @@ impl CircuitDocument {
     ) -> Result<(), PlacementError> {
         self.check_operands(id, &operands, control_count)?;
         let gate = self.gate_mut(id).unwrap();
+        gate.open_controls = gate.open_controls_after(&operands, control_count);
         gate.operands = operands;
         gate.control_count = control_count;
         Ok(())
+    }
+
+    /// Make the control of gate `id` on `wire` open or filled. Returns false
+    /// and changes nothing when there is no control there or it already is.
+    pub(crate) fn set_control_open(&mut self, id: GateId, wire: usize, open: bool) -> bool {
+        let Some(gate) = self.gate_mut(id) else { return false };
+        if !gate.control_wires().contains(&wire) || gate.is_open(wire) == open {
+            return false;
+        }
+        if open {
+            gate.open_controls.push(wire);
+            gate.open_controls.sort_unstable();
+        } else {
+            gate.open_controls.retain(|&other| other != wire);
+        }
+        true
+    }
+
+    /// Make the classical condition of gate `id` open or filled. Returns false
+    /// and changes nothing when the gate has no condition or it already is.
+    pub(crate) fn set_condition_open(&mut self, id: GateId, open: bool) -> bool {
+        let Some(gate) = self.gate_mut(id) else { return false };
+        if gate.condition_source.is_none() || gate.condition_open == open {
+            return false;
+        }
+        gate.condition_open = open;
+        true
     }
 
     /// Validate an operand change without modifying the gate.

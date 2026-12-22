@@ -21,10 +21,13 @@
 //! | CNOT with several targets | one statement per target |
 //! | SWAP, CZ | `qc.swap(a, b)`, `qc.cz(a, b)` |
 //! | Controlled phase | `qc.cp(angle, control, target)` |
+//! | Open controls | the same calls with `ctrl_state`, little-endian in the control list |
+//! | CZ with one open end | `qc.cz(open, filled, ctrl_state=0)` |
+//! | CZ with both ends open | `qc.x(b)`, `qc.cz(a, b, ctrl_state=0)`, `qc.x(b)` |
 //! | RXX, RYY, RZZ | `qc.rxx(angle, a, b)`, `ryy`, `rzz` |
 //! | Reset | `qc.reset(i)`, then `x`/`h` for a |1>, |+> or |-> label |
 //! | Measurement | `qc.measure(i, j)` |
-//! | A gate conditioned on a routed measurement | `with qc.if_test((qc.clbits[j], 1)):` around its statements |
+//! | A gate conditioned on a routed measurement | `with qc.if_test((qc.clbits[j], 1)):` around its statements, or `, 0)` for an open condition |
 //!
 //! # Angles
 //!
@@ -338,7 +341,8 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
         let statements = statements(document, &registers, &mut writers, gate)?;
         match condition {
             Some(bit) => {
-                body.push(format!("with qc.if_test((qc.clbits[{bit}], 1)):"));
+                let value = u8::from(!gate.condition_open());
+                body.push(format!("with qc.if_test((qc.clbits[{bit}], {value})):"));
                 body.extend(statements.into_iter().map(|line| format!("    {line}")));
             }
             None => body.extend(statements),
@@ -451,7 +455,8 @@ fn statements(
         }
         GateType::ControlledPhase => {
             let value = angle(gate)?;
-            vec![format!("qc.cp({value}, {}, {})", q(operands[0])?, q(operands[1])?)]
+            let state = control_state(gate);
+            vec![format!("qc.cp({value}, {}, {}{state})", q(operands[0])?, q(operands[1])?)]
         }
         GateType::RXX | GateType::RYY | GateType::RZZ => {
             let value = angle(gate)?;
@@ -465,14 +470,25 @@ fn statements(
         GateType::CNOT => {
             let (controls, targets) = gate.cnot_wires();
             let controls = controls.iter().map(|&wire| q(wire)).collect::<Result<Vec<_>, _>>()?;
+            let state = control_state(gate);
             targets
                 .iter()
-                .map(|&target| Ok(controlled_x(&controls, q(target)?)))
+                .map(|&target| Ok(controlled_x(&controls, q(target)?, &state)))
                 .collect::<Result<Vec<_>, QiskitError>>()?
         }
-        GateType::Toffoli => vec![controlled_x(&[q(operands[0])?, q(operands[1])?], q(operands[2])?)],
+        GateType::Toffoli => vec![controlled_x(&[q(operands[0])?, q(operands[1])?], q(operands[2])?, &control_state(gate))],
         GateType::Swap => vec![format!("qc.swap({}, {})", q(operands[0])?, q(operands[1])?)],
-        GateType::CZ => vec![format!("qc.cz({}, {})", q(operands[0])?, q(operands[1])?)],
+        GateType::CZ => {
+            let (a, b) = (q(operands[0])?, q(operands[1])?);
+            match (gate.is_open(operands[0]), gate.is_open(operands[1])) {
+                (false, false) => vec![format!("qc.cz({a}, {b})")],
+                // The open end is the control, acting on 0.
+                (true, false) => vec![format!("qc.cz({a}, {b}, ctrl_state=0)")],
+                (false, true) => vec![format!("qc.cz({b}, {a}, ctrl_state=0)")],
+                // The phase falls on 00, so the target is flipped around it.
+                (true, true) => vec![format!("qc.x({b})"), format!("qc.cz({a}, {b}, ctrl_state=0)"), format!("qc.x({b})")],
+            }
+        }
         GateType::Reset => {
             let label = gate.label.trim();
             let Some(prepare) = reset_state(label) else {
@@ -511,14 +527,29 @@ fn statements(
     })
 }
 
+/// The `ctrl_state` argument for a gate's open controls, or nothing when every
+/// control is filled. Qiskit reads the value little-endian: bit `k` is the
+/// state of the `k`-th control, so the first control is the rightmost digit.
+fn control_state(gate: &Gate) -> String {
+    let controls = gate.control_wires();
+    if gate.open_controls().is_empty() {
+        return String::new();
+    }
+    if controls.len() == 1 {
+        return ", ctrl_state=0".into();
+    }
+    let digits: String = controls.iter().rev().map(|&wire| if gate.is_open(wire) { '0' } else { '1' }).collect();
+    format!(", ctrl_state=0b{digits}")
+}
+
 /// `cx`, `ccx` or `mcx`, depending on the control count.
-fn controlled_x(controls: &[usize], target: usize) -> String {
+fn controlled_x(controls: &[usize], target: usize, state: &str) -> String {
     match controls {
-        [a] => format!("qc.cx({a}, {target})"),
-        [a, b] => format!("qc.ccx({a}, {b}, {target})"),
+        [a] => format!("qc.cx({a}, {target}{state})"),
+        [a, b] => format!("qc.ccx({a}, {b}, {target}{state})"),
         many => {
             let list = many.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-            format!("qc.mcx([{list}], {target})")
+            format!("qc.mcx([{list}], {target}{state})")
         }
     }
 }
@@ -840,5 +871,28 @@ mod tests {
         }
         check_golden("feedback_supported", &export_qiskit(&feedback()).unwrap());
         check_golden("angles", &export_qiskit(&angles()).unwrap());
+    }
+
+    #[test]
+    fn open_controls_use_little_endian_ctrl_state_and_conditions_test_zero() {
+        let text = body(&crate::test_circuits::open_controls());
+        assert_eq!(
+            text,
+            [
+                "qc.h(0)",
+                "qc.mcx([0, 1, 2], 3, ctrl_state=0b110)",
+                "qc.ccx(1, 3, 0, ctrl_state=0b00)",
+                "qc.ccx(1, 3, 2, ctrl_state=0b00)",
+                "qc.x(2)",
+                "qc.cz(0, 2, ctrl_state=0)",
+                "qc.x(2)",
+                "qc.cp(1.5707963267948966, 1, 3, ctrl_state=0)",
+                "qc.measure(0, 0)",
+                "with qc.if_test((qc.clbits[0], 0)):",
+                "    qc.x(1)",
+                "with qc.if_test((qc.clbits[0], 1)):",
+                "    qc.z(2)",
+            ]
+        );
     }
 }

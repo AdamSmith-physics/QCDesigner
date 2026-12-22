@@ -123,6 +123,7 @@ impl Clipboard {
                 copy.column -= first_column;
                 copy.operands.iter_mut().for_each(|wire| *wire -= first_row);
                 copy.result_wire = copy.result_wire.map(|wire| wire - first_row);
+                copy.open_controls.iter_mut().for_each(|wire| *wire -= first_row);
                 copy.condition_source = None;
                 let condition_source = gate
                     .condition_source()
@@ -182,6 +183,9 @@ impl Clipboard {
                 &source.label,
             )?;
             edited.set_gate_latex(id, source.render_latex);
+            for &wire in &source.open_controls {
+                edited.set_control_open(id, wire + origin.row, true);
+            }
             edited.set_swap_style(id, source.swap_style);
             edited.set_connection_style(id, source.connection_style);
             if source.operation == GateType::Measurement {
@@ -207,7 +211,10 @@ impl Clipboard {
                 continue;
             };
             match edited.set_condition_source(id, Some(ids[source])) {
-                Ok(()) => edited.set_connector_label(id, &clip.gate.connector_label),
+                Ok(()) => {
+                    edited.set_connector_label(id, &clip.gate.connector_label);
+                    edited.set_condition_open(id, clip.gate.condition_open);
+                }
                 Err(PlacementError::Occupied) => return Err(PasteError::Collision),
                 Err(_) => dropped += 1,
             }

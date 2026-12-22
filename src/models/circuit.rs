@@ -814,6 +814,24 @@ impl Circuit {
         self.operand_notice = result.err().map(Self::operand_error_text);
     }
 
+    /// Switch one control of the selected gate between filled and open.
+    pub fn set_selected_control_open(&mut self, wire: usize, open: bool) {
+        let Some(id) = self.editor.selected() else { return };
+        let before = self.document.clone();
+        if self.document.set_control_open(id, wire, open) {
+            self.record(before);
+        }
+    }
+
+    /// Switch the selected gate's measurement condition between filled and open.
+    pub fn set_selected_condition_open(&mut self, open: bool) {
+        let Some(id) = self.editor.selected() else { return };
+        let before = self.document.clone();
+        if self.document.set_condition_open(id, open) {
+            self.record(before);
+        }
+    }
+
     /// Edit the annotation on the selected result or condition connector.
     pub fn set_selected_connector_label(&mut self, label: &str) {
         let Some(id) = self.selected_gate().filter(|gate| gate.has_connector()).map(Gate::id) else { return };
@@ -2244,5 +2262,131 @@ mod tests {
         let geometry = GridGeometry { columns: vec![(0.0, 40.0)], top: 0.0, pitch: 50.0, cell: 40.0 };
         circuit.select_in_marquee(&geometry, PixelRect::from_corners((900.0, 900.0), (910.0, 910.0)), true);
         assert_eq!((circuit.pending_cell(), circuit.selection_epoch()), (Some(Coordinate { row: 0, column: 5 }), epoch));
+    }
+
+    /// Open controls of the selected gate, and whether its condition is open.
+    fn open_state(circuit: &Circuit) -> (Vec<usize>, bool) {
+        let gate = circuit.selected_gate().unwrap();
+        (gate.open_controls().to_vec(), gate.condition_open())
+    }
+
+    /// Checks the edit is one undo step, and leaves it applied.
+    fn apply(circuit: &mut Circuit, edit: impl FnOnce(&mut Circuit)) {
+        assert_round_trip(circuit, edit);
+        assert!(circuit.restore(false));
+    }
+
+    #[test]
+    fn open_controls_are_one_undo_step_each_and_follow_their_control() {
+        let _guard = crate::models::test_support::lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(5, 4).unwrap();
+        let id = circuit.document.place_cnot(0, vec![0, 1, 2], 2, "").unwrap();
+        circuit.select_gate(id);
+        apply(&mut circuit, |c| c.set_selected_control_open(1, true));
+        assert_eq!(open_state(&circuit).0, [1]);
+        // No change and not a control: no history.
+        let before = circuit.document.clone();
+        circuit.set_selected_control_open(1, true);
+        circuit.set_selected_control_open(2, true);
+        assert_eq!(circuit.document, before);
+        // Another control toggled off keeps the state.
+        circuit.pick_selected_cnot_wire(0, CnotRole::Control, true);
+        assert_eq!(open_state(&circuit).0, [1]);
+        // The control moves to another wire and takes its state along.
+        circuit.pick_selected_cnot_wire(3, CnotRole::Control, false);
+        assert_eq!(open_state(&circuit).0, [3]);
+        // Swapping control and target keeps it on the control.
+        circuit.swap_selected_operands();
+        assert_eq!(open_state(&circuit).0, [2]);
+        // A control that becomes a target loses it, for good.
+        circuit.pick_selected_cnot_wire(4, CnotRole::Control, true);
+        circuit.pick_selected_cnot_wire(2, CnotRole::Target, true);
+        assert_eq!(open_state(&circuit).0, [] as [usize; 0]);
+        circuit.pick_selected_cnot_wire(2, CnotRole::Control, true);
+        assert_eq!(open_state(&circuit).0, [] as [usize; 0]);
+    }
+
+    #[test]
+    fn open_ends_of_a_pair_gate_follow_the_end() {
+        let _guard = crate::models::test_support::lock_ids();
+        for operation in [GateType::CZ, GateType::ControlledPhase] {
+            let mut circuit = Circuit::default();
+            circuit.document = CircuitDocument::new(3, 3).unwrap();
+            let id = circuit.document.place(operation, 0, vec![0, 1], "").unwrap();
+            circuit.select_gate(id);
+            apply(&mut circuit, |c| c.set_selected_control_open(0, true));
+            circuit.pick_selected_pair_wire(0, 2);
+            assert_eq!(open_state(&circuit).0, [2]);
+            // Choosing the other end's wire exchanges the two.
+            circuit.pick_selected_pair_wire(0, 1);
+            assert_eq!(open_state(&circuit).0, [1]);
+        }
+    }
+
+    #[test]
+    fn copy_cut_paste_duplicate_and_rows_keep_open_controls_and_conditions() {
+        let _guard = crate::models::test_support::lock_ids();
+        let mut document = CircuitDocument::new(3, 6).unwrap();
+        let meter = document.place(GateType::Measurement, 0, vec![0], "").unwrap();
+        document.set_meter_output(meter, MeterOutput::Quantum);
+        document.set_wire_classical(2, true);
+        document.set_result_wire(meter, Some(2)).unwrap();
+        let x = document.place(GateType::SingleQubit, 1, vec![1], "X").unwrap();
+        document.set_condition_source(x, Some(meter)).unwrap();
+        assert!(document.set_condition_open(x, true));
+        let cz = document.place(GateType::CZ, 2, vec![0, 1], "").unwrap();
+        assert!(document.set_control_open(cz, 1, true));
+        // Pasted beside the originals, both with and without the measurement.
+        for ids in [vec![meter, x, cz], vec![x, cz]] {
+            let clipboard = crate::models::Clipboard::capture(&document, &ids).unwrap();
+            let origin = Coordinate { row: clipboard.origin_row(), column: 3 };
+            let mut wider = document.clone();
+            wider.fit_columns();
+            let pasted = clipboard.paste_in_free_space(&wider, origin.row, origin.column).unwrap();
+            let copies: Vec<_> = pasted.ids.iter().map(|&id| pasted.document.gate(id).unwrap()).collect();
+            let gate = copies.iter().find(|gate| *gate.operation() == GateType::SingleQubit).unwrap();
+            // A condition that is dropped takes its open state with it.
+            assert_eq!(gate.condition_open(), gate.condition_source().is_some());
+            assert_eq!(gate.condition_source().is_some(), ids.contains(&meter));
+            let copy = copies.iter().find(|gate| *gate.operation() == GateType::CZ).unwrap();
+            assert_eq!(copy.open_controls(), [1]);
+        }
+        // Pasting lower moves the open wire with the gate.
+        let clipboard = crate::models::Clipboard::capture(&document, &[cz]).unwrap();
+        let plain = CircuitDocument::new(3, 6).unwrap();
+        let pasted = clipboard.paste(&plain, Coordinate { row: 1, column: 3 }).unwrap();
+        assert_eq!(pasted.document.gate(pasted.ids[0]).unwrap().open_controls(), [2]);
+        // Adding a wire changes nothing.
+        assert!(document.set_rows(4));
+        assert_eq!(document.gate(cz).unwrap().open_controls(), [1]);
+    }
+
+    #[test]
+    fn open_condition_is_undoable_kept_across_sources_and_cleared_with_the_condition() {
+        let _guard = crate::models::test_support::lock_ids();
+        let mut circuit = Circuit::default();
+        circuit.document = CircuitDocument::new(4, 4).unwrap();
+        let mut meters = Vec::new();
+        for (column, (measured, result)) in [(0, 2), (1, 3)].into_iter().enumerate() {
+            let meter = circuit.document.place(GateType::Measurement, column, vec![measured], "").unwrap();
+            circuit.document.set_meter_output(meter, MeterOutput::Quantum);
+            circuit.document.set_wire_classical(result, true);
+            circuit.document.set_result_wire(meter, Some(result)).unwrap();
+            meters.push(meter);
+        }
+        let x = circuit.document.place(GateType::SingleQubit, 2, vec![1], "X").unwrap();
+        circuit.select_gate(x);
+        // Without a condition there is nothing to open.
+        let before = circuit.document.clone();
+        circuit.set_selected_condition_open(true);
+        assert_eq!(circuit.document, before);
+        circuit.set_selected_condition_source(Some(meters[0]));
+        apply(&mut circuit, |c| c.set_selected_condition_open(true));
+        circuit.set_selected_condition_source(Some(meters[1]));
+        assert_eq!(open_state(&circuit).1, true);
+        apply(&mut circuit, |c| c.set_selected_condition_source(None));
+        circuit.set_selected_condition_source(Some(meters[0]));
+        assert_eq!(open_state(&circuit).1, false);
     }
 }

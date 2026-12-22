@@ -31,7 +31,10 @@ const CONNECTOR_LABEL_VERSION: u32 = 11;
 const WIRE_LIFETIME_VERSION: u32 = 12;
 /// The circuit name. Version 13 adds `name`; older files lack it and open unnamed.
 const NAME_VERSION: u32 = 13;
-const VERSION: u32 = NAME_VERSION;
+/// Open controls and open classical conditions. Version 14 adds `open_controls`
+/// (wires) and `condition_open` to a gate; without them everything is filled.
+const OPEN_CONTROL_VERSION: u32 = 14;
+const VERSION: u32 = OPEN_CONTROL_VERSION;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
@@ -96,6 +99,12 @@ struct ProjectGate {
     condition_source: Option<usize>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     connector_label: String,
+    /// Wires whose control is open. Absent means every control is filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_controls: Option<Vec<usize>>,
+    /// Present (and true) when the condition acts on a measured 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    condition_open: Option<bool>,
 }
 
 impl Project {
@@ -131,6 +140,8 @@ impl Project {
                         .then(|| gate.result_style()),
                     condition_source: gate.condition_source().and_then(|source| document.gates().position(|g| g.id() == source)),
                     connector_label: gate.connector_label().to_string(),
+                    open_controls: (!gate.open_controls().is_empty()).then(|| gate.open_controls().to_vec()),
+                    condition_open: gate.condition_open().then_some(true),
                 })
                 .collect(),
         }
@@ -211,6 +222,7 @@ impl Project {
         let mut routed = Vec::new();
         let mut conditions = Vec::new();
         let mut connector_labels = Vec::new();
+        let mut open_conditions = Vec::new();
         // Saved gates may follow a classical-output meter; the rule guards edits.
         document.set_lenient(true);
         for (index, gate) in self.gates.into_iter().enumerate() {
@@ -315,6 +327,17 @@ impl Project {
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
             document.set_connection_style(id, connection_style);
+            if let Some(wires) = &gate.open_controls {
+                ensure!(self.version >= OPEN_CONTROL_VERSION, "open_controls for gate {} needs project version {OPEN_CONTROL_VERSION}", index + 1);
+                let has_controls = document.gate(id).is_some_and(|gate| !gate.control_wires().is_empty());
+                ensure!(has_controls, "Unexpected open_controls for gate {}: it has no controls", index + 1);
+                for &wire in wires {
+                    ensure!(document.gate(id).is_some_and(|gate| gate.control_wires().contains(&wire)),
+                        "Invalid open_controls for gate {}: wire {wire} is not one of its controls", index + 1);
+                    ensure!(document.set_control_open(id, wire, true),
+                        "Invalid open_controls for gate {}: wire {wire} is repeated", index + 1);
+                }
+            }
             if !gate.connector_label.is_empty() {
                 ensure!(self.version >= CONNECTOR_LABEL_VERSION, "connector_label for gate {} needs project version {CONNECTOR_LABEL_VERSION}", index + 1);
                 connector_labels.push((index, id, gate.connector_label));
@@ -333,6 +356,13 @@ impl Project {
             if let Some(source_index) = gate.condition_source {
                 ensure!(self.version >= FEEDBACK_VERSION, "condition_source for gate {} needs project version {FEEDBACK_VERSION}", index + 1);
                 conditions.push((index, id, source_index));
+            }
+            if let Some(open) = gate.condition_open {
+                ensure!(self.version >= OPEN_CONTROL_VERSION, "condition_open for gate {} needs project version {OPEN_CONTROL_VERSION}", index + 1);
+                ensure!(gate.condition_source.is_some(), "Unexpected condition_open for gate {}: it has no condition", index + 1);
+                if open {
+                    open_conditions.push(id);
+                }
             }
         }
         // Wire labels go in after the gates so that older files with gates on
@@ -353,6 +383,9 @@ impl Project {
         for (index, id, source_index) in conditions {
             let source = document.gates().nth(source_index).map(|g| g.id()).with_context(|| format!("Invalid condition source for gate {}", index + 1))?;
             document.set_condition_source(id, Some(source)).map_err(|error| anyhow::anyhow!("Invalid condition source for gate {}: {error:?}", index + 1))?;
+        }
+        for id in open_conditions {
+            document.set_condition_open(id, true);
         }
         // Ended wires and Resets exist only from this version on, so a gate on an ended
         // wire or a Reset on a classical one means a damaged file. Gates after a
@@ -526,7 +559,7 @@ mod tests {
         expected.write(&path).unwrap();
         assert_eq!(Project::read(&path).unwrap().name(), "Teleport: v2 \u{2014} \u{732b}");
         let stored = serde_json::to_value(&expected).unwrap();
-        assert_eq!(stored["version"], NAME_VERSION);
+        assert_eq!(stored["version"], VERSION);
         assert_eq!(stored["name"], "Teleport: v2 \u{2014} \u{732b}");
 
         // A version 12 file has no name field and opens unnamed.
@@ -1527,5 +1560,37 @@ mod tests {
         let mut old = lifetime_project(serde_json::json!([reset(1, serde_json::json!([0]))]));
         old["version"] = serde_json::json!(11);
         assert!(read_value(&old).err().unwrap().to_string().contains("Reset for gate 1 needs project version 12"));
+    }
+
+    #[test]
+    fn open_controls_and_conditions_round_trip_and_bad_data_is_rejected() {
+        let _guard = lock_ids();
+        let document = crate::test_circuits::open_controls();
+        let expected = Project::capture(&document);
+        let bytes = expected.to_bytes().unwrap();
+        assert_eq!(Project::capture(&Project::from_bytes(&bytes).unwrap()), expected);
+
+        let good: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let index = |wanted: &str| good["gates"].as_array().unwrap().iter()
+            .position(|gate| gate["operation"] == wanted && gate.get("open_controls").is_some()).unwrap();
+        let cnot = index("cnot");
+        let single = good["gates"].as_array().unwrap().iter().position(|gate| gate.get("condition_open").is_some()).unwrap();
+        let hadamard = 0;
+        let reject = |edit: &dyn Fn(&mut serde_json::Value), message: &str| {
+            let mut value = good.clone();
+            edit(&mut value);
+            let error = Project::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+            assert!(format!("{error:#}").contains(message), "{error:#} lacks {message}");
+        };
+        reject(&|v| v["gates"][hadamard]["open_controls"] = serde_json::json!([0]), "has no controls");
+        reject(&|v| v["gates"][hadamard]["open_controls"] = serde_json::json!([]), "has no controls");
+        // Wire 3 is the CNOT's target.
+        reject(&|v| v["gates"][cnot]["open_controls"] = serde_json::json!([3]), "not one of its controls");
+        reject(&|v| v["gates"][cnot]["open_controls"] = serde_json::json!([9]), "not one of its controls");
+        reject(&|v| v["gates"][cnot]["open_controls"] = serde_json::json!([0, 0]), "repeated");
+        reject(&|v| v["gates"][hadamard]["condition_open"] = serde_json::json!(true), "has no condition");
+        reject(&|v| v["gates"][cnot]["condition_open"] = serde_json::json!(false), "has no condition");
+        reject(&|v| v["version"] = serde_json::json!(NAME_VERSION), "needs project version 14");
+        assert!(good["gates"][single]["condition_source"].is_number());
     }
 }
