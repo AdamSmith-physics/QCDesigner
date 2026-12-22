@@ -21,75 +21,96 @@ const MAX_ITEMS: usize = CircuitDocument::MAX_ROWS + 1;
 const QISKIT_DEFINED: [&str; 14] =
     ["rxx", "ryy", "rzz", "rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "mcx", "csx", "cu3", "c3x", "c4x"];
 
+/// Whether a library definition equals the standard gate, taking each gate it
+/// calls to be exact, or only up to a global phase, which a control would make
+/// visible. Every entry says which, so a new one is not trusted by default.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Exact,
+    UpToPhase,
+}
+
+/// How [`MCX_DEFINITIONS`] stand in that respect.
+const MCX_PHASE: Phase = Phase::Exact;
+
 /// Longer definitions of `mcx`, one a line.
 const MCX_DEFINITIONS: &str = include_str!("mcx.qasm");
 
-/// The names of [`QISKIT_DEFINED`] that become gates of the editor, so whose
-/// definitions must be one of [`LIBRARY`]'s.
-const COMPARED: [&str; 6] = ["rxx", "ryy", "rzz", "mcx", "c3x", "c4x"];
-
 /// Definitions of standard gates as `qelib1.inc` and Qiskit's dumpers write
 /// them, as `(name, header, body)`.
-const LIBRARY: &[(&str, &str, &str)] = &[
-    ("u3", "(a,b,c) q", "U(a,b,c) q;"),
-    ("u2", "(a,b) q", "U(pi/2,a,b) q;"),
-    ("u1", "(a) q", "U(0,0,a) q;"),
-    ("cx", "c,t", "CX c,t;"),
-    ("id", "a", "U(0,0,0) a;"),
-    ("u", "(a,b,c) q", "U(a,b,c) q;"),
-    ("p", "(a) q", "U(0,0,a) q;"),
-    ("x", "a", "u3(pi,0,pi) a;"),
-    ("y", "a", "u3(pi,pi/2,pi/2) a;"),
-    ("z", "a", "u1(pi) a;"),
-    ("h", "a", "u2(0,pi) a;"),
-    ("s", "a", "u1(pi/2) a;"),
-    ("sdg", "a", "u1(-pi/2) a;"),
-    ("t", "a", "u1(pi/4) a;"),
-    ("tdg", "a", "u1(-pi/4) a;"),
-    ("rx", "(t) a", "u3(t,-pi/2,pi/2) a;"),
-    ("ry", "(t) a", "u3(t,0,0) a;"),
-    ("rz", "(f) a", "u1(f) a;"),
-    ("sx", "a", "sdg a; h a; sdg a;"),
-    ("sxdg", "a", "s a; h a; s a;"),
-    ("cz", "a,b", "h b; cx a,b; h b;"),
-    ("cy", "a,b", "sdg b; cx a,b; s b;"),
-    ("cs", "q0,q1", "t q0; cx q0,q1; tdg q1; cx q0,q1; t q1;"),
-    ("csdg", "q0,q1", "tdg q0; cx q0,q1; t q1; cx q0,q1; tdg q1;"),
-    ("swap", "a,b", "cx a,b; cx b,a; cx a,b;"),
-    ("ch", "a,b", "h b; sdg b; cx a,b; h b; t b; cx a,b; t b; h b; s b; x b; s a;"),
+const LIBRARY: &[(&str, &str, &str, Phase)] = &[
+    ("u3", "(a,b,c) q", "U(a,b,c) q;", Phase::Exact),
+    ("u2", "(a,b) q", "U(pi/2,a,b) q;", Phase::Exact),
+    ("u1", "(a) q", "U(0,0,a) q;", Phase::Exact),
+    ("cx", "c,t", "CX c,t;", Phase::Exact),
+    ("id", "a", "U(0,0,0) a;", Phase::Exact),
+    ("u", "(a,b,c) q", "U(a,b,c) q;", Phase::Exact),
+    ("p", "(a) q", "U(0,0,a) q;", Phase::Exact),
+    ("x", "a", "u3(pi,0,pi) a;", Phase::Exact),
+    ("y", "a", "u3(pi,pi/2,pi/2) a;", Phase::Exact),
+    ("z", "a", "u1(pi) a;", Phase::Exact),
+    ("h", "a", "u2(0,pi) a;", Phase::Exact),
+    ("s", "a", "u1(pi/2) a;", Phase::Exact),
+    ("sdg", "a", "u1(-pi/2) a;", Phase::Exact),
+    ("t", "a", "u1(pi/4) a;", Phase::Exact),
+    ("tdg", "a", "u1(-pi/4) a;", Phase::Exact),
+    ("rx", "(t) a", "u3(t,-pi/2,pi/2) a;", Phase::Exact),
+    ("ry", "(t) a", "u3(t,0,0) a;", Phase::Exact),
+    ("rz", "(f) a", "u1(f) a;", Phase::UpToPhase),
+    ("sx", "a", "sdg a; h a; sdg a;", Phase::UpToPhase),
+    ("sxdg", "a", "s a; h a; s a;", Phase::UpToPhase),
+    ("cz", "a,b", "h b; cx a,b; h b;", Phase::Exact),
+    ("cy", "a,b", "sdg b; cx a,b; s b;", Phase::Exact),
+    ("cs", "q0,q1", "t q0; cx q0,q1; tdg q1; cx q0,q1; t q1;", Phase::Exact),
+    ("csdg", "q0,q1", "tdg q0; cx q0,q1; t q1; cx q0,q1; tdg q1;", Phase::Exact),
+    ("swap", "a,b", "cx a,b; cx b,a; cx a,b;", Phase::Exact),
+    ("ch", "a,b", "h b; sdg b; cx a,b; h b; t b; cx a,b; t b; h b; s b; x b; s a;", Phase::UpToPhase),
     (
         "ccx",
         "a,b,c",
         "h c; cx b,c; tdg c; cx a,c; t c; cx b,c; tdg c; cx a,c; t b; t c; h c; cx a,b; t a; tdg b; cx a,b;",
+        Phase::Exact,
     ),
-    ("cswap", "a,b,c", "cx c,b; ccx a,b,c; cx c,b;"),
-    ("crx", "(l) a,b", "u1(pi/2) b; cx a,b; u3(-l/2,0,0) b; cx a,b; u3(l/2,-pi/2,0) b;"),
-    ("cry", "(l) a,b", "ry(l/2) b; cx a,b; ry(-l/2) b; cx a,b;"),
-    ("crz", "(l) a,b", "rz(l/2) b; cx a,b; rz(-l/2) b; cx a,b;"),
-    ("cu1", "(l) a,b", "u1(l/2) a; cx a,b; u1(-l/2) b; cx a,b; u1(l/2) b;"),
-    ("cp", "(l) a,b", "p(l/2) a; cx a,b; p(-l/2) b; cx a,b; p(l/2) b;"),
+    ("cswap", "a,b,c", "cx c,b; ccx a,b,c; cx c,b;", Phase::Exact),
+    ("crx", "(l) a,b", "u1(pi/2) b; cx a,b; u3(-l/2,0,0) b; cx a,b; u3(l/2,-pi/2,0) b;", Phase::Exact),
+    ("cry", "(l) a,b", "ry(l/2) b; cx a,b; ry(-l/2) b; cx a,b;", Phase::Exact),
+    ("crz", "(l) a,b", "rz(l/2) b; cx a,b; rz(-l/2) b; cx a,b;", Phase::Exact),
+    ("cu1", "(l) a,b", "u1(l/2) a; cx a,b; u1(-l/2) b; cx a,b; u1(l/2) b;", Phase::Exact),
+    ("cp", "(l) a,b", "p(l/2) a; cx a,b; p(-l/2) b; cx a,b; p(l/2) b;", Phase::Exact),
     (
         "cu3",
         "(a,b,l) c,t",
         "u1((l+b)/2) c; u1((l-b)/2) t; cx c,t; u3(-a/2,0,-(b+l)/2) t; cx c,t; u3(a/2,b,0) t;",
+        Phase::Exact,
     ),
-    ("csx", "a,b", "h b; cu1(pi/2) a,b; h b;"),
+    ("csx", "a,b", "h b; cu1(pi/2) a,b; h b;", Phase::Exact),
+    // Qiskit's OpenQASM 3 writer.
+    ("csx", "a,b", "h b; cs a,b; h b;", Phase::Exact),
+    (
+        "cu3",
+        "(a,b,l) c,t",
+        "p(0.5*l + 0.5*b) c; p(0.5*l - 0.5*b) t; cx c,t; U((-0.5)*a, 0, (-0.5)*b - 0.5*l) t; cx c,t; U(0.5*a, b, 0) t;",
+        Phase::Exact,
+    ),
+    ("ccz", "a,b,c", "h c; ccx a,b,c; h c;", Phase::Exact),
     (
         "cu",
         "(a,b,l,g) c,t",
         "p(g) c; p((l+b)/2) c; p((l-b)/2) t; cx c,t; u(-a/2,0,-(b+l)/2) t; cx c,t; u(a/2,b,0) t;",
+        Phase::Exact,
     ),
-    ("rxx", "(t) a,b", "u3(pi/2,t,0) a; h b; cx a,b; u1(-t) b; cx a,b; h b; u2(-pi,pi-t) a;"),
-    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a;"),
-    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h a; h b;"),
-    ("ryy", "(t) a,b", "sxdg a; sxdg b; cx a,b; rz(t) b; cx a,b; sx a; sx b;"),
-    ("ryy", "(t) a,b", "rx(pi/2) a; rx(pi/2) b; cx a,b; rz(t) b; cx a,b; rx(-pi/2) a; rx(-pi/2) b;"),
-    ("rzz", "(t) a,b", "cx a,b; u1(t) b; cx a,b;"),
-    ("rzz", "(t) a,b", "cx a,b; rz(t) b; cx a,b;"),
+    ("rxx", "(t) a,b", "u3(pi/2,t,0) a; h b; cx a,b; u1(-t) b; cx a,b; h b; u2(-pi,pi-t) a;", Phase::UpToPhase),
+    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a;", Phase::Exact),
+    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h a; h b;", Phase::Exact),
+    ("ryy", "(t) a,b", "sxdg a; sxdg b; cx a,b; rz(t) b; cx a,b; sx a; sx b;", Phase::Exact),
+    ("ryy", "(t) a,b", "rx(pi/2) a; rx(pi/2) b; cx a,b; rz(t) b; cx a,b; rx(-pi/2) a; rx(-pi/2) b;", Phase::Exact),
+    ("rzz", "(t) a,b", "cx a,b; u1(t) b; cx a,b;", Phase::UpToPhase),
+    ("rzz", "(t) a,b", "cx a,b; rz(t) b; cx a,b;", Phase::Exact),
     (
         "c4x",
         "a,b,c,d,e",
         "h e; cu1(pi/2) d,e; h e; c3x a,b,c,d; h e; cu1(-pi/2) d,e; h e; c3x a,b,c,d; c3sqrtx a,b,c,e;",
+        Phase::Exact,
     ),
     (
         "c3sqrtx",
@@ -97,6 +118,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
         "h d; cu1(pi/8) a,d; h d; cx a,b; h d; cu1(-pi/8) b,d; h d; cx a,b; h d; cu1(pi/8) b,d; h d; cx b,c; h d; \
          cu1(-pi/8) c,d; h d; cx a,c; h d; cu1(pi/8) c,d; h d; cx b,c; h d; cu1(-pi/8) c,d; h d; cx a,c; h d; \
          cu1(pi/8) c,d; h d;",
+        Phase::Exact,
     ),
     (
         "c3x",
@@ -104,6 +126,7 @@ const LIBRARY: &[(&str, &str, &str)] = &[
         "h d; p(pi/8) a; p(pi/8) b; p(pi/8) c; p(pi/8) d; cx a,b; p(-pi/8) b; cx a,b; cx b,c; p(-pi/8) c; cx a,c; \
          p(pi/8) c; cx b,c; p(-pi/8) c; cx a,c; cx c,d; p(-pi/8) d; cx b,d; p(pi/8) d; cx c,d; p(-pi/8) d; cx a,d; \
          p(pi/8) d; cx c,d; p(-pi/8) d; cx b,d; p(pi/8) d; cx c,d; p(-pi/8) d; cx a,d; h d;",
+        Phase::Exact,
     ),
 ];
 
@@ -165,6 +188,8 @@ struct Parser {
     defined: HashSet<String>,
     /// Definitions that repeat a library's, so are read as the standard gate.
     stock: HashSet<String>,
+    /// Those of `stock` that are the standard gate exactly, phase included.
+    exact: HashSet<String>,
     open_gates: HashMap<String, OpenGate>,
     /// OpenQASM 2, where `^` is a power. In OpenQASM 3 it is exclusive or.
     version_2: bool,
@@ -320,18 +345,21 @@ impl Parser {
                 }
                 let body = self.group("{", "}")?;
                 let recognised = open_gate(&defined, &header, &body)
-                    .filter(|gate| !self.is_own("x") && !self.is_own(gate.base));
+                    .filter(|gate| !self.is_redefined("x") && !self.is_redefined(gate.base));
                 // A copy of a library's definition means what the library's does.
                 let stock = self.is_stock(&defined, &header, &body);
-                let compared = COMPARED.contains(&defined.as_str());
-                if QISKIT_DEFINED.contains(&defined.as_str()) && (stock || !compared) {
+                let compared = gates::is_drawn(&defined);
+                if QISKIT_DEFINED.contains(&defined.as_str()) && (stock.is_some() || !compared) {
                     notes.add_first(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
                 }
                 if !self.defined.insert(defined.clone()) {
                     return Err(ImportError::at(line, format!("\"{}\" is defined twice.", short(&defined))));
                 }
-                if stock {
+                if let Some(phase) = stock {
                     self.stock.insert(defined.clone());
+                    if phase == Phase::Exact {
+                        self.exact.insert(defined.clone());
+                    }
                 }
                 if let Some(gate) = recognised {
                     self.open_gates.insert(defined, gate);
@@ -394,32 +422,55 @@ impl Parser {
     fn is_own(&self, name: &str) -> bool {
         self.defined.contains(name)
             && !self.stock.contains(name)
-            && (!QISKIT_DEFINED.contains(&name) || COMPARED.contains(&name))
+            && (!QISKIT_DEFINED.contains(&name) || gates::is_drawn(name))
+    }
+
+    /// Whether the source gives `name` a definition that is not a library's,
+    /// whatever it is then read as.
+    fn is_redefined(&self, name: &str) -> bool {
+        self.defined.contains(name) && !self.stock.contains(name)
+    }
+
+    /// Whether a call inside a definition means its gate exactly. OpenQASM 3's
+    /// `U` carries a phase of half its first angle, and so may what calls it.
+    fn is_exact_call(&self, statement: &[Token]) -> bool {
+        let Some(call) = statement.first() else { return true };
+        let name = call.text.as_str();
+        if self.defined.contains(name) {
+            return self.exact.contains(name);
+        }
+        match name {
+            "U" => self.version_2 || statement.get(2).is_some_and(|angle| angle.text == "0"),
+            "u" | "u2" | "u3" => self.version_2,
+            _ => true,
+        }
     }
 
     /// Whether a definition is one of [`LIBRARY`]'s, up to the names of its
-    /// parameters and qubits, using no gate the source redefined.
-    fn is_stock(&self, name: &str, header: &[Token], body: &[Token]) -> bool {
+    /// parameters and qubits, using no gate the source defined otherwise; and if
+    /// so, how exactly it is the standard gate.
+    fn is_stock(&self, name: &str, header: &[Token], body: &[Token]) -> Option<Phase> {
         let longer = MCX_DEFINITIONS.lines().filter_map(|line| {
             let (header, rest) = line.strip_prefix("gate mcx ")?.split_once('{')?;
-            Some(("mcx", header, rest.rsplit_once('}')?.0))
+            Some(("mcx", header, rest.rsplit_once('}')?.0, MCX_PHASE))
         });
         // `mcx` on three controls is written as the library's `c3x`.
-        let stock = LIBRARY.iter().map(|&(known, header, body)| (known, header, body));
-        let mcx = LIBRARY.iter().filter(|entry| entry.0 == "c3x").map(|&(_, header, body)| ("mcx", header, body));
-        let known: Vec<_> = stock.chain(mcx).chain(longer).filter(|entry| entry.0 == name).collect();
+        let mcx = LIBRARY.iter().filter(|entry| entry.0 == "c3x").map(|&(_, header, body, phase)| ("mcx", header, body, phase));
+        let known: Vec<_> = LIBRARY.iter().copied().chain(mcx).chain(longer).filter(|entry| entry.0 == name).collect();
         if known.is_empty() {
-            return false;
+            return None;
         }
-        let calls = body.split(|token| token.is(";")).filter_map(<[Token]>::first);
-        if calls.into_iter().any(|call| self.is_own(&call.text)) {
-            return false;
+        let calls: Vec<&[Token]> = body.split(|token| token.is(";")).collect();
+        if calls.iter().any(|call| call.first().is_some_and(|call| self.is_redefined(&call.text))) {
+            return None;
         }
         let written = canonical(header, body);
-        known.iter().any(|&(_, header, body)| {
+        let (.., phase) = known.into_iter().find(|&(_, header, body, _)| {
             let read = |text| lex(text, Language::Qasm).unwrap_or_default();
             canonical(&read(header), &read(body)) == written
-        })
+        })?;
+        let exact = phase == Phase::Exact && calls.iter().all(|call| self.is_exact_call(call));
+        Some(if exact { Phase::Exact } else { Phase::UpToPhase })
     }
 
     /// An angle expression, as label text.
@@ -702,6 +753,14 @@ impl Parser {
         let own = self.is_own(&name);
         if own && (!controls.is_empty() || inverse) {
             return Err(ImportError::at(line, "Modifiers on a custom gate are not supported."));
+        }
+        let modified_name = !controls.is_empty() || inverse;
+        if modified_name && self.defined.contains(&name) && !self.exact.contains(&name) {
+            let what = format!(
+                "A modifier on \"{}\" is not supported: the source defines it, and not exactly as the standard gate, phase included.",
+                short(&name)
+            );
+            return Err(ImportError::at(line, what));
         }
 
         for application in 0..times.unwrap_or(1) {

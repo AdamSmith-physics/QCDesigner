@@ -443,6 +443,35 @@ fn unescaped(text: &str) -> impl Iterator<Item = char> {
     })
 }
 
+/// Whether a label is written like an angle with a symbol in it, such as
+/// `\theta`, `2\phi` or `\frac{\gamma}{2}`.
+fn is_symbolic_angle(label: &str) -> bool {
+    const GREEK: &[&str] = &[
+        "alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "zeta", "eta", "theta", "vartheta", "kappa",
+        "lambda", "mu", "nu", "xi", "rho", "tau", "phi", "varphi", "chi", "omega",
+    ];
+    let mut symbols = 0;
+    let mut rest = label.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c == '\\' {
+            let mut word = String::new();
+            while let Some(letter) = rest.next_if(char::is_ascii_alphabetic) {
+                word.push(letter);
+            }
+            if GREEK.contains(&word.as_str()) {
+                symbols += 1;
+            } else if !["pi", "frac", "cdot", "times"].contains(&word.as_str()) {
+                return false;
+            }
+        } else if ('α'..='ω').contains(&c) && c != 'π' {
+            symbols += 1;
+        } else if !(c.is_ascii_digit() || " +-*/.(){}π".contains(c)) {
+            return false;
+        }
+    }
+    symbols > 0
+}
+
 /// Label text and whether it is LaTeX. `text_mode` is for `\lstick`, whose
 /// argument is ordinary text unless it uses math.
 fn label(source: &str, text_mode: bool, line: usize) -> Result<(String, bool), ImportError> {
@@ -1561,7 +1590,15 @@ impl Grid {
                 notes.add(line, "A controlled \\gate is drawn as a controlled box, which the editor treats as a controlled phase.");
                 pair(GateType::ControlledPhase, controls, label)
             }
-            Some(_) => boxed(GateType::SingleQubit, vec![row], controls),
+            Some(_) => {
+                if is_symbolic_angle(label) {
+                    notes.add(line, format!(
+                        "A controlled \\gate labelled \"{}\" is read as a gate of that name, not as a phase by that angle.",
+                        short(label)
+                    ));
+                }
+                boxed(GateType::SingleQubit, vec![row], controls)
+            }
         }
     }
 
