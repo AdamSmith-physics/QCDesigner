@@ -54,3 +54,4 @@ Known limitations:
 - A conditioned gate that imports as several gates does not keep one block: a multi-target CNOT returns as one CNOT per target, and a CZ with both ends open as `x`, CZ, `x`, each conditioned.
 - Quantikz still cannot draw boxes over non-consecutive wires, Toffoli, or some multi-control CNOTs, with or without a condition. A crossing SWAP is exported as crosses. The connector label can overlap the classical wire, as before.
 - Quantikz import does not accept a `\wire` link that ends on a bare dot of a multi-wire gate; the exporter does not write that form.
+- Quantikz import reads a `\wire` reaching any row of a `\gate[n]`, and a `\ctrl` chain that passes through a classical wire to a gate on the other side. A quantum control or swap that stops at a classical wire is refused.

@@ -1033,7 +1033,7 @@ impl Grid {
                 self.switch(row, switch, line, &mut states, &mut touched, &own_meter, &mut labels, &mut hidden)?;
             }
             let first_new = self.placed.partition_point(|placed| placed.column < column - self.offset);
-            self.connect(column, &specials, rows, notes)?;
+            self.connect(column, &specials, &states, notes)?;
             self.routes(column, first_new, &cells, &mut states, &mut touched, &mut labels, notes)?;
         }
 
@@ -1105,9 +1105,25 @@ impl Grid {
         &mut self,
         column: usize,
         specials: &[Special],
-        rows: usize,
+        states: &[Wire],
         notes: &mut Notes,
     ) -> Result<(), ImportError> {
+        let rows = states.len();
+        // A chain such as `\ctrl{1}`, then `\ctrl{1}` on a classical wire, then
+        // `\targ{}`: the line from a quantum control arrives at the classical
+        // wire and leaves it on the other side. Its dot there is a condition,
+        // and the line carries on to the gate.
+        let passes = |special: &Special| {
+            let Item::Control { offset: Some(out), .. } = special.item else { return false };
+            special.classical
+                && specials.iter().any(|from| {
+                    let Item::Control { offset: Some(reach), .. } = from.item else { return false };
+                    !from.classical
+                        && from.row.checked_add_signed(*reach) == Some(special.row)
+                        && reach.signum() == out.signum()
+                })
+        };
+        let mut passing = vec![false; rows];
         let target_row = |row: usize, reach: isize, line: usize| {
             row.checked_add_signed(reach)
                 .filter(|&target| target < rows)
@@ -1139,7 +1155,10 @@ impl Grid {
             };
             let target = target_row(special.row, reach, special.line)?;
             if let Item::Control { open, .. } = special.item {
-                if classical {
+                if passes(special) {
+                    passing[special.row] = true;
+                    dots.push((special.row, !*open, special.line));
+                } else if classical {
                     conditions.push((special.row, target, !*open, special.line));
                     continue;
                 }
@@ -1171,7 +1190,15 @@ impl Grid {
             }
         }
         for (&(top, bottom, line), members) in merged.iter().zip(members) {
-            if (top..=bottom).any(|row| ends[row] && !members.iter().any(|member| member.row == row)) {
+            let open_end = (top..=bottom)
+                .find(|&row| ends[row] && !passing[row] && !members.iter().any(|member| member.row == row));
+            if let Some(row) = open_end {
+                if states[row] == Wire::Classical || specials.iter().any(|special| special.row == row && special.classical) {
+                    return Err(ImportError::at(line, format!(
+                        "A quantum control or swap is joined to classical wire {} (counting from 1). A classical control can only be read where it passes through to a gate on the other side.",
+                        row + 1
+                    )));
+                }
                 return Err(ImportError::at(line, "A control or swap points at a cell with nothing it can join (a control on a multi-wire gate has no equivalent)."));
             }
             self.joined(column, line, &members, &ends, notes)?;
@@ -1350,6 +1377,13 @@ impl Grid {
                 .map(|index| first_new + index)
         };
         let item = |row: usize| at(row).and_then(|cell| cell.item.as_ref());
+        // Rows under a `\gate` box: a wire reaching any of them reaches the gate.
+        let mut boxed = vec![false; rows];
+        for row in 0..rows {
+            if let Some(Item::Gate { wires, .. }) = item(row) {
+                boxed.iter_mut().skip(row).take(*wires).for_each(|covered| *covered = true);
+            }
+        }
         let mut written = Vec::new();
         let mut links = Vec::new();
         for row in 0..rows {
@@ -1367,7 +1401,7 @@ impl Grid {
                 (None, None) => None,
             };
             if let Some((meter, destination)) = ends {
-                if item(destination).is_some() {
+                if item(destination).is_some() || boxed[destination] {
                     let value = true;
                     links.push(Link { measurement: meter, target: destination, value, line });
                     continue;
@@ -1390,7 +1424,7 @@ impl Grid {
             }
             // No meter in this column: one end is a gate, the other a classical
             // or measured wire, perhaps with a dot on it.
-            let dot = |row: usize| matches!(item(row), None | Some(Item::Control { offset: None, .. }));
+            let dot = |row: usize| !boxed[row] && matches!(item(row), None | Some(Item::Control { offset: None, .. }));
             let (source, target) = match (dot(row), dot(other)) {
                 (false, true) => (other, row),
                 (true, false) => (row, other),

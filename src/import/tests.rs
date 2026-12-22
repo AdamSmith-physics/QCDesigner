@@ -1384,3 +1384,35 @@ fn common_tutorial_lines_around_a_circuit_are_still_accepted() {
     assert_eq!(found, ["0 H 0", "0 H 1", "1 CNOT 0,1,2"]);
     ok("\\begin{quantikz}[slice all, row sep={0.8cm,between origins}]\n\\lstick{$\\ket{0}^{\\otimes n}$} & \\gate{H} & \\meter{$m_1$}\n\\end{quantikz}", Format::Quantikz);
 }
+
+#[test]
+fn a_classical_wire_may_reach_any_row_of_a_box() {
+    let source = |body: &str| format!("\\begin{{quantikz}}\n{body}\n\\end{{quantikz}}");
+    // A meter's wire ending on the lower row of a box.
+    let found = gates(&source("& \\gate[2]{U} & \\\\\n& & \\\\\n& \\meter{}\\wire[u][1]{c} &"));
+    assert!(found.iter().any(|gate| gate.starts_with("1 box(U) 0,1 if")), "{found:?}");
+    // A wire from a measured wire in a later column.
+    let found = gates(&source("& & \\gate[2]{U} & \\\\\n& & & \\\\\n& \\meter{} & \\setwiretype{c}\\wire[u][1]{c} &"));
+    assert!(found.iter().any(|gate| gate.contains("box(U) 0,1 if")), "{found:?}");
+}
+
+#[test]
+fn a_control_chain_through_a_classical_wire() {
+    let source = |first: &str, middle: &str, last: &str| {
+        format!("\\begin{{quantikz}}[wire types={{q,q,c,q}}]\n& & {first} & \\\\\n& \\meter{{}}\\wire[d][1]{{c}} & & \\\\\n& & {middle} & \\\\\n& & {last} &\n\\end{{quantikz}}")
+    };
+    // Downwards from a filled and an open control, and upwards.
+    for (first, middle, last, value) in [
+        (r"\ctrl{2}", r"\ctrl{1}", r"\targ{}", "if"),
+        (r"\ctrl{2}", r"\octrl{1}", r"\targ{}", "unless"),
+        (r"\targ{}", r"\ctrl{-2}", r"\ctrl{-1}", "if"),
+    ] {
+        let found = gates(&source(first, middle, last));
+        assert!(found.iter().any(|gate| gate.contains("CNOT") && gate.contains(&format!(" {value} "))), "{found:?}");
+    }
+    // A control that stops at the classical wire, or turns back, joins nothing.
+    for (first, middle) in [(r"\ctrl{2}", r"\control{}"), (r"\ctrl{2}", r"\ctrl{-2}"), (r"\ctrl{2}", "")] {
+        let found = error(&source(first, middle, ""), Format::Quantikz);
+        assert!(found.message.contains("classical wire 3"), "{middle}: {found}");
+    }
+}
