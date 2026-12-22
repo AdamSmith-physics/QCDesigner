@@ -21,6 +21,100 @@ const MAX_ITEMS: usize = CircuitDocument::MAX_ROWS + 1;
 const QISKIT_DEFINED: [&str; 14] =
     ["rxx", "ryy", "rzz", "rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "mcx", "csx", "cu3", "c3x", "c4x"];
 
+/// The names of [`QISKIT_DEFINED`] that become gates of the editor, so whose
+/// definitions must be one of [`LIBRARY`]'s.
+const COMPARED: [&str; 3] = ["rxx", "ryy", "rzz"];
+
+/// Definitions of standard gates as `qelib1.inc` and Qiskit's dumpers write
+/// them, as `(name, header, body)`.
+const LIBRARY: &[(&str, &str, &str)] = &[
+    ("u3", "(a,b,c) q", "U(a,b,c) q;"),
+    ("u2", "(a,b) q", "U(pi/2,a,b) q;"),
+    ("u1", "(a) q", "U(0,0,a) q;"),
+    ("cx", "c,t", "CX c,t;"),
+    ("id", "a", "U(0,0,0) a;"),
+    ("u", "(a,b,c) q", "U(a,b,c) q;"),
+    ("p", "(a) q", "U(0,0,a) q;"),
+    ("x", "a", "u3(pi,0,pi) a;"),
+    ("y", "a", "u3(pi,pi/2,pi/2) a;"),
+    ("z", "a", "u1(pi) a;"),
+    ("h", "a", "u2(0,pi) a;"),
+    ("s", "a", "u1(pi/2) a;"),
+    ("sdg", "a", "u1(-pi/2) a;"),
+    ("t", "a", "u1(pi/4) a;"),
+    ("tdg", "a", "u1(-pi/4) a;"),
+    ("rx", "(t) a", "u3(t,-pi/2,pi/2) a;"),
+    ("ry", "(t) a", "u3(t,0,0) a;"),
+    ("rz", "(f) a", "u1(f) a;"),
+    ("sx", "a", "sdg a; h a; sdg a;"),
+    ("sxdg", "a", "s a; h a; s a;"),
+    ("cz", "a,b", "h b; cx a,b; h b;"),
+    ("cy", "a,b", "sdg b; cx a,b; s b;"),
+    ("swap", "a,b", "cx a,b; cx b,a; cx a,b;"),
+    ("ch", "a,b", "h b; sdg b; cx a,b; h b; t b; cx a,b; t b; h b; s b; x b; s a;"),
+    (
+        "ccx",
+        "a,b,c",
+        "h c; cx b,c; tdg c; cx a,c; t c; cx b,c; tdg c; cx a,c; t b; t c; h c; cx a,b; t a; tdg b; cx a,b;",
+    ),
+    ("cswap", "a,b,c", "cx c,b; ccx a,b,c; cx c,b;"),
+    ("crx", "(l) a,b", "u1(pi/2) b; cx a,b; u3(-l/2,0,0) b; cx a,b; u3(l/2,-pi/2,0) b;"),
+    ("cry", "(l) a,b", "ry(l/2) b; cx a,b; ry(-l/2) b; cx a,b;"),
+    ("crz", "(l) a,b", "rz(l/2) b; cx a,b; rz(-l/2) b; cx a,b;"),
+    ("cu1", "(l) a,b", "u1(l/2) a; cx a,b; u1(-l/2) b; cx a,b; u1(l/2) b;"),
+    ("cp", "(l) a,b", "p(l/2) a; cx a,b; p(-l/2) b; cx a,b; p(l/2) b;"),
+    (
+        "cu3",
+        "(a,b,l) c,t",
+        "u1((l+b)/2) c; u1((l-b)/2) t; cx c,t; u3(-a/2,0,-(b+l)/2) t; cx c,t; u3(a/2,b,0) t;",
+    ),
+    ("csx", "a,b", "h b; cu1(pi/2) a,b; h b;"),
+    (
+        "cu",
+        "(a,b,l,g) c,t",
+        "p(g) c; p((l+b)/2) c; p((l-b)/2) t; cx c,t; u(-a/2,0,-(b+l)/2) t; cx c,t; u(a/2,b,0) t;",
+    ),
+    ("rxx", "(t) a,b", "u3(pi/2,t,0) a; h b; cx a,b; u1(-t) b; cx a,b; h b; u2(-pi,pi-t) a;"),
+    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h b; h a;"),
+    ("rxx", "(t) a,b", "h a; h b; cx a,b; rz(t) b; cx a,b; h a; h b;"),
+    ("ryy", "(t) a,b", "sxdg a; sxdg b; cx a,b; rz(t) b; cx a,b; sx a; sx b;"),
+    ("ryy", "(t) a,b", "rx(pi/2) a; rx(pi/2) b; cx a,b; rz(t) b; cx a,b; rx(-pi/2) a; rx(-pi/2) b;"),
+    ("rzz", "(t) a,b", "cx a,b; u1(t) b; cx a,b;"),
+    ("rzz", "(t) a,b", "cx a,b; rz(t) b; cx a,b;"),
+    (
+        "c3x",
+        "a,b,c,d",
+        "h d; p(pi/8) a; p(pi/8) b; p(pi/8) c; p(pi/8) d; cx a,b; p(-pi/8) b; cx a,b; cx b,c; p(-pi/8) c; cx a,c; \
+         p(pi/8) c; cx b,c; p(-pi/8) c; cx a,c; cx c,d; p(-pi/8) d; cx b,d; p(pi/8) d; cx c,d; p(-pi/8) d; cx a,d; \
+         p(pi/8) d; cx c,d; p(-pi/8) d; cx b,d; p(pi/8) d; cx c,d; p(-pi/8) d; cx a,d; h d;",
+    ),
+];
+
+/// A definition's tokens with its parameters and qubits numbered.
+fn canonical(header: &[Token], body: &[Token]) -> String {
+    let close = header.iter().position(|token| token.is(")"));
+    let split = close.map_or(0, |close| close + 1);
+    let names = |part: &[Token]| -> Vec<String> {
+        part.iter().filter(|token| token.kind == Kind::Word).map(|token| token.text.clone()).collect()
+    };
+    let parameters = names(header.get(..split).unwrap_or_default());
+    let qubits = names(header.get(split..).unwrap_or_default());
+    let mut out = format!("{} {}", parameters.len(), qubits.len());
+    let mut first = true;
+    for token in body {
+        let formal = |list: &[String]| list.iter().position(|name| token.kind == Kind::Word && *name == token.text);
+        out.push(' ');
+        // The first word of a statement names a gate.
+        match (first, formal(&parameters), formal(&qubits)) {
+            (false, Some(index), _) => out.push_str(&format!("%p{index}")),
+            (false, None, Some(index)) => out.push_str(&format!("%q{index}")),
+            _ => out.push_str(&token.text),
+        }
+        first = token.is(";");
+    }
+    out
+}
+
 #[derive(Clone, Copy)]
 struct Register {
     offset: usize,
@@ -52,6 +146,8 @@ struct Parser {
     qubit_count: usize,
     bit_count: usize,
     defined: HashSet<String>,
+    /// Definitions that repeat a library's, so are read as the standard gate.
+    stock: HashSet<String>,
     open_gates: HashMap<String, OpenGate>,
     /// OpenQASM 2, where `^` is a power. In OpenQASM 3 it is exclusive or.
     version_2: bool,
@@ -170,7 +266,8 @@ impl Parser {
             }
             "include" => {
                 let file = self.next()?;
-                if file.kind != Kind::Str || !["stdgates.inc", "qelib1.inc"].contains(&file.text.as_str()) {
+                let library = file.text.strip_prefix("./").unwrap_or(&file.text);
+                if file.kind != Kind::Str || !["stdgates.inc", "qelib1.inc"].contains(&library) {
                     return Err(ImportError::at(line, "Only stdgates.inc and qelib1.inc can be included."));
                 }
                 self.expect(";")
@@ -206,11 +303,17 @@ impl Parser {
                 let body = self.group("{", "}")?;
                 let recognised = open_gate(&defined, &header, &body)
                     .filter(|gate| !self.is_own("x") && !self.is_own(gate.base));
-                if QISKIT_DEFINED.contains(&defined.as_str()) {
+                // A copy of a library's definition means what the library's does.
+                let stock = self.is_stock(&defined, &header, &body);
+                let compared = COMPARED.contains(&defined.as_str());
+                if QISKIT_DEFINED.contains(&defined.as_str()) && (stock || !compared) {
                     notes.add(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
                 }
                 if !self.defined.insert(defined.clone()) {
                     return Err(ImportError::at(line, format!("\"{}\" is defined twice.", short(&defined))));
+                }
+                if stock {
+                    self.stock.insert(defined.clone());
                 }
                 if let Some(gate) = recognised {
                     self.open_gates.insert(defined, gate);
@@ -274,7 +377,26 @@ impl Parser {
     /// Whether `name` is a gate the source defines itself, not one to read as
     /// the standard gate.
     fn is_own(&self, name: &str) -> bool {
-        self.defined.contains(name) && !QISKIT_DEFINED.contains(&name)
+        self.defined.contains(name)
+            && !self.stock.contains(name)
+            && (!QISKIT_DEFINED.contains(&name) || COMPARED.contains(&name))
+    }
+
+    /// Whether a definition is one of [`LIBRARY`]'s, up to the names of its
+    /// parameters and qubits, using no gate the source redefined.
+    fn is_stock(&self, name: &str, header: &[Token], body: &[Token]) -> bool {
+        if !LIBRARY.iter().any(|&(known, _, _)| known == name) {
+            return false;
+        }
+        let calls = body.split(|token| token.is(";")).filter_map(<[Token]>::first);
+        if calls.into_iter().any(|call| self.is_own(&call.text)) {
+            return false;
+        }
+        let written = canonical(header, body);
+        LIBRARY.iter().filter(|&&(known, _, _)| known == name).any(|&(_, header, body)| {
+            let read = |text| lex(text, Language::Qasm).unwrap_or_default();
+            canonical(&read(header), &read(body)) == written
+        })
     }
 
     /// An angle expression, as label text.
@@ -285,6 +407,14 @@ impl Parser {
         for (index, token) in tokens.iter().enumerate() {
             let called = tokens.get(index + 1).is_some_and(|next| next.is("("));
             let constant = ["pi", "π", "tau", "τ", "euler", "ℇ"].contains(&token.text.as_str());
+            let function = [
+                "sin", "cos", "tan", "exp", "ln", "log", "sqrt", "arcsin", "arccos", "arctan", "asin", "acos", "atan",
+                "pow", "mod",
+            ];
+            if token.kind == Kind::Word && called && !function.contains(&token.text.as_str()) {
+                let name = short(&token.text);
+                notes.add(line, format!("\"{name}(..)\" is not a known function; it is kept as written in the label."));
+            }
             if token.kind == Kind::Word && !called && !constant {
                 notes.add(line, format!("\"{}\" has no value here; it is kept as a symbol in the label.", short(&token.text)));
             }

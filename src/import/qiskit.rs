@@ -32,6 +32,7 @@ const READ_ONLY: &[&str] = &[
     "draw", "depth", "size", "width", "count_ops", "num_qubits", "num_clbits", "num_nonlocal_gates", "qubits",
     "clbits", "name", "copy", "decompose", "inverse", "to_gate", "to_instruction", "find_bit", "parameters",
     "num_parameters", "assign_parameters", "reverse_bits", "global_phase", "layout", "metadata", "control", "power",
+    "qasm",
 ];
 
 /// Of those, the ones that return another circuit.
@@ -44,7 +45,7 @@ const SIMULATOR: &[&str] = &["save_statevector", "save_unitary", "save_density_m
 const READERS: &[&str] = &[
     "print", "display", "transpile", "Statevector", "Operator", "DensityMatrix", "from_instruction", "from_circuit",
     "run", "circuit_drawer", "dumps", "dump", "len", "str", "repr", "execute", "get_counts", "get_statevector",
-    "get_unitary", "get_memory",
+    "get_unitary", "get_memory", "evolve", "circuit_to_dag",
 ];
 
 /// Methods, besides the gates, that add to a circuit.
@@ -64,9 +65,11 @@ const FUNCTIONS: &[&str] = &[
 enum Binding {
     Integer(i64),
     /// An expression, already bracketed where it needs to be.
-    Expression(String),
-    /// A named parameter with no value.
-    Symbol,
+    Expression(String, Vec<String>),
+    /// A parameter with no value, as its label.
+    Symbol(String),
+    /// A list of numbers or angles that nothing has changed since.
+    List(Vec<Binding>),
     /// Something this reader cannot work out.
     Unknown,
 }
@@ -92,6 +95,8 @@ struct Script {
     variables: HashMap<String, Binding>,
     /// Names of other circuits made from this one.
     derived: HashSet<String>,
+    /// Each parameter label and the parameter it stands for.
+    parameters: HashMap<String, String>,
     qubits: usize,
     bits: usize,
     ops: Vec<Op>,
@@ -238,6 +243,46 @@ pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportEr
     Ok(Program { qubits: script.qubits, bits: script.bits, ops: script.ops })
 }
 
+/// Whether the call opening at `open` has exactly one argument, not unpacked.
+fn only_argument(statement: &[Token], open: usize) -> bool {
+    let inner = statement.get(open).filter(|token| token.is("(")).and_then(|_| {
+        statement.get(open + 1..closing(statement, open)?)
+    });
+    inner.is_some_and(|inner| {
+        matches!(arguments(inner).as_slice(), [part] if part.first().is_some_and(|t| !t.is("*") && !t.is("**")))
+    })
+}
+
+/// The expressions between the braces of a string.
+fn interpolations(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // `{{` is a brace to print.
+            '{' if depth == 0 && chars.peek() == Some(&'{') => {
+                chars.next();
+                continue;
+            }
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => continue,
+            _ => {}
+        }
+        match (c, depth) {
+            ('{', 1) => {}
+            ('}', 0) => found.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        found.push(current);
+    }
+    found
+}
+
 /// Whether `name` adds something to a circuit.
 fn builds(name: &str) -> bool {
     gates::is_standard(name) || BUILDERS.contains(&name)
@@ -315,18 +360,10 @@ impl Script {
         if let Some(token) = statement.iter().find(|t| t.kind == Kind::Word && dynamic.contains(&t.text.as_str())) {
             return Err(refused(token.line, &format!("\"{}\"", token.text)));
         }
+        self.taint(statement);
         // An f-string runs what is between its braces.
-        if let Some(circuit) = &self.circuit {
-            let opening = format!("{{{circuit}.");
-            for token in statement.iter().filter(|token| token.kind == Kind::Str) {
-                let runs = token.text.split(&opening).skip(1).any(|rest| {
-                    let method: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    !READ_ONLY.contains(&method.as_str())
-                });
-                if runs {
-                    return Err(refused(token.line, "Using the circuit inside a string"));
-                }
-            }
+        for token in statement.iter().filter(|token| token.kind == Kind::Str) {
+            self.interpolated(&token.text, token.line, 0)?;
         }
         if statement.iter().all(|token| token.kind == Kind::Str) || first.is_word("pass") {
             return Ok(());
@@ -373,15 +410,35 @@ impl Script {
 
         let plain = assigned.iter().all(|&index| statement[index].is("="));
         if plain && assigned.len() > 1 {
-            // `a = b = value`.
+            // `a = b = value`: the value is worked out once, for every name.
+            let builds = |t: &Token| t.kind == Kind::Word && (t.text.ends_with("Register") || t.text == "QuantumCircuit");
+            if value.iter().any(builds) {
+                return Err(refused(line, "This chained assignment"));
+            }
+            let mut names = Vec::new();
             let mut start = 0;
             for &index in &assigned {
                 let [name] = &statement[start..index] else { return Err(refused(line, "This chained assignment")) };
-                if name.kind != Kind::Word || value.iter().any(|t| t.kind == Kind::Word && t.text.ends_with("Register")) {
+                if name.kind != Kind::Word {
                     return Err(refused(line, "This chained assignment"));
                 }
-                self.assign(&name.text, value, line, notes)?;
+                names.push(name.text.as_str());
                 start = index + 1;
+            }
+            let Some(&first) = names.first() else { return Ok(()) };
+            // One list under two names could be changed through either.
+            let binding = match self.binding(first, value, line) {
+                Binding::List(_) => Binding::Unknown,
+                binding => binding,
+            };
+            let derived = self.is_derived(value);
+            self.other(value)?;
+            for name in names {
+                self.rebind(name, line)?;
+                if derived {
+                    self.derived.insert(name.to_string());
+                }
+                self.variables.insert(name.to_string(), binding.clone());
             }
             return Ok(());
         }
@@ -394,7 +451,20 @@ impl Script {
         let (names, values) = (arguments(target), arguments(value));
         let simple_names = names.iter().all(|name| matches!(name, [token] if token.kind == Kind::Word));
         if plain && simple_names && names.len() > 1 && names.len() == values.len() {
-            let bindings: Vec<Binding> = values.iter().map(|value| self.binding(value, line)).collect();
+            // `q, c = QuantumRegister(2), ClassicalRegister(2)`.
+            let register = |value: &&[Token]| whole_call(value).is_some_and(|(call, _)| call.ends_with("Register"));
+            if values.iter().all(register) {
+                for (name, value) in names.iter().zip(&values) {
+                    let [name] = name else { continue };
+                    self.assign(&name.text, value, line, notes)?;
+                }
+                return Ok(());
+            }
+            let mut bindings = Vec::new();
+            for (name, value) in names.iter().zip(&values) {
+                let [name] = name else { continue };
+                bindings.push(self.binding(&name.text, value, line));
+            }
             for ((name, value), binding) in names.iter().zip(&values).zip(bindings) {
                 let [name] = name else { continue };
                 self.rebind(&name.text, line)?;
@@ -402,6 +472,27 @@ impl Script {
                 self.variables.insert(name.text.clone(), binding);
             }
             return Ok(());
+        }
+
+        // `a += b` and the like, on a name whose value is known.
+        if let ([name], [index]) = (target, assigned.as_slice()) {
+            let operator = statement[*index].text.strip_suffix('=').filter(|op| ["+", "-", "*"].contains(op));
+            let known = matches!(
+                self.variables.get(&name.text),
+                Some(Binding::Integer(_) | Binding::Expression(..) | Binding::Symbol(_))
+            );
+            if let Some(operator) = operator.filter(|_| known && !value.is_empty()) {
+                let punct = |text: &str| Token { kind: Kind::Punct, text: text.to_string(), ..name.clone() };
+                let mut whole = vec![name.clone(), punct(operator)];
+                if value.len() > 1 {
+                    whole.push(punct("("));
+                    whole.extend_from_slice(value);
+                    whole.push(punct(")"));
+                } else {
+                    whole.extend_from_slice(value);
+                }
+                return self.assign(&name.text, &whole, line, notes);
+            }
         }
 
         let touches = |token: &Token| {
@@ -416,7 +507,7 @@ impl Script {
             };
             match attribute {
                 "global_phase" if plain => notes.add(line, "Global phase is ignored."),
-                "name" if plain => {}
+                "name" | "metadata" if plain => {}
                 _ => return Err(refused(line, "Changing the circuit this way")),
             }
             return self.other(value);
@@ -427,6 +518,83 @@ impl Script {
         }
         self.other(target)?;
         self.other(value)
+    }
+
+    /// Hold what a string would run to the rules for any other statement.
+    fn interpolated(&self, text: &str, line: usize, depth: usize) -> Result<(), ImportError> {
+        let Some(circuit) = &self.circuit else { return Ok(()) };
+        let refuse = || refused(line, "Using the circuit inside a string");
+        for expression in interpolations(text) {
+            if !expression.contains(circuit.as_str()) {
+                continue;
+            }
+            let tokens = lex(&expression, Language::Python).map_err(|_| refuse())?;
+            for token in tokens.iter().filter(|token| token.kind == Kind::Str) {
+                if depth >= 2 {
+                    return Err(refuse());
+                }
+                self.interpolated(&token.text, line, depth + 1)?;
+            }
+            let ours = |token: &&Token| token.kind == Kind::Word && &token.text == circuit;
+            // `{qc}`, `{qc!r}` and the like only show it.
+            let shown = tokens.first().is_some_and(|token| ours(&token))
+                && tokens.get(1).is_none_or(|t| t.kind == Kind::Newline || t.is(":") || t.is("!") || t.is("="))
+                && !tokens.iter().skip(1).any(|token| ours(&token));
+            if !shown && tokens.iter().any(|token| ours(&token)) {
+                self.other(&tokens).map_err(|_| refuse())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget every list that a statement might change or give another name.
+    /// Reading one is indexing it, passing it to the circuit, or `len`.
+    fn taint(&mut self, statement: &[Token]) {
+        if !self.variables.values().any(|binding| matches!(binding, Binding::List(_))) || statement.len() == 1 {
+            return;
+        }
+        let circuit_call = self.circuit.as_ref().is_some_and(|circuit| {
+            statement.first().is_some_and(|token| &token.text == circuit)
+                && statement.get(1).is_some_and(|token| token.is("."))
+                && assignments(statement).is_empty()
+        });
+        let mut calls: Vec<Option<&str>> = Vec::new();
+        let mut changed = Vec::new();
+        for (index, token) in statement.iter().enumerate() {
+            let before = index.checked_sub(1).and_then(|before| statement.get(before));
+            if token.is("(") {
+                calls.push(before.filter(|name| name.kind == Kind::Word).map(|name| name.text.as_str()));
+            } else if token.is("[") || token.is("{") {
+                calls.push(calls.last().copied().flatten());
+            } else if token.is(")") || token.is("]") || token.is("}") {
+                calls.pop();
+            }
+            if token.kind == Kind::Str {
+                for expression in interpolations(&token.text) {
+                    let words = lex(&expression, Language::Python).unwrap_or_default();
+                    changed.extend(words.into_iter().map(|word| word.text));
+                }
+            }
+            if token.kind != Kind::Word || !matches!(self.variables.get(&token.text), Some(Binding::List(_))) {
+                continue;
+            }
+            let next = statement.get(index + 1);
+            let indexed = next.is_some_and(|next| next.is("["));
+            let attribute = next.is_some_and(|next| next.is("."));
+            let passed = before.is_some_and(|t| t.is("(") || t.is(",") || t.is("[") || t.is("="))
+                && match calls.last().copied().flatten() {
+                    Some("len" | "print") => true,
+                    _ => circuit_call && !calls.is_empty(),
+                };
+            if attribute || !(indexed || passed) {
+                changed.push(token.text.clone());
+            }
+        }
+        for name in changed {
+            if let Some(binding @ Binding::List(_)) = self.variables.get_mut(&name) {
+                *binding = Binding::Unknown;
+            }
+        }
     }
 
     /// A name is about to be given a new meaning.
@@ -522,21 +690,48 @@ impl Script {
                 continue;
             }
             let mut value = token.clone();
+            // An element of a list: `angles[0]`.
+            if matches!(self.variables.get(&token.text), Some(Binding::List(_))) {
+                let (element, after) = self.item(tokens, index - 1).ok_or_else(|| {
+                    ImportError::at(line, format!("The value of \"{}\" cannot be worked out.", short(&token.text)))
+                })?;
+                match element {
+                    Binding::Integer(number) => {
+                        value.text = if *number < 0 { format!("({number})") } else { number.to_string() };
+                    }
+                    Binding::Expression(text, names) => {
+                        value.text.clone_from(text);
+                        symbols.extend_from_slice(names);
+                    }
+                    _ => return Err(ImportError::at(line, "This angle is not a plain expression.")),
+                }
+                value.kind = Kind::Number;
+                out.push(value);
+                index = after;
+                if out.iter().map(|token| token.text.len()).sum::<usize>() > MAX_EXPRESSION_CHARS {
+                    return Err(too_long());
+                }
+                continue;
+            }
             let constant = ["pi", "tau", "e"].contains(&token.text.as_str());
             match self.variables.get(&token.text) {
                 Some(&Binding::Integer(number)) => {
                     value.kind = Kind::Number;
                     value.text = if number < 0 { format!("({number})") } else { number.to_string() };
                 }
-                Some(Binding::Expression(text)) => {
+                Some(Binding::Expression(text, names)) => {
                     value.kind = Kind::Number;
                     value.text.clone_from(text);
+                    symbols.extend_from_slice(names);
                 }
-                Some(Binding::Unknown) => {
+                Some(Binding::Unknown | Binding::List(_)) => {
                     let name = short(&token.text);
                     return Err(ImportError::at(line, format!("The value of \"{name}\" cannot be worked out.")));
                 }
-                Some(Binding::Symbol) => symbols.push(short(&token.text)),
+                Some(Binding::Symbol(name)) => {
+                    value.text.clone_from(name);
+                    symbols.push(name.clone());
+                }
                 None if constant => {}
                 None => symbols.push(short(&token.text)),
             }
@@ -546,7 +741,7 @@ impl Script {
             }
         }
         // A name on its own needs no brackets around its value.
-        if let ([_], [value]) = (tokens, out.as_mut_slice()) {
+        if let ([_] | [_, _, .., _], [value]) = (tokens, out.as_mut_slice()) {
             if let Some(inner) = value.text.strip_prefix('(').and_then(|text| text.strip_suffix(')')) {
                 value.text = inner.to_string();
             }
@@ -554,21 +749,83 @@ impl Script {
         angle_text(&out, line)
     }
 
+    /// The element `tokens[at..]` takes from a list, `list[i]`, and where the
+    /// expression after it starts.
+    fn item(&self, tokens: &[Token], at: usize) -> Option<(&Binding, usize)> {
+        let Some(Binding::List(items)) = self.variables.get(&tokens.get(at)?.text) else { return None };
+        if !tokens.get(at + 1)?.is("[") {
+            return None;
+        }
+        let close = closing(tokens, at + 1)?;
+        let inner = tokens.get(at + 2..close)?;
+        // Indices are numbers or simple names, so this does not recurse far.
+        if inner.iter().any(|token| token.is("[")) {
+            return None;
+        }
+        let index = self.integer(inner)?;
+        let index = if index < 0 { index.checked_add(i64::try_from(items.len()).ok()?)? } else { index };
+        Some((items.get(usize::try_from(index).ok()?)?, close + 1))
+    }
+
     /// What `name = value` leaves in `name`.
-    fn binding(&self, value: &[Token], line: usize) -> Binding {
+    fn binding(&mut self, name: &str, value: &[Token], line: usize) -> Binding {
+        if let [open, inner @ .., close] = value {
+            if open.is("[") && close.is("]") && closing(value, 0) == Some(value.len() - 1) {
+                let parts = arguments(inner);
+                if parts.len() > MAX_BITS {
+                    return Binding::Unknown;
+                }
+                let items: Vec<Binding> = parts.iter().map(|part| self.number(part, line)).collect();
+                let known = items.iter().all(|item| !matches!(item, Binding::Unknown));
+                return if known { Binding::List(items) } else { Binding::Unknown };
+            }
+        }
+        if let Some((call, inner)) = whole_call(value) {
+            if call == "Parameter" {
+                return self.parameter(name, inner);
+            }
+        }
+        self.number(value, line)
+    }
+
+    /// The value of an expression that is a number or an angle.
+    fn number(&self, value: &[Token], line: usize) -> Binding {
         if let Some(number) = self.integer(value) {
             return Binding::Integer(number);
         }
-        if whole_call(value).is_some_and(|(call, _)| call == "Parameter") {
-            return Binding::Symbol;
-        }
-        match self.angle(value, line, &mut Vec::new()) {
+        let mut symbols = Vec::new();
+        match self.angle(value, line, &mut symbols) {
             Ok(text) => {
                 let atom = text.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_');
-                Binding::Expression(if atom { text } else { format!("({text})") })
+                Binding::Expression(if atom { text } else { format!("({text})") }, symbols)
             }
             Err(_) => Binding::Unknown,
         }
+    }
+
+    /// `Parameter("a")`, shown by its own name where that can be a label and by
+    /// the variable's where it cannot.
+    fn parameter(&mut self, variable: &str, inner: &[Token]) -> Binding {
+        let own = match arguments(inner).first() {
+            Some([text]) if text.kind == Kind::Str => text.text.clone(),
+            Some([word, equals, text]) if word.is_word("name") && equals.is("=") && text.kind == Kind::Str => {
+                text.text.clone()
+            }
+            _ => return Binding::Unknown,
+        };
+        // Such a name would read as the constant or the function.
+        if ["pi", "tau", "e"].contains(&own.as_str()) || FUNCTIONS.contains(&own.as_str()) {
+            return Binding::Unknown;
+        }
+        let plain = own.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && own.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && own.chars().count() <= 40;
+        let label = if plain { own.clone() } else { short(variable) };
+        // Two parameters must not look like one.
+        if *self.parameters.entry(label.clone()).or_insert_with(|| own.clone()) != own {
+            return Binding::Unknown;
+        }
+        Binding::Symbol(label)
     }
 
     /// Whether `value` is another circuit made from this one.
@@ -590,7 +847,14 @@ impl Script {
         for (index, token) in statement.iter().enumerate() {
             if token.is("(") {
                 let name = index.checked_sub(1).and_then(|before| statement.get(before));
-                calls.push(name.filter(|name| name.kind == Kind::Word).map(|name| name.text.as_str()));
+                // A tuple's bracket stays within the call around it.
+                calls.push(match name {
+                    Some(name) if name.kind == Kind::Word => Some(name.text.as_str()),
+                    Some(before) if before.is("(") || before.is("[") || before.is(",") => {
+                        calls.last().copied().flatten()
+                    }
+                    _ => None,
+                });
                 continue;
             }
             if token.is("[") || token.is("{") {
@@ -612,6 +876,8 @@ impl Script {
                     Some("qubits" | "clbits" | "parameters" | "metadata" | "layout") => {
                         !statement.get(index + 3).is_some_and(|next| next.is("."))
                     }
+                    // It can change the circuit when told to work in place.
+                    Some("assign_parameters") => only_argument(statement, index + 3),
                     Some(method) => READ_ONLY.contains(&method),
                     None => calls.last().copied().flatten().is_some_and(|call| READERS.contains(&call)),
                 };
@@ -621,7 +887,13 @@ impl Script {
             } else if self.derived.contains(&token.text) {
                 if method.is_some_and(|method| !READ_ONLY.contains(&method) && !SIMULATOR.contains(&method)) {
                     let name = short(&token.text);
-                    return Err(refused(token.line, &format!("Changing \"{name}\", another circuit,")));
+                    return Err(ImportError::at(
+                        token.line,
+                        format!(
+                            "Changing \"{name}\", another circuit, is not supported. To import \"{name}\", run \
+                             `qiskit.qasm3.dumps({name})` and import its output."
+                        ),
+                    ));
                 }
             } else if self.circuit.is_some() && token.text != "sys" {
                 let called = statement.get(index + 3).is_some_and(|next| next.is("("));
@@ -636,7 +908,7 @@ impl Script {
 
     fn assign(&mut self, name: &str, value: &[Token], line: usize, notes: &mut Notes) -> Result<(), ImportError> {
         // Read before the old value goes: `theta = 2 * theta`.
-        let binding = self.binding(value, line);
+        let binding = self.binding(name, value, line);
         let derived = self.is_derived(value);
         self.rebind(name, line)?;
         let register = |kind: &str| match kind {
@@ -752,10 +1024,43 @@ impl Script {
                 };
                 i64::try_from(count).ok()
             }
+            Kind::Word if token.text == "len" && !self.variables.contains_key("len") => {
+                tokens.get(*at).filter(|token| token.is("("))?;
+                let close = closing(tokens, *at)?;
+                let length = self.length(tokens.get(*at + 1..close)?)?;
+                *at = close + 1;
+                i64::try_from(length).ok()
+            }
             Kind::Word => match self.variables.get(&token.text) {
                 Some(&Binding::Integer(number)) => Some(number),
+                Some(Binding::List(_)) => {
+                    let (element, after) = self.item(tokens, *at - 1)?;
+                    *at = after;
+                    match element {
+                        &Binding::Integer(number) => Some(number),
+                        _ => None,
+                    }
+                }
                 _ => None,
             },
+            _ => None,
+        }
+    }
+
+    /// What `len(..)` of a register, a list or the circuit's wires gives.
+    fn length(&self, tokens: &[Token]) -> Option<usize> {
+        match tokens {
+            [name] => match self.variables.get(&name.text) {
+                Some(Binding::List(items)) => Some(items.len()),
+                _ => self.registers.get(&name.text).map(|register| register.size),
+            },
+            [circuit, dot, all] if Some(&circuit.text) == self.circuit.as_ref() && dot.is(".") => {
+                match all.text.as_str() {
+                    "qubits" => Some(self.qubits),
+                    "clbits" => Some(self.bits),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -886,7 +1191,12 @@ impl Script {
             {
                 match rest {
                     [] => Ok((0..count).collect()),
-                    [open, inner @ .., close] if open.is("[") && close.is("]") => Ok(vec![index(inner, count)?]),
+                    [open, inner @ .., close] if open.is("[") && close.is("]") => {
+                        match self.slice(inner, count) {
+                            Some(wires) => wires.ok_or_else(bad),
+                            None => Ok(vec![index(inner, count)?]),
+                        }
+                    }
                     _ => Err(bad()),
                 }
             }
@@ -894,12 +1204,68 @@ impl Script {
                 let register = self.register(&name.text, quantum).ok_or_else(bad)?;
                 Ok((register.offset..register.offset + register.size).collect())
             }
-            [name, open, inner @ .., close] if open.is("[") && close.is("]") => {
+            [name] if matches!(self.variables.get(&name.text), Some(Binding::List(_))) => {
+                let Some(Binding::List(items)) = self.variables.get(&name.text) else { return Err(bad()) };
+                let numbers = items.iter().map(|item| match item {
+                    &Binding::Integer(value) => {
+                        let value = if value < 0 { value.checked_add(count as i64) } else { Some(value) };
+                        value.and_then(|i| usize::try_from(i).ok()).filter(|&i| i < count).ok_or_else(outside)
+                    }
+                    _ => Err(bad()),
+                });
+                numbers.collect()
+            }
+            [name, open, inner @ .., close]
+                if open.is("[") && close.is("]") && self.register(&name.text, quantum).is_some() =>
+            {
                 let register = self.register(&name.text, quantum).ok_or_else(bad)?;
+                if let Some(wires) = self.slice(inner, register.size) {
+                    let wires = wires.ok_or_else(bad)?;
+                    return Ok(wires.into_iter().map(|wire| register.offset + wire).collect());
+                }
                 Ok(vec![register.offset + index(inner, register.size)?])
             }
             _ => Ok(vec![index(tokens, count)?]),
         }
+    }
+
+    /// The positions `start:stop:step` takes from `size` items, as Python
+    /// does. `None` when this is not a slice, `Some(None)` when it cannot be
+    /// worked out.
+    fn slice(&self, tokens: &[Token], size: usize) -> Option<Option<Vec<usize>>> {
+        let parts: Vec<&[Token]> = tokens.split(|token| token.is(":")).collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        Some((|| {
+            let bound = |part: Option<&&[Token]>| match part {
+                Some(part) if !part.is_empty() => self.integer(part).map(Some),
+                _ => Some(None),
+            };
+            if parts.len() > 3 {
+                return None;
+            }
+            let size = i64::try_from(size).ok()?;
+            let step = bound(parts.get(2))?.unwrap_or(1);
+            if step == 0 {
+                return None;
+            }
+            let (low, high) = if step > 0 { (0, size) } else { (-1, size - 1) };
+            let clamp = |value: i64| {
+                let value = if value < 0 { value.saturating_add(size) } else { value };
+                value.clamp(low, high)
+            };
+            let start = bound(parts.first())?.map_or(if step > 0 { low } else { high }, clamp);
+            let stop = bound(parts.get(1))?.map_or(if step > 0 { high } else { low }, clamp);
+            let mut wires = Vec::new();
+            let mut value = start;
+            while if step > 0 { value < stop } else { value > stop } {
+                wires.push(usize::try_from(value).ok()?);
+                let Some(next) = value.checked_add(step) else { break };
+                value = next;
+            }
+            Some(wires)
+        })())
     }
 
     fn push(&mut self, op: Op) -> Result<(), ImportError> {

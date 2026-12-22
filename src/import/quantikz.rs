@@ -34,21 +34,21 @@ const CELL_COMMANDS: [&str; 26] = [
 ];
 
 /// The commands a wire label written without `\lstick` may use.
-const LABEL_COMMANDS: [&str; 66] = [
+const LABEL_COMMANDS: [&str; 69] = [
     "ket", "bra", "braket", "ketbra", "text", "textrm", "textbf", "textit", "textsf", "mathrm", "mathbf", "mathit",
     "mathsf", "mathcal", "boldsymbol", "ensuremath", "operatorname", "lvert", "rvert", "vert", "langle", "rangle",
     "left", "right", "big", "Big", "frac", "tfrac", "sqrt", "otimes", "oplus", "prime", "dagger", "pm", "mp", "cdot",
     "dots", "ldots", "cdots", "vdots", "alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "theta", "lambda",
     "mu", "nu", "xi", "pi", "rho", "sigma", "tau", "phi", "varphi", "chi", "psi", "omega", "eta", "Phi", "Psi",
-    "Theta", "Omega", "Delta",
+    "Theta", "Omega", "Delta", "hat", "bar", "Ket",
 ];
 
 /// Option keys that only change how something looks.
-const COSMETIC: [&str; 34] = [
+const COSMETIC: [&str; 35] = [
     "style", "disable auto height", "fill", "draw", "color", "font", "inner sep", "inner xsep", "inner ysep",
     "minimum width", "minimum height", "minimum size", "line width", "thin", "thick", "very thick", "ultra thick",
     "dashed", "dotted", "densely dashed", "densely dotted", "solid", "rounded corners", "rotate", "scale",
-    "text width", "align", "xshift", "yshift", "opacity", "text", "label style", "label position", "braces",
+    "text width", "align", "xshift", "yshift", "opacity", "text", "label style", "label position", "braces", "brackets",
 ];
 
 const COLOURS: [&str; 16] = [
@@ -165,6 +165,14 @@ fn commands(cell: &RawCell) -> Result<Option<Vec<Command>>, ImportError> {
         if c.is_whitespace() || c == '~' {
             at += 1;
             continue;
+        }
+        // An empty group typesets nothing.
+        if c == '{' {
+            let next = at + 1 + text[at + 1..].iter().take_while(|c| c.is_whitespace()).count();
+            if text.get(next) == Some(&'}') {
+                at = next + 1;
+                continue;
+            }
         }
         if c != '\\' {
             return Ok(None);
@@ -445,7 +453,13 @@ fn label(source: &str, text_mode: bool, line: usize) -> Result<(String, bool), I
         }
         escaped = c == '\\' && !escaped;
     }
-    Ok((if latex { maths } else { text.to_string() }, latex))
+    // Spaces between math shifts are not part of the label.
+    let mut maths = maths.trim_start();
+    let trimmed = maths.trim_end();
+    if trimmed.chars().rev().take_while(|&c| c == '\\').count() % 2 == 0 {
+        maths = trimmed;
+    }
+    Ok((if latex { maths } else { text }.to_string(), latex))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -457,8 +471,7 @@ enum Wire {
 
 /// What a cell puts on the circuit.
 enum Item {
-    /// A box over this many wires.
-    /// A `\gate` box, or with `phase` set a `\phase` dot.
+    /// A `\gate` box over this many wires.
     Gate { wires: usize, label: String, latex: bool },
     Control { offset: Option<isize>, open: bool, classical: bool },
     Target,
@@ -493,7 +506,16 @@ fn offset(text: &str, line: usize) -> Result<isize, ImportError> {
 
 fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<Cell, ImportError> {
     let mut cell = Cell { line, item: None, switch: None, route: None, arrow: None, connector_label: None, reset_hidden: false, spanning: false };
-    for command in commands {
+    for mut command in commands {
+        // `\gate[wires][width][height]`: the sizes are only looks.
+        if command.name == "gate" && command.options.iter().skip(1).take(2).any(|option| is_length(option)) {
+            let mut index = 0;
+            command.options.retain(|option| {
+                index += 1;
+                !(2..=3).contains(&index) || !is_length(option)
+            });
+            notes.add(line, "Styling is ignored.");
+        }
         let name = command.name.as_str();
         let set = |cell: &mut Cell, item: Item| match cell.item.replace(item) {
             None => Ok(()),
@@ -504,13 +526,16 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
             "gate" | "phase" | "ctrl" | "octrl" | "swap" | "lstick" | "rstick" | "setwiretype" | "meter" | "measure"
             | "meterD" | "measureD" | "qwbundle" | "cwbend" | "vcw" | "control" | "ocontrol" | "targ" | "targX" => 1,
             "wire" => 1,
-            name if DECORATION.contains(&name) => usize::MAX,
+            "slice" | "gategroup" | "ghost" | "hphantom" | "vphantom" | "phantom" | "hspace" | "vspace" | "noalign" => 1,
+            name if DECORATION.contains(&name) => 0,
             "arrow" => 0,
             "qw" | "cw" => 0,
             _ => usize::MAX,
         };
         let empty_only = matches!(name, "control" | "ocontrol" | "targ" | "targX");
-        if command.arguments.len() > takes || empty_only && !command.argument().is_empty() {
+        // An empty `{}` after a command adds nothing.
+        let extra = command.arguments.iter().skip(takes).any(|argument| !argument.trim().is_empty());
+        if extra || empty_only && !command.argument().is_empty() {
             return Err(ImportError::at(line, format!("\"\\{}\" has an argument that is not supported.", short(name))));
         }
         match name {
@@ -580,7 +605,13 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
                 let text = command.argument().replace(['$', ' ', '{', '}'], "");
                 // `m`, `M_1` and the like name the outcome; `Z` is the usual basis.
                 let outcome = text.split('_').next().is_some_and(|head| head.len() == 1 && (head == "M" || head.chars().all(|c| ('a'..='w').contains(&c))));
-                if !(text.is_empty() || text == "Z" || outcome && text.len() <= 5) {
+                // A subscript may name the basis: X, Y or a product of Paulis.
+                let basis = text.split('_').skip(1).any(|part| {
+                    let part = part.to_ascii_uppercase();
+                    let pauli = !part.is_empty() && part.chars().all(|c| "IXYZ".contains(c));
+                    part == "X" || part == "Y" || pauli && part.len() > 1 && part.contains(['X', 'Y', 'Z'])
+                });
+                if !(text.is_empty() || text == "Z" || text == "0/1" || outcome && !basis && text.len() <= 5) {
                     return Err(ImportError::at(line, "A measurement in another basis or with a setting is not supported."));
                 }
                 if name != "meter" || !text.is_empty() {
@@ -657,6 +688,12 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
     Ok(cell)
 }
 
+/// `row 2/.style` and the like.
+fn is_row_style(key: &str) -> bool {
+    let number = key.strip_prefix("row ").and_then(|rest| rest.strip_suffix("/.style"));
+    number.is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// The environment's options; returns the initial wire types.
 fn environment_options(options: &str, line: usize, notes: &mut Notes) -> Result<Vec<Wire>, ImportError> {
     let mut types = Vec::new();
@@ -666,7 +703,8 @@ fn environment_options(options: &str, line: usize, notes: &mut Notes) -> Result<
         "remember picture", "background color", "color", "draw", "fill", "thick", "line width", "between origins",
         "classical gap", "nodes", "cells", "every gate/.style", "every gate/.append style", "gate style",
         "every label/.style", "every label/.append style", "slice style", "label style", "slice all",
-        "remove end slices", "slice titles", "slice label style", "every slice",
+        "remove end slices", "slice titles", "slice label style", "every slice", "transparent", "operator/.style",
+        "operator/.append style",
     ];
     for (key, value) in split_options(options) {
         if key == "wire types" {
@@ -683,7 +721,10 @@ fn environment_options(options: &str, line: usize, notes: &mut Notes) -> Result<
                     _ => return Err(ImportError::at(line, "This wire type is not supported.")),
                 });
             }
-        } else if layout.contains(&key.as_str()) && !value.contains("open") && !value.contains('"') {
+        } else if (layout.contains(&key.as_str()) || is_row_style(&key) && !value.contains("white"))
+            && !value.contains("open")
+            && !value.contains('"')
+        {
             notes.add(line, "Layout options of the environment are ignored.");
         } else {
             let what = short(&key);
@@ -738,7 +779,7 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, ours: bool, notes: &mut N
             let bare_label = column == 0
                 && !trimmed.is_empty()
                 && !starts_with_cell_command
-                && !trimmed.chars().all(|c| c == '~' || c.is_whitespace());
+                && !trimmed.replace("{}", "").chars().all(|c| c == '~' || c.is_whitespace());
             let cell = if bare_label && is_label(&trimmed) {
                 let (label, latex) = label(&trimmed, true, raw.line)?;
                 Cell {
@@ -1316,6 +1357,12 @@ impl Grid {
                 gate
             }
             (2, 0, 0, []) => GateOp::new(GateType::CZ, controls, ""),
+            // Boxes, as the other readers draw them; a box shows no open control.
+            (1, 0, 2, []) | (3, 0, 0, []) if open_controls.is_empty() => {
+                let name = if crosses.is_empty() { "ccz" } else { "cswap" };
+                controls.extend(crosses);
+                gates::gate(name, &[], controls, line, notes)?
+            }
             (1, 0, 0, &[(row, label, latex, is_gate)]) => {
                 controls.push(row);
                 // Only a `\gate` can stand for NOT or Z; `\phase` is a phase.

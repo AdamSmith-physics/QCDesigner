@@ -1216,11 +1216,11 @@ fn an_angle_has_the_value_its_name_holds_at_that_point() {
     let (found, _) = qiskit_gates("import numpy as np\nqc.rx(np.pi, 0)\nqc.ry(np.arccos(0.5), 0)");
     assert_eq!(found, ["0 Rx(pi) 0", "1 Ry(arccos(0.5)) 0"]);
     let (found, notes) = qiskit_gates("t = Parameter('theta')\nqc.rx(t, 0)\nqc.ry(2 * lam, 0)");
-    assert_eq!(found, ["0 Rx(t) 0", "1 Ry(2*lam) 0"]);
-    assert!(has_note(&notes, "\"t\" has no value") && has_note(&notes, "\"lam\" has no value"), "{notes:?}");
+    assert_eq!(found, ["0 Rx(theta) 0", "1 Ry(2*lam) 0"]);
+    assert!(has_note(&notes, "\"theta\" has no value") && has_note(&notes, "\"lam\" has no value"), "{notes:?}");
     for (body, line) in [
         ("theta = np.random.random()\nqc.rx(theta, 0)", 4),
-        ("theta = 1\ntheta += 1\nqc.rx(theta, 0)", 5),
+        ("theta = 1\ntheta /= 2\nqc.rx(theta, 0)", 5),
         ("from angles import theta\nqc.rx(theta, 0)", 4),
         ("theta = 1\nfrom angles import *\nqc.rx(theta, 0)", 5),
         ("qc.rx(2^3, 0)", 3),
@@ -1415,4 +1415,169 @@ fn a_control_chain_through_a_classical_wire() {
         let found = error(&source(first, middle, ""), Format::Quantikz);
         assert!(found.message.contains("classical wire 3"), "{middle}: {found}");
     }
+}
+
+#[test]
+fn a_chained_assignment_works_its_value_out_once() {
+    let (found, _) = qiskit_gates("n = 2\nn = m = n + 1\nqc.rz(m, 0)\nt = 0.5\nt = u = t*2\nqc.rx(u, 1)");
+    assert_eq!(found, ["0 Rz(3) 0", "0 Rx(0.5*2) 1"]);
+    // One list under two names could be changed through either.
+    qiskit_refused("a = b = [0, 1]\nb.reverse()\nqc.h(a)", 5, "qubit argument");
+}
+
+#[test]
+fn assigning_parameters_in_place_is_refused() {
+    for body in [
+        "qc.assign_parameters({t: 0.3}, inplace=True)",
+        "qc.assign_parameters({t: 0.3}, True)",
+        "qc.assign_parameters(**options)",
+        "bound = qc.assign_parameters({t: 0.3}, inplace=True)",
+        "f = qc.assign_parameters",
+        "print(f\"{qc.assign_parameters(v, inplace=True)}\")",
+    ] {
+        qiskit_refused(body, 3, "");
+    }
+    let (found, _) = qiskit_gates("qc.x(0)\nbound = qc.assign_parameters({t: 0.3})\nqc.assign_parameters([0.3])");
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn a_meter_labelled_with_another_basis_is_refused() {
+    for label in ["$M_X$", "$M_{XX}$", "M_Y", "M_{ZZ}", "m_x", "$M_{XZ}$"] {
+        error(&format!("\\begin{{quantikz}}\n\\qw & \\meter{{{label}}}\n\\end{{quantikz}}"), Format::Quantikz);
+    }
+    for label in ["m", "m_1", "M_1", "M_Z", "m_{ii}", "0/1"] {
+        let source = format!("\\begin{{quantikz}}\n\\qw & \\meter{{{label}}}\n\\end{{quantikz}}");
+        assert_eq!(gates(&source), ["0 M 0"], "{label}");
+    }
+}
+
+#[test]
+fn every_line_ending_ends_a_comment() {
+    for (source, format) in [
+        ("\\begin{quantikz}\n% first\n\\gate{H} & \\gate{X} % second\n\\end{quantikz}", Format::Quantikz),
+        ("OPENQASM 2.0;\n// first\nqreg q[1];\nh q[0]; // second\nx q[0];", Format::OpenQasm),
+        ("qc = QuantumCircuit(1)  # first\nqc.h(0)  # second\nqc.x(0)", Format::Qiskit),
+    ] {
+        for ending in ["\r", "\r\n"] {
+            let imported = ok(&source.replace('\n', ending), format);
+            assert_eq!(describe(&imported.document), ["0 H 0", "1 X 0"], "{ending:?} {source}");
+        }
+    }
+    assert_eq!(error("qreg q[1];\r// c\rfoo q[5];\r", Format::OpenQasm).line, Some(3));
+}
+
+#[test]
+fn parameters_are_known_by_their_own_names() {
+    let (found, notes) = qiskit_gates("t = Parameter('a')\nqc.rx(t, 0)\nt = Parameter('b')\nqc.rx(t, 0)\nh = t / 2\nqc.rz(h, 1)");
+    assert_eq!(found, ["0 Rx(a) 0", "0 Rz(b/2) 1", "1 Rx(b) 0"]);
+    assert!(has_note(&notes, "\"b\" has no value"), "{notes:?}");
+    // The note follows a symbol through a variable.
+    let (_, notes) = qiskit_gates("h = w / 2\nqc.rx(h, 0)");
+    assert!(has_note(&notes, "\"w\" has no value"), "{notes:?}");
+    let (found, _) = qiskit_gates("g = Parameter(r'$\\gamma$')\nqc.rx(g, 0)");
+    assert_eq!(found, ["0 Rx(g) 0"]);
+    qiskit_refused("g = Parameter('$a$')\nqc.rx(g, 0)\ng = Parameter('$b$')\nqc.rx(g, 0)", 6, "cannot be worked out");
+    qiskit_refused("g = Parameter('pi')\nqc.rx(g, 0)", 4, "cannot be worked out");
+}
+
+#[test]
+fn a_string_cannot_run_the_circuit() {
+    for body in [
+        "f'{ qc.x(0)}'",
+        "print(f'{(qc.x(0))}')",
+        "print(f'{str(qc.x(0))}')",
+        "print(f'{qc.x (0)}')",
+        "print(f'{1 if qc.x(0) else 2}')",
+        "print(f'{qc:{qc.x(0)}}')",
+        "print(f\"{f'{qc.x(0)}'}\")",
+        "print(f'{helper(qc)}')",
+    ] {
+        qiskit_refused(body, 3, "inside a string");
+    }
+    let (found, _) = qiskit_gates(
+        "qc.x(0)\nprint(f'{qc}')\nprint(f'{qc.depth():>5} {qc.num_qubits} {qc.count_ops()[\"x\"]} {qc!r} {{qc.x}}')\nprint(f\"{qc.draw(output='text')}\")",
+    );
+    assert_eq!(found, ["0 X 0"]);
+}
+
+#[test]
+fn decoration_takes_no_more_arguments_than_it_has() {
+    for cell in [r"\slice{a}{\gate{H}}", r"\quad{x}", r"\gategroup{a}{b}", r"\qw{x}"] {
+        error(&format!("\\begin{{quantikz}}\n\\qw & {cell}\n\\end{{quantikz}}"), Format::Quantikz);
+    }
+    assert_eq!(gates("\\begin{quantikz}\n\\gate{H}\\slice{a} & \\qw{} & {} & \\gate{X} \\quad{}\n\\end{quantikz}"), ["0 H 0", "3 X 0"]);
+    assert_eq!(gates("\\begin{quantikz}\n{} & \\gate{H}\n\\end{quantikz}"), ["0 H 0"]);
+    let imported = ok("\\begin{quantikz}\n{} & \\gate{H}\n\\end{quantikz}", Format::Quantikz);
+    assert_eq!(imported.document.wire_labels()[0].text, "");
+}
+
+#[test]
+fn an_interaction_gate_of_the_source_is_compared_with_the_standard_one() {
+    let program = |body: &str| format!("OPENQASM 2.0;\ninclude \"qelib1.inc\";\ngate rzz(t) a,b {{ {body} }}\nqreg q[2];\nrzz(0.3) q[0],q[1];\n");
+    assert_eq!(gates(&program("cx a,b; rz(t) b; cx a,b;")), ["0 RZZ(0.3) 0,1"]);
+    let own = ok(&program("cx a,b; rz(2*t) b; cx a,b;"), Format::OpenQasm);
+    assert_eq!(describe(&own.document), ["0 box(rzz(0.3)) 0,1"]);
+    assert!(has_note(&own.notes, "own gate"), "{:?}", own.notes);
+}
+
+#[test]
+fn copies_of_library_definitions_map_to_our_gates() {
+    let source = "OPENQASM 2.0;\ninclude \"./qelib1.inc\";\n\
+        gate u2(phi,lambda) q { U(pi/2,phi,lambda) q; }\ngate u1(l) q { U(0,0,l) q; }\n\
+        gate h a { u2(0,pi) a; }\ngate cz c,d { h d; cx c,d; h d; }\nqreg q[2];\nh q[0];\ncz q[0],q[1];\n";
+    assert_eq!(gates(source), ["0 H 0", "1 CZ 0,1"]);
+    // A body of its own, or a library body over a gate the source changed.
+    let own = "OPENQASM 2.0;\ngate u2(a,b) q { U(0,a,b) q; }\ngate h a { u2(0,pi) a; }\nqreg q[1];\nh q[0];\n";
+    assert!(has_note(&ok(own, Format::OpenQasm).notes, "own gate"));
+}
+
+#[test]
+fn an_unknown_function_in_an_angle_is_noted() {
+    let imported = ok("qubit q; rx(foo(2)) q; ry(sin(1)) q;", Format::OpenQasm);
+    assert!(has_note(&imported.notes, "\"foo(..)\""), "{:?}", imported.notes);
+    assert!(!has_note(&imported.notes, "\"sin(..)\""), "{:?}", imported.notes);
+}
+
+#[test]
+fn more_quantikz_spellings_are_read() {
+    let imported = ok(
+        "\\begin{quantikz}[transparent, operator/.append style={fill=red!20}, row 1/.style={color=blue}]\n\
+         \\lstick[wires=2,brackets=left]{$\\hat{a}\\bar{b}\\Ket{0}$} & \\gate[2][1.5cm][2cm]{U} \\\\\n & \n\\end{quantikz}",
+        Format::Quantikz,
+    );
+    assert_eq!(describe(&imported.document), ["0 box(U) 0,1"]);
+    assert!(has_note(&imported.notes, "Styling"), "{:?}", imported.notes);
+    error("\\begin{quantikz}[row 1/.style={nodes={fill=white}}]\n\\gate{H}\n\\end{quantikz}", Format::Quantikz);
+    let boxed = gates("\\begin{quantikz}\n\\ctrl{1} & \\ctrl{1} \\\\\n\\swap{1} & \\ctrl{1} \\\\\n\\targX{} & \\control{}\n\\end{quantikz}");
+    assert_eq!(boxed, ["0 box(CSWAP) 0,1,2", "1 box(CCZ) 0,1,2"]);
+    error("\\begin{quantikz}\n\\octrl{1} \\\\\n\\swap{1} \\\\\n\\targX{}\n\\end{quantikz}", Format::Quantikz);
+}
+
+#[test]
+fn more_qiskit_lines_are_read() {
+    let (found, _) = qiskit_gates(
+        "qc.x(0)\nsampler.run([(qc,)])\nestimator.run([(qc, obs)], shots=1)\nfinal = state.evolve(qc)\nprint(qc.qasm())\ndag = circuit_to_dag(qc)\nqc.metadata = {}",
+    );
+    assert_eq!(found, ["0 X 0"]);
+    qiskit_refused("things.add((qc,))", 3, "Using the circuit");
+    let registers = "from qiskit import QuantumCircuit\nq, c = QuantumRegister(3), ClassicalRegister(3)\nqc = QuantumCircuit(q, c)\n";
+    let source = format!("{registers}qc.h(q[1:])\nqc.x(q[::-2])\nqc.z(qc.qubits[:1])\nqc.measure(q[0:2], c[0:2])");
+    assert_eq!(gates(&source), ["0 X 0", "0 H 1", "0 H 2", "1 Z 0", "1 M/c 1", "1 X 2", "2 M/c 0"].map(String::from).as_slice());
+    let (found, _) = qiskit_gates("targets = [0, -1]\nangles = [0.1, pi/2]\nqc.h(targets)\nqc.rx(angles[1], targets[0])\nfor_each = len(targets)\nqc.ry(angles[0], for_each)");
+    assert_eq!(found, ["0 H 0", "0 H 2", "1 Rx(pi/2) 0", "1 Ry(0.1) 2"].map(String::from).as_slice());
+    let (found, _) = qiskit_gates("n = 1\nn += 1\nn *= 2\nn -= 3\nqc.x(n)\nt = pi\nt += 1\nqc.rz(t, 0)\nt *= 2\nqc.rz(t, 0)");
+    assert_eq!(found, ["0 Rz(pi+1) 0", "0 X 1", "1 Rz((pi+1)*2) 0"]);
+    // Anything that might change a list, or give it another name.
+    for change in ["a.pop()", "a.reverse()", "shuffle(a)", "b = a", "a[0] = 1", "a += [1]", "f(x=a)", "print(f'{a.pop()}')"] {
+        qiskit_refused(&format!("a = [0, 1]\n{change}\nqc.h(a)"), 5, "");
+    }
+    let copied = qiskit_error("other = qc.copy()\nother.x(0)");
+    assert!(copied.message.contains("qasm3.dumps(other)"), "{copied}");
+}
+
+#[test]
+fn spaces_between_math_shifts_are_not_part_of_a_label() {
+    let imported = ok("\\begin{quantikz}\n\\lstick{$ $ a} & \\gate{H}\n\\end{quantikz}", Format::Quantikz);
+    assert_eq!(imported.document.wire_labels()[0].text, "a");
 }

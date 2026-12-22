@@ -84,7 +84,7 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - Input is limited to 1 MiB and 5,000 gates. The editor copies and checks the whole circuit on each edit, so larger circuits would freeze it anyway. `MAX_ROWS` and `MAX_CELLS` also apply.
 - The builder places gates through the document's placement API with its per-placement wire-state check off (it is quadratic), and checks the finished document once.
 - A meter gets classical output (the editor's default) only when nothing later uses its qubit; otherwise the wire stays quantum.
-- A `gate` definition whose name is a standard gate (Qiskit writes these for `rzz` and others) is ignored with a note and the standard gate used, rather than a box.
+- A `gate` definition under a name Qiskit defines in its output is ignored with a note and the standard gate used; `rxx`, `ryy` and `rzz` only when the body is Qiskit's or `qelib1.inc`'s own.
 - `p`/`u1` have no editor gate: they are boxes labelled `P(..)`. `u`, `sx`, `cy`, `ch`, `crz`, `cswap` and similar are labelled boxes; a box does not show which operand is the control.
 - RXX, RYY and RZZ are labelled with the angle alone, which is what the Qiskit exporter reads.
 - `if` / `if_test` / `c_if` apply to single-qubit gates only, as the editor's conditions do.
@@ -93,17 +93,22 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - Our OpenQASM and Qiskit exports of a CZ with both ends open are `x`, one-open-end CZ, `x`. They import as those three gates, which are equivalent and export to the same text; they are not folded back into one CZ.
 - Qiskit's `qasm2.dumps`/`qasm3.dumps` write open controls as definitions named `cx_o0`, `ccx_o2` and so on. These are recognised only when the body is exactly the base gate (`cx`, `cz`, `cp`, `ccx`, `mcx`) between `x` on each open control; otherwise the call is a custom box.
 - Quantikz classical connectors: a result read by a `\wire`/`\vcw` from a meter or measured wire to a gate, or by a control (`\ctrl`, `\cwbend`) on a measured wire, gets a new classical wire at the bottom, with a note. Columns are widened where the new connectors need room. A target that is not a single-qubit gate, two connectors on one gate, or a wire that both was measured and receives another result is refused.
-- Qiskit indices and range arguments may use `+ - * //`, parentheses, literals (including `0b`, `0o`, `0x`), integer constants, `qc.num_qubits` and `qc.num_clbits`.
+- Qiskit indices and range arguments may use `+ - * //`, parentheses, literals (including `0b`, `0o`, `0x`), integer constants, `qc.num_qubits`, `qc.num_clbits` and `len(..)` of a register or list. Registers and `qc.qubits` may be sliced.
+- Qiskit lists of numbers or angles may be kept in a variable and used as qubits or indexed. Any use that could change the list or give it another name (a method, another function, `b = a`) makes it unknown.
+- A `Parameter` is labelled with its own name; if that is not a plain identifier, with the variable's. Two parameters that would get one label, or one named `pi`, `e`, `tau` or after a function, are refused where used.
+- `assign_parameters` on the circuit is accepted only with exactly one argument, since `inplace` changes the circuit.
+- A `\meter` subscript naming X, Y or a product of Paulis is another basis and is refused.
+- Line endings `\r\n` and `\r` are read as `\n`.
 
 ### What is accepted and what is refused
 
 The rule: a construct that affects the circuit and is not represented is refused with its line; a cosmetic one gets a note. Unknown commands, options and methods are refused.
 
-- Quantikz: each command has a list of the options it may carry. Labels on wires or connectors, `partial swap`, open phase dots, several-wire measurements and unknown environment options are refused. A measurement may be bare, `Z`, or name its outcome (`m`, `M_1`); other settings are refused. A first-column label without `\lstick` must be plain text or label maths.
+- Quantikz: each command has a list of the options it may carry. Labels on wires or connectors, `partial swap`, open phase dots, several-wire measurements and unknown environment options are refused. A measurement may be bare, `Z`, `0/1`, or name its outcome (`m`, `M_1`); other settings are refused. A first-column label without `\lstick` must be plain text or label maths.
 - Quantikz: `\ctrl` onto `\gate{X}` or `\gate{Z}` is CNOT or CZ; onto any other `\gate` it is a controlled phase, with a note saying it is drawn as a controlled box (no note for our own exporter's output). Onto `\phase` it is always a controlled phase. An empty `\phase{}` is a control dot.
-- Qiskit: everything on a `with ...if_test(..):` line is inside the block. Statements that only read the circuit are checked in full. Other circuits made from it (`copy`, `decompose`, `transpile` and so on) may only be read.
-- Qiskit angles take each variable's value at that point; `pi` may be shadowed. A `Parameter` or a name never assigned stays as a symbol, with a note. A value that cannot be worked out (an unknown function, an import, an augmented assignment) is refused where used. `^` is refused (also in OpenQASM 3, where it is exclusive or).
-- OpenQASM: a definition of a standard name stands for the standard gate only for the names Qiskit defines in its output (`rxx`, `ryy`, `rzz`, `rzx`, `sxdg`, `iswap`, `dcx`, `ecr`, `ccz`, `mcx`, `csx`, `cu3`, `c3x`, `c4x`); otherwise it is the source's own gate, a labelled box. A name defined twice is refused.
+- Qiskit: everything on a `with ...if_test(..):` line is inside the block. Statements that only read the circuit are checked in full, including those inside the braces of a string. Other circuits made from it (`copy`, `decompose`, `transpile` and so on) may only be read.
+- Qiskit angles take each variable's value at that point; `pi` may be shadowed. A `Parameter` or a name never assigned stays as a symbol, with a note. A value that cannot be worked out (an unknown function, an import, `/=`) is refused where used. `^` is refused (also in OpenQASM 3, where it is exclusive or).
+- OpenQASM: a definition of a standard name stands for the standard gate only for the names Qiskit defines in its output (`rxx`, `ryy`, `rzz`, `rzx`, `sxdg`, `iswap`, `dcx`, `ecr`, `ccz`, `mcx`, `csx`, `cu3`, `c3x`, `c4x`); or when it repeats `qelib1.inc`'s definition exactly (up to parameter and qubit names); otherwise it is the source's own gate, a labelled box. An unknown function in an angle is kept in the label, with a note. A name defined twice is refused.
 - A note says when code export would number a measurement's classical bit differently from the source.
 
 ### Golden file exceptions
@@ -119,7 +124,10 @@ Outer empty columns, the circuit name, fonts and figure settings; the difference
 ### Known limitations
 
 - Quantikz: `\vqw` and other vertical quantum wires are refused.
-- Qiskit: in indices and ranges, `/`, `**` and `len(..)` are refused; so are slices, loops, functions, `append`, `compose` and `remove_final_measurements`.
+- Qiskit: in indices and ranges, `/` and `**` are refused; so are loops, functions, `append`, `compose`, `remove_final_measurements`, slices of list variables, and `list.append` on a list of qubits.
+- Qiskit: measuring one qubit into several bits (broadcast) is refused.
+- Qiskit: edits to a copy of the circuit are refused; the message suggests importing the copy.
+- OpenQASM: for `sxdg`, `rzx`, `iswap`, `dcx`, `ecr`, `ccz`, `mcx`, `csx`, `cu3`, `c3x` and `c4x`, a definition in the file is ignored without comparing its body.
 - Qiskit writes further `mcx` sizes and open forms of them as `mcx_0`, `mcx_o6` and similar with decomposed bodies; some of these import as labelled boxes with a note.
 - Phase gates and `sx` (as in transpiled circuits) import as boxes, which the code exporters cannot write back.
 - `qiskit.qasm2.dumps` cannot write `if_test` circuits; use `qasm3.dumps`.
