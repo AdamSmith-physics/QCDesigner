@@ -190,6 +190,8 @@ fn note_bit_numbers(document: &CircuitDocument, bits: &MeasurementBits, notes: &
 pub fn import(source: &str, format: Format, extension: Option<&str>) -> Result<Imported, ImportError> {
     check_size(source.len())?;
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    // Every line ending the same, so that no comment runs past its line.
+    let source = &source.replace("\r\n", "\n").replace('\r', "\n");
     if source.trim().is_empty() {
         return Err(ImportError::general("There is nothing to import. Paste some code or choose a file."));
     }
