@@ -5,11 +5,14 @@ use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
+use crate::layout_lines::{boundary_extra, dashes, line_y_range};
 use crate::models::{Circuit, GridGeometry, PixelRect};
 use crate::end_labels::{self, LabelKey};
 use crate::models::LabelSide;
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, ring_cut, swap_button };
+
+mod lines;
 
 // --- end of imports ---
 
@@ -450,7 +453,7 @@ impl Render for CircuitView {
         let mut gap_rows = vec![false; num_rows];
         for gate in document.gates() {
             if gate.operation().has_connection_style() && gate.connection_style() == crate::utils::ConnectionStyle::WireBreaks {
-                for row in gate.span() {
+                for row in gate.body_span() {
                     if !gate.operands().contains(&row) { gap_rows[row] = true; }
                 }
             }
@@ -461,6 +464,9 @@ impl Render for CircuitView {
         // Per wire: the centre x and outer radius of each open control or condition on it.
         let rings = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let cells = document.cell_map();
+        // Barriers and slices lie in the gaps between columns, which widen for them.
+        let line_extras = boundary_extra(document, &render_settings);
+        let title_offsets = self.title_offsets(circuit, &connector_labels, window, cx);
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
         // Each column reports where it was drawn, so a marquee can be mapped back to cells.
@@ -511,15 +517,16 @@ impl Render for CircuitView {
                         let result_style = gate.result_style();
                         let condition_wire = document.condition_wire(gate);
                         let condition_open = gate.condition_open();
-                        let hidden = condition_wire.and_then(|wire| layout::condition_cut(&render_settings, gate, wire));
-                        let gate_span = gate.span();
+                        let hidden = layout::line_cuts(&render_settings, gate, condition_wire);
+                        let gate_span = gate.body_span();
                         let mut open_rings: Vec<(usize, f32)> = gate.open_controls().iter()
                             .map(|&wire| (wire, layout::CNOT_CONTROL_RADIUS_FRAC * render_settings.gate_size))
                             .collect();
                         if let Some(wire) = condition_wire.filter(|_| condition_open) {
                             open_rings.push((wire, layout::condition_radius(&render_settings)));
                         }
-                        let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
+                        let attached = !gate.added_controls().is_empty();
+                        let on_connector_click = (result_wire.or(condition_wire).is_some() || attached).then(|| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             if this.take_click_suppression() {
                                 return;
@@ -564,8 +571,8 @@ impl Render for CircuitView {
                             (Some(dest), _, Some(on_connector_click)) => {
                                 result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
                             }
-                            (_, Some(control), Some(on_connector_click)) => {
-                                feedback_connector_element(&render_settings, element, row * num_cols + col, gate, control, span.clone(), on_connector_click)
+                            (None, condition, Some(on_connector_click)) => {
+                                attachment_element(&render_settings, element, row * num_cols + col, gate, condition, span.clone(), Rc::new(on_connector_click))
                             }
                             _ => element,
                         };
@@ -665,10 +672,72 @@ impl Render for CircuitView {
                 }
             }
         
+            // Each line hangs from the column after it; the last one's from the column before.
+            for line in document.lines() {
+                let after_last = col + 1 == num_cols && line.boundary() == num_cols;
+                if line.boundary() != col && !after_last { continue; }
+                let gap = render_settings.column_gap + line_extras[line.boundary()];
+                let (y_start, y_end) = line_y_range(&render_settings, &line.wires(num_rows));
+                let title = title_offsets.get(&line.id());
+                top_inset = top_inset.max(-y_start).max(title.map_or(0.0, |title| -(y_start + title.top * zoom)));
+                let id = line.id();
+                let selected = circuit.is_selected(id);
+                // `cx` is borrowed by `circuit` here, so these reach the view weakly.
+                let view = cx.weak_entity();
+                let click = move || {
+                    let view = view.clone();
+                    move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        cx.stop_propagation();
+                        let toggle = event.modifiers().shift;
+                        view.update(cx, |this: &mut CircuitView, cx| {
+                            if this.take_click_suppression() {
+                                return;
+                            }
+                            this.circuit.update(cx, |circ, cx: &mut Context<Circuit>| {
+                                circ.click_line(id, toggle);
+                                cx.notify();
+                            });
+                        }).ok();
+                    }
+                };
+                let color = if selected { rgb(0x3b82f6) } else { rgb(0x000000) };
+                let thickness = render_settings.line_thickness;
+                let dashes = dashes(line.is_barrier(), 0.0, y_end - y_start, zoom).into_iter().map(move |(from, to)| {
+                    div().absolute().left(px((gap - thickness) / 2.0)).top(px(from)).w(px(thickness)).h(px(to - from)).bg(color)
+                });
+                let title = title.map(|&lines::SliceTitle { top, size, error }| {
+                    let (width, height) = (size.width * zoom, size.height * zoom);
+                    // An error starts at its line, so its first words stay in view.
+                    let left = if error { 0.0 } else { (gap - width) / 2.0 };
+                    let content = if error {
+                        div().w_full().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
+                            .child(circuit.latex_label(id).clone().into_any_element())
+                    } else if line.latex() {
+                        div().child(circuit.latex_label(id).clone().into_any_element())
+                    } else {
+                        div().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
+                            .line_height(px(height)).whitespace_nowrap().child(line.title().to_string())
+                    };
+                    div().id(id.element_id("slice-title")).absolute().left(px(left)).top(px(top * zoom))
+                        .w(px(width)).h(px(height)).flex().items_center().justify_center()
+                        .text_color(color).cursor_pointer().on_click(click()).child(content)
+                });
+                let strip = div().id(id.element_id("line")).absolute().top(px(y_start)).w(px(gap)).h(px(y_end - y_start))
+                    .cursor_pointer().on_click(click())
+                    .when(selected, |strip| strip.bg(rgba(0x3b82f633)))
+                    .children(dashes)
+                    .children(title);
+                let strip = if after_last { strip.right(px(-gap)) } else { strip.left(px(-gap)) };
+                col_elems.push(strip.into_any_element());
+            }
+
             let geometry = grid_geometry.clone();
             col_divs.push(
                 MeasuredElement::new(
                     div()
+                        .relative()
+                        .ml(px(line_extras[col]))
+                        .when(col + 1 == num_cols, |column| column.mr(px(line_extras[num_cols])))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1081,32 +1150,34 @@ impl Render for CircuitView {
 }
 
 
-/// Keep the gate in flow so its label determines the column width.
-fn feedback_connector_element(
+type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+/// A gate with what reaches beyond its own shape: added controls and the
+/// classical condition. Keep the gate in flow so its label determines the
+/// column width.
+fn attachment_element(
     settings: &crate::models::RenderSettings,
     gate: AnyElement,
     id: usize,
     gate_model: &crate::models::Gate,
-    control: usize,
+    condition_wire: Option<usize>,
     span: std::ops::RangeInclusive<usize>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_click: Rc<ClickHandler>,
 ) -> AnyElement {
     let pitch = layout::row_pitch(settings);
     let size = settings.gate_size;
-    let gate_top = (gate_model.span().start() - span.start()) as f32 * pitch;
-    let connector = layout::condition_connector(settings, gate_model, size / 2.0, *span.start(), control);
-    let hit = connector.hit_bounds;
-    let rail = |rail: layout::Rect| div().absolute()
-        .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
-        .w(px(rail.width)).h(px(rail.height)).bg(BUTTON_FG);
-
-    div().relative().flex_none().flex().flex_col()
-        .h(px(layout::span_height(settings, span.count())))
-        .pt(px(gate_top))
-        .child(gate)
-        .child(div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
+    let gate_top = (gate_model.body_span().start() - span.start()) as f32 * pitch;
+    let condition = condition_wire.map(|wire| {
+        let connector = layout::condition_connector(settings, gate_model, size / 2.0, *span.start(), wire);
+        let hit = connector.hit_bounds;
+        let rail = |rail: layout::Rect| div().absolute()
+            .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
+            .w(px(rail.width)).h(px(rail.height)).bg(BUTTON_FG);
+        let on_click = on_click.clone();
+        div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
             .child(div().id(("measurement-condition", id)).relative()
-                .w(px(hit.width)).h(px(hit.height)).cursor_pointer().on_click(on_click)
+                .w(px(hit.width)).h(px(hit.height)).cursor_pointer()
+                .on_click(move |event, window, cx| on_click(event, window, cx))
                 .children(connector.rails.into_iter().flatten().map(rail))
                 .child(div().absolute()
                     .left(px(connector.control.x - connector.radius - hit.x))
@@ -1116,7 +1187,43 @@ fn feedback_connector_element(
                         None => dot.bg(BUTTON_FG),
                         // Only a border, so nothing is painted inside the ring.
                         Some(stroke) => dot.border(px(stroke)).border_color(BUTTON_FG),
-                    }))))
+                    })))
+    });
+    // Painted like a CNOT's controls, so they snap to the wires in the same way.
+    let controls: Vec<AnyElement> = layout::control_geometries(settings, gate_model, size / 2.0, *span.start(), condition_wire)
+        .into_iter()
+        .enumerate()
+        .map(|(part, geometry)| {
+            let bounds = geometry.bounds;
+            let width = (2.0 * layout::CNOT_CONTROL_RADIUS_FRAC * size).max(settings.line_thickness).max(6.0);
+            let on_click = on_click.clone();
+            let symbol = canvas(
+                |_bounds, _window, _cx| {},
+                move |area, _state, window, _cx| {
+                    let centre = area.origin.x + area.size.width / 2.0;
+                    let origin = point(centre - px(size / 2.0), area.origin.y - px(bounds.y));
+                    crate::components::paint_cnot(window, origin, &geometry, BUTTON_FG);
+                },
+            ).absolute().top_0().left_0().right_0().bottom_0();
+            div().absolute().top(px(bounds.y)).left(px(0.0)).w_full().flex().justify_center()
+                .child(div().id(("added-control", id * 3 + part)).relative()
+                    .w(px(width)).h(px(bounds.height)).cursor_pointer()
+                    .on_click(move |event, window, cx| on_click(event, window, cx))
+                    .child(symbol))
+                .into_any_element()
+        })
+        .collect();
+    // A box covers the end of its control line; a symbol's line is drawn over
+    // it, so a crossing SWAP's blanking does not cut it.
+    let (under, over) = if gate_model.operation().is_symbol() { (Vec::new(), controls) } else { (controls, Vec::new()) };
+
+    div().relative().flex_none().flex().flex_col()
+        .h(px(layout::span_height(settings, span.count())))
+        .pt(px(gate_top))
+        .children(under)
+        .child(gate)
+        .children(over)
+        .children(condition)
         .into_any_element()
 }
 
@@ -1383,6 +1490,38 @@ mod tests {
         for zoom in [0.25, 2.0] {
             view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
             cx.run_until_parked();
+        }
+    }
+
+    /// The canvas and the settings panel draw added controls on every kind of
+    /// gate. A smoke test: pixels are not inspected.
+    #[gpui::test]
+    fn controlled_gates_draw_on_the_canvas_and_in_the_settings_panel(cx: &mut gpui::TestAppContext) {
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        for (_, document) in crate::controls_tests::galleries() {
+            circuit.update(cx, |circuit, cx| {
+                circuit.replace_document(document, cx);
+                cx.notify();
+            });
+            settle(&view, cx);
+        }
+        let model = circuit.clone();
+        let (_settings, cx) = cx.add_window_view(|window, cx| crate::views::GateSettingsView::new(model, window, cx));
+        for (_, document) in crate::controls_tests::galleries() {
+            let ids: Vec<_> = document.gates().map(|gate| gate.id()).collect();
+            circuit.update(cx, |circuit, cx| {
+                circuit.replace_document(document, cx);
+                cx.notify();
+            });
+            for id in ids {
+                circuit.update(cx, |circuit, cx| {
+                    circuit.select_gate(id);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
         }
     }
 

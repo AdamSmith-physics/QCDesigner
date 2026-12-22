@@ -17,10 +17,10 @@ pub fn box_connection_button(
     font_family: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let height = layout::span_height(&settings, gate.span().count());
+    let height = layout::span_height(&settings, gate.body_span().count());
     let style = gate.connection_style();
     let operands = gate.operands().to_vec();
-    let span = gate.span();
+    let span = gate.body_span();
     let mut box_settings = settings;
     box_settings.corner_radius = layout::box_connection_corner_radius(&settings);
     let settings_for_markers = settings;

@@ -248,7 +248,7 @@ pub(crate) fn measure_labels(
                 .with_context(|| {
                     format!(
                         "LaTeX label on wire {}, column {}",
-                        gate.span().start() + 1,
+                        gate.body_span().start() + 1,
                         gate.column() + 1
                     )
                 })?;
@@ -284,6 +284,21 @@ pub(crate) fn measure_labels(
             }
         };
         labels.insert(gate.id(), label);
+    }
+    // Slice titles go with the gate labels, under their line's ID.
+    for line in document.lines().filter(|line| !line.title().is_empty()) {
+        let label = if line.latex() {
+            let (svg, width, height) = circuit
+                .latex_label(line.id())
+                .read(cx)
+                .compiled_svg()
+                .with_context(|| format!("LaTeX slice title before column {}", line.boundary() + 1))?;
+            Label::Math { size: LabelSize { width, height }, svg }
+        } else {
+            let lines = window.text_system().shape_text(line.title().to_string().into(), font_size, &[style.to_run(line.title().len())], None, None)?;
+            Label::Text { family: family.clone(), lines: lines.iter().map(|line| { let metrics = &line.unwrapped_layout; TextLine { text: line.text.to_string(), width: f32::from(metrics.width), baseline: f32::from((line_height - metrics.ascent - metrics.descent) / 2.0 + metrics.ascent) } }).collect(), line_height: f32::from(line_height) }
+        };
+        labels.insert(line.id(), label);
     }
     let mut wire_labels = HashMap::new();
     let font_size = px(WIRE_LABEL_FONT_SIZE);
@@ -388,7 +403,10 @@ fn write_condition(svg: &mut String, condition: &FeedbackConnector) {
 
 /// The connector and control dots of a CNOT-style symbol without targets.
 fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
-    writeln!(svg, r#"<path d="{}" stroke="black" stroke-width="{stroke}"/>"#, connector_path(g)).unwrap();
+    let path = connector_path(g);
+    if !path.is_empty() {
+        writeln!(svg, r#"<path d="{path}" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+    }
     for dot in &g.controls {
         write_control(svg, dot, stroke);
     }
@@ -460,6 +478,10 @@ pub(crate) fn scene<'a>(
         }
         _ => layout.wire_x,
     };
+    // Include barriers and slices beyond the outermost gates.
+    let (left, right) = layout.lines.iter().filter(|_| first.is_some()).fold((left, right), |(left, right), line| {
+        (left.min(line.x - gap / 2.0), right.max(line.x + gap / 2.0))
+    });
     let plain_labels = || wire_labels.iter().filter_map(|(&key, label)| match key {
         LabelKey::Wire(wire) => Some((wire, label)),
         LabelKey::Span(_) => None,
@@ -501,6 +523,9 @@ pub(crate) fn scene<'a>(
             view_y = view_y.min(bounds.y);
             view_right = view_right.max(bounds.x + bounds.width);
             view_bottom = view_bottom.max(bounds.y + bounds.height);
+        }
+        for side in &gate.controls {
+            extend_with_dots!(&side.controls);
         }
         match &gate.shape {
             GateShape::Box(bounds) | GateShape::Reset(bounds) => {
@@ -551,6 +576,17 @@ pub(crate) fn scene<'a>(
             }
             // Strands stay inside the element, between the wires' own extents.
             GateShape::Swap(_) => {}
+        }
+    }
+    for line in &layout.lines {
+        view_x = view_x.min(line.x - stroke / 2.0);
+        view_right = view_right.max(line.x + stroke / 2.0);
+        view_y = view_y.min(line.y_start);
+        view_bottom = view_bottom.max(line.y_end);
+        if let Some(title) = line.title {
+            view_x = view_x.min(title.x);
+            view_y = view_y.min(title.y);
+            view_right = view_right.max(title.x + title.width);
         }
     }
     let mut wire_gaps = vec![Vec::<(f32, f32)>::new(); layout.wire_ys.len()];
@@ -606,6 +642,9 @@ pub(crate) fn scene<'a>(
         };
         rings.extend(dots.iter().filter(|dot| dot.open).map(|dot| (dot.center, dot.radius)));
     }
+    for side in layout.gates.iter().flat_map(|placed| &placed.controls) {
+        rings.extend(side.controls.iter().filter(|dot| dot.open).map(|dot| (dot.center, dot.radius)));
+    }
     let mut wire_strokes = Vec::new();
     for (row, y) in layout.wire_ys.iter().copied().enumerate() {
         let rings: Vec<_> = rings.iter().filter(|(center, _)| (center.y - y).abs() < 0.5).collect();
@@ -647,7 +686,7 @@ pub(crate) fn scene<'a>(
     Scene { layout, gates_by_id, settings, label_right, span_labels, view_x, view_y, view_right, view_bottom, wire_strokes, connectors }
 }
 
-fn write_svg_with_connectors(
+pub(crate) fn write_svg_with_connectors(
     document: &CircuitDocument,
     labels: &HashMap<GateId, Label>,
     wire_labels: &HashMap<LabelKey, Label>,
@@ -676,6 +715,14 @@ fn write_svg_with_connectors(
         }
         if let Some(arrow) = connector.arrow {
             writeln!(svg, r#"<path d="M{} {}H{}L{} {}Z"/>"#, connector.x - arrow.half_width, arrow.base_y, connector.x + arrow.half_width, arrow.tip.x, arrow.tip.y).unwrap();
+        }
+    }
+    for (index, line) in layout.lines.iter().enumerate() {
+        for Rect { x, y, width, height } in line.dashes(&settings) {
+            writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
+        }
+        if let Some((label, title)) = labels.get(&line.id).zip(line.title) {
+            label.write(&mut svg, usize::MAX / 4 + index, title.x + title.width / 2.0, title.y + title.height / 2.0, settings.gate_label_font_size())?;
         }
     }
     for (index, gate) in layout.gates.clone().into_iter().enumerate() {
@@ -709,6 +756,9 @@ fn write_svg_with_connectors(
                     writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24">{paths}</svg>"#).unwrap();
                 } else {
                     let bounds = Rect { x, y, width, height };
+                    for side in &gate.controls {
+                        write_dots_and_connector(&mut svg, side, stroke);
+                    }
                     if let Some(condition) = &gate.condition {
                         write_condition(&mut svg, condition);
                     }
@@ -720,6 +770,9 @@ fn write_svg_with_connectors(
             }
             GateShape::ConnectedBox(geometry) => {
                 // Drawn first, under the box, as for a single-qubit gate.
+                for side in &gate.controls {
+                    write_dots_and_connector(&mut svg, side, stroke);
+                }
                 if let Some(condition) = &gate.condition {
                     write_condition(&mut svg, condition);
                 }
@@ -817,6 +870,9 @@ fn write_svg_with_connectors(
         // Over a symbol, so a dot lies on its connector and a crossing SWAP's
         // blanking does not cut the rails. Boxes have drawn theirs already.
         if symbol {
+            for side in &gate.controls {
+                write_dots_and_connector(&mut svg, side, stroke);
+            }
             if let Some(condition) = &gate.condition {
                 write_condition(&mut svg, condition);
             }
@@ -843,6 +899,9 @@ fn write_svg_with_connectors(
     svg.push_str("</svg>\n");
     Ok(svg)
 }
+
+#[cfg(test)]
+mod line_tests;
 
 #[cfg(test)]
 mod tests {

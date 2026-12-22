@@ -77,10 +77,36 @@ pub fn gates_within(document: &CircuitDocument, range: &CellRange) -> Vec<GateId
 
 /// The gates selected by a marquee covering `rect`.
 pub fn marquee_selection(document: &CircuitDocument, geometry: &GridGeometry, rect: PixelRect) -> Vec<GateId> {
-    geometry
+    let mut ids = geometry
         .cells_touched(document.rows(), rect)
         .map(|range| gates_within(document, &range))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    ids.extend(lines_within(document, geometry, rect));
+    ids
+}
+
+/// The barriers and slices inside `rect`: the line's x lies in it and it touches
+/// every row the line covers.
+fn lines_within(document: &CircuitDocument, geometry: &GridGeometry, rect: PixelRect) -> Vec<GateId> {
+    let columns = &geometry.columns;
+    // Beyond the outer columns, half of a typical gap away.
+    let outer = (geometry.pitch - geometry.cell) / 2.0;
+    let x_of = |boundary: usize| match (boundary.checked_sub(1).and_then(|b| columns.get(b)), columns.get(boundary)) {
+        (Some(left), Some(right)) => Some((left.1 + right.0) / 2.0),
+        (Some(left), None) => Some(left.1 + outer),
+        (None, Some(right)) => Some(right.0 - outer),
+        (None, None) => None,
+    };
+    let touched = |row: usize| {
+        let top = geometry.top + row as f32 * geometry.pitch;
+        rect.top <= top + geometry.cell && rect.bottom >= top
+    };
+    document
+        .lines()
+        .filter(|line| x_of(line.boundary()).is_some_and(|x| rect.left <= x && x <= rect.right))
+        .filter(|line| line.wires(document.rows()).all(touched))
+        .map(|line| line.id())
+        .collect()
 }
 
 #[cfg(test)]

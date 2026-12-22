@@ -32,6 +32,7 @@ pub fn labels(document: &CircuitDocument) -> Labels {
         .gates()
         .filter(|gate| crate::layout::has_gate_label(gate))
         .map(|gate| (gate.id(), text(&gate.label, size)))
+        .chain(document.lines().filter(|line| !line.title().is_empty()).map(|line| (line.id(), text(line.title(), size))))
         .collect();
     let wire_size = crate::utils::defaults::render_settings::WIRE_LABEL_FONT_SIZE;
     let wires = document

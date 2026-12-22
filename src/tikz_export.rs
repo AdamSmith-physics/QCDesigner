@@ -412,6 +412,16 @@ pub(crate) fn write_tikz(
             }
         }
     }
+    for line in document.lines() {
+        if labels.contains_key(&line.id()) {
+            let feature = if line.latex() { "LaTeX slice title" } else { "Slice title" };
+            let content = typeset(line.title(), line.latex(), &mut needs)
+                .map_err(|reason| TikzError { feature: feature.into(), column: Some(line.boundary() + 1), wire: 1, reason })?;
+            if let Some(content) = content {
+                gate_text.insert(line.id(), content);
+            }
+        }
+    }
     for (wire, label) in document.wire_labels().iter().enumerate() {
         if wire_labels.contains_key(&LabelKey::Wire(wire)) {
             let feature = if label.render_latex { "LaTeX wire label" } else { "Wire label" };
@@ -508,6 +518,15 @@ pub(crate) fn write_tikz(
         }
     }
 
+    for line in &sc.layout.lines {
+        for dash in line.dashes(&settings) {
+            w.line(format!("\\fill[qcink] {} rectangle {};", at(dash.x, dash.y), at(dash.x + dash.width, dash.y + dash.height)));
+        }
+        if let Some((content, title)) = gate_text.get(&line.id).zip(line.title) {
+            w.label("qc gate label", content, title.x + title.width / 2.0, title.y + title.height / 2.0);
+        }
+    }
+
     // Gates, in the SVG's drawing order.
     for gate in &sc.layout.gates {
         let source = sc.gates_by_id.get(&gate.id).copied();
@@ -536,6 +555,9 @@ pub(crate) fn write_tikz(
                     ));
                     w.segment(sw, (mx + 12.0 * k, my + 19.0 * k), (mx + 17.0 * k, my + 12.0 * k));
                 } else {
+                    for side in &gate.controls {
+                        w.dots_and_connector(side, stroke);
+                    }
                     if let Some(condition) = &gate.condition {
                         w.condition(condition);
                     }
@@ -544,6 +566,9 @@ pub(crate) fn write_tikz(
                 }
             }
             GateShape::ConnectedBox(geometry) => {
+                for side in &gate.controls {
+                    w.dots_and_connector(side, stroke);
+                }
                 if let Some(condition) = &gate.condition {
                     w.condition(condition);
                 }
@@ -621,6 +646,9 @@ pub(crate) fn write_tikz(
         }
         // Over a symbol, as in SVG.
         if matches!(gate.shape, GateShape::Cnot(_) | GateShape::Cz(_) | GateShape::ControlledPhase(_) | GateShape::Swap(_)) {
+            for side in &gate.controls {
+                w.dots_and_connector(side, stroke);
+            }
             if let Some(condition) = &gate.condition {
                 w.condition(condition);
             }

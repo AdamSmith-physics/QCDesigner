@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    models::{CircuitDocument, RenderSettings},
+    models::{CircuitDocument, LineKind, RenderSettings, clean_title},
     utils::{ConnectionStyle, GateType, MeterOutput, ResultStyle, SwapStyle, dimensions::render_settings as limits},
 };
 
@@ -37,6 +37,10 @@ const OPEN_CONTROL_VERSION: u32 = 14;
 /// Classical conditions on any gate. Before version 15 only a single-qubit gate
 /// could have one.
 const CONDITION_ANY_GATE_VERSION: u32 = 15;
+/// Quantum controls on any gate. Version 16 adds `controls` (wires).
+const CONTROLS_VERSION: u32 = 16;
+/// Barriers and slices. Version 17 adds `lines`.
+const LINE_VERSION: u32 = 17;
 /// Right-hand wire labels and braces. Version 18 adds `span_labels`.
 const SPAN_LABEL_VERSION: u32 = 18;
 const VERSION: u32 = SPAN_LABEL_VERSION;
@@ -64,6 +68,26 @@ pub(crate) struct Project {
     /// Right-hand labels and braces.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     span_labels: Vec<crate::models::SpanLabel>,
+    /// Barriers and slices. Omitted when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<ProjectLine>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum ProjectLine {
+    Barrier {
+        boundary: usize,
+        first_wire: usize,
+        last_wire: usize,
+    },
+    Slice {
+        boundary: usize,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        render_latex: bool,
+    },
 }
 
 fn default_text_font() -> String {
@@ -107,6 +131,9 @@ struct ProjectGate {
     condition_source: Option<usize>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     connector_label: String,
+    /// Wires of controls added to the gate, apart from those in `operands`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    controls: Option<Vec<usize>>,
     /// Wires whose control is open. Absent means every control is filled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open_controls: Option<Vec<usize>>,
@@ -127,6 +154,13 @@ impl Project {
             math_font: document.math_font().to_string(),
             wire_labels: document.wire_labels().to_vec(),
             span_labels: document.span_labels().to_vec(),
+            lines: document
+                .lines()
+                .map(|line| match line.kind().clone() {
+                    LineKind::Barrier { first, last } => ProjectLine::Barrier { boundary: line.boundary(), first_wire: first, last_wire: last },
+                    LineKind::Slice { title, latex } => ProjectLine::Slice { boundary: line.boundary(), title, render_latex: latex },
+                })
+                .collect(),
             gates: document
                 .gates()
                 .map(|gate| ProjectGate {
@@ -149,6 +183,7 @@ impl Project {
                         .then(|| gate.result_style()),
                     condition_source: gate.condition_source().and_then(|source| document.gates().position(|g| g.id() == source)),
                     connector_label: gate.connector_label().to_string(),
+                    controls: (!gate.added_controls().is_empty()).then(|| gate.added_controls().to_vec()),
                     open_controls: (!gate.open_controls().is_empty()).then(|| gate.open_controls().to_vec()),
                     condition_open: gate.condition_open().then_some(true),
                 })
@@ -156,7 +191,7 @@ impl Project {
         }
     }
 
-    fn into_document(self) -> Result<CircuitDocument> {
+    pub(crate) fn into_document(self) -> Result<CircuitDocument> {
         if self.rows > CircuitDocument::MAX_ROWS {
             anyhow::bail!(
                 "This project has {} qubits; at most {} are supported",
@@ -232,6 +267,8 @@ impl Project {
         let mut conditions = Vec::new();
         let mut connector_labels = Vec::new();
         let mut open_conditions = Vec::new();
+        let mut added_controls = Vec::new();
+        let mut open_controls = Vec::new();
         // Saved gates may follow a classical-output meter; the rule guards edits.
         document.set_lenient(true);
         for (index, gate) in self.gates.into_iter().enumerate() {
@@ -337,16 +374,15 @@ impl Project {
             document.set_gate_latex(id, gate.render_latex && has_label);
             document.set_swap_style(id, swap_style);
             document.set_connection_style(id, connection_style);
-            if let Some(wires) = &gate.open_controls {
+            if let Some(wires) = gate.controls {
+                ensure!(self.version >= CONTROLS_VERSION, "controls for gate {} needs project version {CONTROLS_VERSION}", index + 1);
+                ensure!(document.gate(id).is_some_and(|gate| gate.operation().can_take_controls()) && !wires.is_empty(),
+                    "Unexpected controls for gate {}", index + 1);
+                added_controls.push((index, id, wires));
+            }
+            if let Some(wires) = gate.open_controls {
                 ensure!(self.version >= OPEN_CONTROL_VERSION, "open_controls for gate {} needs project version {OPEN_CONTROL_VERSION}", index + 1);
-                let has_controls = document.gate(id).is_some_and(|gate| !gate.control_wires().is_empty());
-                ensure!(has_controls, "Unexpected open_controls for gate {}: it has no controls", index + 1);
-                for &wire in wires {
-                    ensure!(document.gate(id).is_some_and(|gate| gate.control_wires().contains(&wire)),
-                        "Invalid open_controls for gate {}: wire {wire} is not one of its controls", index + 1);
-                    ensure!(document.set_control_open(id, wire, true),
-                        "Invalid open_controls for gate {}: wire {wire} is repeated", index + 1);
-                }
+                open_controls.push((index, id, wires));
             }
             if !gate.connector_label.is_empty() {
                 ensure!(self.version >= CONNECTOR_LABEL_VERSION, "connector_label for gate {} needs project version {CONNECTOR_LABEL_VERSION}", index + 1);
@@ -394,8 +430,23 @@ impl Project {
         }
         // Routing is checked as an edit: destinations must be classical in their column.
         document.set_lenient(false);
-        // Route results only once every gate is placed, so the overlap check
-        // sees the whole column whatever order the file lists gates in.
+        // Added controls and routes go in only once every gate is placed, so the
+        // overlap check sees the whole column whatever order the file lists gates in.
+        for (index, id, wires) in added_controls {
+            document.set_controls(id, wires).map_err(|error| {
+                anyhow::anyhow!("Invalid controls for gate {}: {error:?}", index + 1)
+            })?;
+        }
+        for (index, id, wires) in open_controls {
+            let has_controls = document.gate(id).is_some_and(|gate| !gate.control_wires().is_empty());
+            ensure!(has_controls, "Unexpected open_controls for gate {}: it has no controls", index + 1);
+            for wire in wires {
+                ensure!(document.gate(id).is_some_and(|gate| gate.control_wires().contains(&wire)),
+                    "Invalid open_controls for gate {}: wire {wire} is not one of its controls", index + 1);
+                ensure!(document.set_control_open(id, wire, true),
+                    "Invalid open_controls for gate {}: wire {wire} is repeated", index + 1);
+            }
+        }
         for (index, id, wire) in routed {
             document.set_result_wire(id, Some(wire)).map_err(|error| {
                 anyhow::anyhow!("Invalid result wire for gate {}: {error:?}", index + 1)
@@ -417,6 +468,18 @@ impl Project {
         for (index, id, label) in connector_labels {
             ensure!(document.gate(id).is_some_and(|gate| gate.has_connector()), "Connector label for gate {} requires a connector", index + 1);
             document.set_connector_label(id, &label);
+        }
+        ensure!(self.lines.is_empty() || self.version >= LINE_VERSION, "lines need project version {LINE_VERSION}");
+        for (index, line) in self.lines.into_iter().enumerate() {
+            let (boundary, kind) = match line {
+                ProjectLine::Barrier { boundary, first_wire, last_wire } => (boundary, LineKind::Barrier { first: first_wire, last: last_wire }),
+                ProjectLine::Slice { boundary, title, render_latex } => {
+                    ensure!(title == clean_title(&title), "Invalid title for line {}", index + 1);
+                    (boundary, LineKind::Slice { title, latex: render_latex })
+                }
+            };
+            ensure!(boundary <= document.columns(), "Invalid boundary for line {}", index + 1);
+            document.add_line(boundary, kind).map_err(|error| anyhow::anyhow!("Invalid line {}: {}", index + 1, error.message()))?;
         }
         Ok(document)
     }

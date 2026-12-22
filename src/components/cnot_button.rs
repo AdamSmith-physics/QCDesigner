@@ -20,7 +20,7 @@ use crate::utils::pixel_snap::{centred_extent, line_span, stroke_dp};
 pub fn cnot_button(
     render_settings: RenderSettings,
     gate: &Gate,
-    hidden: Option<(f32, f32)>,
+    hidden: Vec<(f32, f32)>,
     is_selected: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -162,12 +162,17 @@ fn cnot_parts(origin: (f32, f32), geometry: &CnotGeometry, scale: f32) -> CnotPa
         // Covers both outer centre lines; the ends sit inside the symbols.
         connector: DeviceRect {
             x,
-            y: (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1),
+            // Nothing for added controls on the gate's own line.
+            y: if geometry.connector.y_end > geometry.connector.y_start {
+                (wire_span(geometry.connector.y_start).0, wire_span(geometry.connector.y_end).1)
+            } else {
+                (0.0, 0.0)
+            },
         },
         connector_cuts: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
             let reach = ring_reach(dot.radius, stroke, 0.0, stroke);
             ring_cut(mid(wire_span(dot.center.y)), reach, scale)
-        }).chain(geometry.hidden.map(|(from, to)| ring_cut(mid(wire_span((from + to) / 2.0)), (to - from) / 2.0, scale))).collect(),
+        }).chain(geometry.hidden.iter().map(|&(from, to)| ring_cut(mid(wire_span((from + to) / 2.0)), (to - from) / 2.0, scale))).collect(),
         dots: geometry.controls.iter().filter(|dot| !dot.open).map(|dot| circle(wire_span(dot.center.y), dot.radius)).collect(),
         rings: geometry.controls.iter().filter(|dot| dot.open).map(|dot| {
             let width = stroke_dp(ring_stroke(dot.radius, stroke), scale) / scale;

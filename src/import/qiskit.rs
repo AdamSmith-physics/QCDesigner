@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     ImportError, MAX_GATES, Notes,
-    builder::{Condition, GateOp, Op, Program, too_many_gates, too_many_wires},
+    builder::{Barrier, Condition, GateOp, Op, Program, push_barrier, too_many_gates, too_many_wires},
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
@@ -100,6 +100,7 @@ struct Script {
     qubits: usize,
     bits: usize,
     ops: Vec<Op>,
+    barriers: Vec<Barrier>,
 }
 
 fn refused(line: usize, what: &str) -> ImportError {
@@ -243,7 +244,7 @@ pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportEr
     if let Some(line) = magic {
         return Err(refused(line + 1, "A notebook magic that uses the circuit"));
     }
-    Ok(Program { qubits: script.qubits, bits: script.bits, ops: script.ops })
+    Ok(Program { qubits: script.qubits, bits: script.bits, ops: script.ops, barriers: script.barriers })
 }
 
 /// Whether the call opening at `open` has exactly one argument, not unpacked.
@@ -1551,7 +1552,8 @@ impl Script {
             match part {
                 [word, equals, value @ ..] if word.kind == Kind::Word && equals.is("=") => match word.text.as_str() {
                     "label" if matches!(value, [text] if text.kind == Kind::Str || text.is_word("None")) => {
-                        notes.add(line, "Gate labels (label=) are not kept.");
+                        let what = if name == "barrier" { "Barrier" } else { "Gate" };
+                        notes.add(line, format!("{what} labels (label=) are not kept."));
                     }
                     "ctrl_state" => ctrl_state = Some(value),
                     _ => return Err(refused(line, &format!("The keyword argument \"{}\"", short(&word.text)))),
@@ -1561,9 +1563,26 @@ impl Script {
         }
 
         match name.as_str() {
+            "append" => return self.append(&positional, ctrl_state.is_some(), condition, line, notes),
             "barrier" => {
-                notes.add(line, "Barriers are ignored.");
-                return self.other(inner);
+                self.other(inner)?;
+                let mut qubits = Vec::new();
+                for part in &positional {
+                    match self.wires(part, true, line) {
+                        Ok(wires) if qubits.len() <= CircuitDocument::MAX_ROWS * CircuitDocument::MAX_ROWS => qubits.extend(wires),
+                        _ => {
+                            notes.add(line, "A barrier whose qubits could not be read was left out.");
+                            return Ok(());
+                        }
+                    }
+                }
+                if positional.is_empty() {
+                    qubits.extend(0..self.qubits);
+                }
+                if condition.is_some() {
+                    notes.add(line, "A barrier inside \"if_test\" or \"c_if\" is kept as an unconditional barrier.");
+                }
+                return push_barrier(&mut self.barriers, Barrier { line, at: self.ops.len(), qubits });
             }
             "measure_all" => {
                 if !positional.is_empty() || condition.is_some() {
@@ -1572,6 +1591,8 @@ impl Script {
                 let first = self.bits;
                 self.bits = self.bits.saturating_add(self.qubits);
                 self.check_counts(line)?;
+                // Qiskit puts a barrier across the circuit before these measurements.
+                push_barrier(&mut self.barriers, Barrier { line, at: self.ops.len(), qubits: (0..self.qubits).collect() })?;
                 for qubit in 0..self.qubits {
                     self.push(Op { line, gate: gates::measurement(qubit), bit: Some(first + qubit), condition })?;
                 }
@@ -1604,7 +1625,7 @@ impl Script {
 
         // Angles come first, then qubits.
         let angle_count = match name.as_str() {
-            "rx" | "ry" | "rz" | "p" | "u1" | "cp" | "cu1" | "rxx" | "ryy" | "rzz" | "crx" | "cry" | "crz" | "rzx" => 1,
+            "rx" | "ry" | "rz" | "p" | "u1" | "cp" | "cu1" | "mcp" | "rxx" | "ryy" | "rzz" | "crx" | "cry" | "crz" | "rzx" => 1,
             "u2" => 2,
             "u" | "u3" | "cu3" => 3,
             "cu" => 4,
@@ -1629,7 +1650,7 @@ impl Script {
             .map(|part| self.wires(part, true, line))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let applications: Vec<Vec<usize>> = if matches!(name.as_str(), "mcx" | "mct") {
+        let applications: Vec<Vec<usize>> = if matches!(name.as_str(), "mcx" | "mct" | "mcp") {
             // The first argument lists the controls; they are not broadcast.
             match targets.as_mut_slice() {
                 [controls, target] if target.len() == 1 && !controls.is_empty() => {
@@ -1654,11 +1675,84 @@ impl Script {
                 None => Vec::new(),
             };
             let mut gate: GateOp = gates::gate(&name, &angles, wires, line, notes)?;
+            // A box of its own shows no open control.
+            if gate.operation == GateType::MultiQubit && !open_controls.is_empty() {
+                let what = format!("Open controls on \"{name}\" are not supported: it is drawn as a labelled box.");
+                return Err(ImportError::at(line, what));
+            }
             gate.open_controls = open_controls;
             debug_assert!(gate.operation != GateType::Measurement);
             self.push(Op { line, gate, bit: None, condition })?;
         }
         Ok(())
+    }
+
+    /// `qc.append(HGate().control(2, ctrl_state=1), [0, 1, 2])`: a library gate
+    /// under controls, as the exporter writes what has no method of its own.
+    fn append(
+        &mut self,
+        positional: &[&[Token]],
+        stray: bool,
+        condition: Option<Condition>,
+        line: usize,
+        notes: &mut Notes,
+    ) -> Result<(), ImportError> {
+        let bad = || refused(line, "This \"append\" (only a library gate with \".control(..)\" is read)");
+        let [call, qubits] = positional else { return Err(bad()) };
+        if stray {
+            return Err(bad());
+        }
+        let [class, open, rest @ ..] = *call else { return Err(bad()) };
+        // A name the script has bound to something else is not the library's.
+        let name = gates::library_gate(&class.text).filter(|_| {
+            !self.variables.contains_key(&class.text) && !self.registers.contains_key(&class.text)
+        });
+        let Some(name) = name.filter(|_| open.is("(")) else { return Err(bad()) };
+        let angle_count = usize::from(matches!(name, "p" | "rx" | "ry" | "rz" | "rxx" | "ryy" | "rzz"));
+        // `..).control(..)`, after the angle if there is one.
+        let close = (0..rest.len())
+            .find(|&at| rest[at].is(")") && rest.get(at + 1).is_some_and(|next| next.is(".")))
+            .ok_or_else(bad)?;
+        let (angle, tail) = rest.split_at(close);
+        let [_, _, control, paren, inner @ .., end] = tail else { return Err(bad()) };
+        if !control.is_word("control") || !paren.is("(") || !end.is(")") || angle.is_empty() != (angle_count == 0) {
+            return Err(bad());
+        }
+        let mut symbols = Vec::new();
+        let angles = match angle_count {
+            0 => Vec::new(),
+            _ => vec![self.angle(angle, line, &mut symbols)?],
+        };
+        for symbol in symbols {
+            notes.add(line, format!("\"{symbol}\" has no value here; it is kept as a symbol in the label."));
+        }
+        let mut count = None;
+        let mut state = None;
+        for part in arguments(inner) {
+            match part {
+                [word, equals, value @ ..] if word.is_word("ctrl_state") && equals.is("=") => state = Some(value),
+                [word, equals, value @ ..] if word.is_word("num_ctrl_qubits") && equals.is("=") => count = Some(value),
+                part if count.is_none() && state.is_none() => count = Some(part),
+                _ => return Err(bad()),
+            }
+        }
+        let count = match count {
+            None => 1,
+            Some(value) => self.integer(value).and_then(|value| usize::try_from(value).ok()).ok_or_else(bad)?,
+        };
+        let wires = self.wires(qubits, true, line)?;
+        if count == 0 || count >= wires.len() || (1..wires.len()).any(|i| wires[..i].contains(&wires[i])) {
+            return Err(ImportError::at(line, "The controls and targets of this gate do not add up."));
+        }
+        let open_controls = match state {
+            Some(state) => self.open_state(&wires, count, state, line)?,
+            None => Vec::new(),
+        };
+        let mut controls = wires;
+        let own = controls.split_off(count);
+        let mut gate = gates::add_controls(gates::gate(name, &angles, own, line, notes)?, controls);
+        gate.open_controls = open_controls;
+        self.push(Op { line, gate, bit: None, condition })
     }
 
     /// The controls a `ctrl_state` leaves open. Bit `k` of the value, or the
@@ -1667,14 +1761,20 @@ impl Script {
         let bad = || refused(line, "This \"ctrl_state\"");
         let controls = match name {
             "cx" | "cnot" | "CX" | "cy" | "cz" | "ch" | "cp" | "cu1" | "cphase" | "crx" | "cry" | "crz" | "cu3" | "cu"
-            | "cswap" | "csx" => 1,
+            | "cs" | "csdg" | "cswap" | "fredkin" | "csx" => 1,
             "ccx" | "ccz" | "toffoli" => 2,
-            "c3x" | "c4x" | "mcx" | "mct" => wires.len().saturating_sub(1),
+            "c3x" | "c4x" | "mcx" | "mct" | "mcp" => wires.len().saturating_sub(1),
             _ => return Err(bad()),
         };
         if controls > wires.len() {
             return Err(bad());
         }
+        self.open_state(wires, controls, state, line)
+    }
+
+    /// As [`Self::open_controls`], for the first `controls` of `wires`.
+    fn open_state(&self, wires: &[usize], controls: usize, state: &[Token], line: usize) -> Result<Vec<usize>, ImportError> {
+        let bad = || refused(line, "This \"ctrl_state\"");
         let closed: Vec<bool> = match state {
             [token] if token.text == "None" => vec![true; controls],
             [token] if token.kind == Kind::Str => {
@@ -1692,12 +1792,6 @@ impl Script {
             }
         };
         let open: Vec<usize> = wires.iter().zip(closed).filter(|(_, closed)| !closed).map(|(&wire, _)| wire).collect();
-        // These are drawn as boxes, which cannot show an open control.
-        let boxed = matches!(name, "cy" | "ch" | "crx" | "cry" | "crz" | "cu3" | "cu" | "cswap" | "csx" | "ccz");
-        if boxed && !open.is_empty() {
-            let what = format!("Open controls on \"{name}\" are not supported: it is drawn as a labelled box.");
-            return Err(ImportError::at(line, what));
-        }
         Ok(open)
     }
 }

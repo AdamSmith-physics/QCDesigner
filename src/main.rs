@@ -12,10 +12,17 @@ mod components;
 #[cfg_attr(not(test), allow(dead_code))]
 mod layout;
 mod end_labels;
+mod layout_lines;
 mod svg_export;
 mod tikz_export;
 #[cfg(test)]
 mod test_circuits;
+#[cfg(test)]
+mod controls_tests;
+#[cfg(test)]
+mod controls_lines_tests;
+#[cfg(test)]
+mod combined_tests;
 mod figure_export;
 mod code_export_dialog;
 mod export_options_dialog;

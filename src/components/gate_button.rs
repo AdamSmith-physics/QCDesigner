@@ -27,7 +27,7 @@ pub fn gate_button(
 ) -> AnyElement {
 
     // A routed measurement spans down to its result wire, but its meter is one cell.
-    let rows = if *gate.operation() == crate::utils::GateType::Measurement { 1 } else { gate.span().count() };
+    let rows = if *gate.operation() == crate::utils::GateType::Measurement { 1 } else { gate.body_span().count() };
     let height = crate::layout::span_height(&render_settings, rows);
     // A Reset has no box of its own, so hovering or selecting it fills the cell as a CNOT does.
     let is_reset = *gate.operation() == crate::utils::GateType::Reset;

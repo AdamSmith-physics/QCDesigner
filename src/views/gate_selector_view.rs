@@ -15,6 +15,8 @@ use crate::utils::GatePreset;
 use crate::utils::gate_preset::{palette_groups, BLOCK_PRESET, CNOT_PRESET, CONTROLLED_PHASE_PRESET, CZ_PRESET, INTERACTION_PRESETS, SWAP_PRESET, MEASUREMENT_PRESET, RESET_PRESET};
 use crate::utils::constants::{self, gate_selector};
 
+mod lines;
+
 /// Gate palette: places a gate at the pending cell.
 pub struct GateSelectorView {
     // Models
@@ -171,7 +173,7 @@ impl GateSelectorView {
                 y_end: gate_selector::CNOT_GLYPH_TARGET_Y,
             },
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         canvas(
             |_bounds, _window, _cx| {},
@@ -207,7 +209,7 @@ impl GateSelectorView {
                 y_end: gate_selector::SWAP_GLYPH_BOTTOM_Y,
             },
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         canvas(
             |_bounds, _window, _cx| {},
@@ -311,7 +313,7 @@ impl GateSelectorView {
             controls,
             targets: Vec::new(),
             stroke: gate_selector::BOX_BORDER_WIDTH,
-            hidden: None,
+            hidden: Vec::new(),
         };
         let symbol = canvas(
             |_bounds, _window, _cx| {},
@@ -380,6 +382,7 @@ impl Render for GateSelectorView {
         let interaction_reason = circuit.pair_unavailable_reason(&GateType::RXX);
         let block_reason = circuit.block_unavailable_reason();
         let heading_color = cx.theme().muted_foreground;
+        let line_group = self.line_group(cx);
         let zoom_controls = self.zoom_controls(cx);
         v_flex()
             .size_full()
@@ -417,7 +420,7 @@ impl Render for GateSelectorView {
                                 }
                             }).collect();
                         (group.title, buttons)
-                    }).collect()))
+                    }).chain([line_group]).collect()))
             )
     }
 }

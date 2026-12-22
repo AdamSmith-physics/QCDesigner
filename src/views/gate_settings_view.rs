@@ -13,6 +13,8 @@ use gpui_kit::component::{
 use crate::models::{Circuit, CnotRole};
 use crate::utils::{ConnectionStyle, GateId, GateType, MeterOutput, ResultStyle, SwapStyle};
 
+mod lines;
+
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
 pub struct GateSettingsView {
@@ -23,10 +25,14 @@ pub struct GateSettingsView {
     label_input: Entity<InputState>,
     connector_label_input: Entity<InputState>,
     synced_connector: Option<(GateId, String)>,
+    title_input: Entity<InputState>,
+    /// The slice and title last pushed into `title_input`.
+    synced_title: Option<(GateId, String)>,
 
     // Private fields
     /// Transient inspector options, ordered Control then Target.
     cnot_multiple: [bool; 2],
+    controls_multiple: bool,
     /// The gate and label last pushed into `label_input`; unsaved typing differs from it.
     synced: Option<(GateId, String)>,
 
@@ -51,24 +57,32 @@ impl GateSettingsView {
                 .placeholder("Optional")
                 .default_value(synced_connector.as_ref().map(|(_, label)| label.clone()).unwrap_or_default())
         });
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
         let _subscriptions = vec![
+            cx.subscribe_in(&title_input, window, Self::on_input_event),
             cx.subscribe_in(&connector_label_input, window, Self::on_input_event),
             cx.subscribe_in(&label_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
                 this.update_strings(window, cx);
+                this.update_title(window, cx);
                 cx.notify()
             }),
         ];
 
-        Self {
+        let mut view = Self {
+            title_input,
+            synced_title: None,
             circuit: circuit,
             label_input,
             connector_label_input,
             synced_connector,
             cnot_multiple: [false; 2],
+            controls_multiple: false,
             synced,
             _subsciptions: _subscriptions,
-         }
+         };
+        view.update_title(window, cx);
+        view
      }
 
     fn connector_label(circuit: &Entity<Circuit>, cx: &App) -> Option<(GateId, String)> {
@@ -95,6 +109,7 @@ impl GateSettingsView {
         }
         if current.as_ref().map(|(id, _)| id) != self.synced.as_ref().map(|(id, _)| id) {
             self.cnot_multiple = [false; 2];
+            self.controls_multiple = false;
         }
         let label = current.as_ref().map(|(_, label)| label.clone()).unwrap_or_default();
         self.synced = current;
@@ -148,6 +163,8 @@ impl GateSettingsView {
              InputEvent::PressEnter { .. } | InputEvent::Blur => {
                  if state == &self.label_input {
                      self.commit_label(window, cx);
+                 } else if state == &self.title_input {
+                     self.commit_title(window, cx);
                  } else if state == &self.connector_label_input {
                      self.commit_connector_label(window, cx);
                  }
@@ -563,6 +580,67 @@ impl GateSettingsView {
             }))
     }
 
+    /// A numbered picker for the controls added to the selected gate, in the
+    /// manner of a CNOT's, for every gate that takes them.
+    fn render_controls(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let circuit = self.circuit.read(cx);
+        let gate = circuit.selected_gate().filter(|gate| gate.operation().can_take_controls())?;
+        let gate_id = gate.id();
+        let held = gate.added_controls().to_vec();
+        // These gates already have a wire called the control.
+        let title = if matches!(gate.operation(), GateType::CZ | GateType::ControlledPhase) { "Added controls" } else { "Controls" };
+        let locked = held.len() > 1;
+        self.controls_multiple |= locked;
+        let multiple = self.controls_multiple;
+        let none = Button::new("control-none").label("None").selected(held.is_empty()).on_click(cx.listener(move |this, _, _, cx| {
+            this.pick_control(gate_id, None, multiple, cx);
+            cx.stop_propagation();
+        }));
+        let wires = (0..circuit.document().rows()).map(|wire| {
+            let reason = circuit.control_pick_disabled_reason(wire, multiple);
+            (wire, reason)
+        }).collect::<Vec<_>>();
+        let wires = wires.into_iter().map(|(wire, reason)| {
+            Button::new(("control-wire", wire))
+                .label(wire.to_string())
+                .selected(held.contains(&wire))
+                .disabled(reason.is_some())
+                .when_some(reason, |button, reason| button.tooltip(reason))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_control(gate_id, Some(wire), multiple, cx);
+                    cx.stop_propagation();
+                }))
+        }).collect::<Vec<_>>();
+        Some(v_flex().w_full().gap_1()
+            .child(h_flex().justify_between().gap_2()
+                .child(title)
+                .child(Switch::new("controls-multiple")
+                    .small()
+                    .label("Allow multiple")
+                    .accessibility_label("Allow multiple controls")
+                    .checked(multiple)
+                    .disabled(locked)
+                    .when(locked, |switch| switch.tooltip("Deselect extras to return to single selection."))
+                    .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
+                        if this.circuit.read(cx).is_selected(gate_id) {
+                            this.controls_multiple = *enabled;
+                            cx.notify();
+                        }
+                    }))))
+            .child(div().id("control-wires-scroll").w_full().min_w_0().flex()
+                .child(ButtonGroup::new("control-wires").small().compact().outline().flex_none().child(none).children(wires))
+                .overflow_x_scrollbar()))
+    }
+
+    fn pick_control(&mut self, gate_id: crate::utils::GateId, wire: Option<usize>, multiple: bool, cx: &mut Context<Self>) {
+        self.circuit.update(cx, |circuit, cx| {
+            if circuit.is_selected(gate_id) {
+                circuit.pick_selected_control(wire, multiple);
+                cx.notify();
+            }
+        });
+    }
+
     /// A filled/open switch for each control dot of the selected gate, by wire.
     fn render_control_states(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let gate = self.circuit.read(cx).selected_gate()?;
@@ -659,6 +737,15 @@ impl GateSettingsView {
 
 impl Render for GateSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.render_line(cx) {
+            Some(panel) => panel,
+            None => self.render_gate(cx).into_any_element(),
+        }
+    }
+}
+
+impl GateSettingsView {
+    fn render_gate(&mut self, cx: &mut Context<Self>) -> Div {
 
         let circuit = self.circuit.read(cx);
         let Some(selected_gate) = circuit.selected_gate() else {
@@ -671,7 +758,8 @@ impl Render for GateSettingsView {
                  .size_full()
                  .items_center()
                  .child(if count > 1 {
-                     format!("{count} gates selected")
+                     let noun = if circuit.selection_has_line() { "items" } else { "gates" };
+                     format!("{count} {noun} selected")
                  } else {
                      "Please select a gate!".to_string()
                  })
@@ -716,6 +804,12 @@ impl Render for GateSettingsView {
             _ => self.render_label_controls(render_latex, cx).into_any_element(),
         };
 
+        // A plain box has nothing else about wires, so its controls come first.
+        let controls = v_flex().w_full().gap_2()
+            .children(self.render_controls(cx))
+            .children(self.render_control_states(cx));
+        let (above, below) = if operation == GateType::SingleQubit { (Some(controls), None) } else { (None, Some(controls)) };
+
         v_flex()
             .p_2()
             .gap_2()
@@ -727,8 +821,9 @@ impl Render for GateSettingsView {
                     .justify_start()
                     .child(format!("Type: {}", operation.display_name()))
             )
+            .children(above)
             .child(properties)
-            .children(self.render_control_states(cx))
+            .children(below)
             .children((operation != GateType::SingleQubit && operation.can_be_conditioned()).then(|| {
                 v_flex().w_full().gap_2()
                     .child(self.render_condition(cx))

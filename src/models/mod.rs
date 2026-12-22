@@ -4,6 +4,7 @@ mod circuit_document;
 mod clipboard;
 mod editor_state;
 mod history;
+mod line;
 mod selection;
 mod span_labels;
 #[cfg(test)]
@@ -13,6 +14,7 @@ mod gate;
 
 pub use app_settings::AppSettings;
 pub use circuit::{Circuit, ClipboardOutcome};
+pub use line::{Line, LineId, LineKind, MAX_TITLE_CHARS, clean_title};
 pub use circuit_document::{CircuitDocument, PlacementError, MAX_NAME_CHARS, LifetimeEvent, WireLabel};
 
 pub use render_settings::RenderSettings;

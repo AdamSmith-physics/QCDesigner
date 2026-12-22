@@ -11,11 +11,13 @@
 mod builder;
 mod gates;
 mod lex;
+#[cfg(test)]
+mod line_tests;
 mod qasm;
 mod qiskit;
 mod quantikz;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{collections::BTreeMap, fmt};
 
