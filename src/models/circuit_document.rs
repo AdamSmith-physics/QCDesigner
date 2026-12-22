@@ -276,6 +276,17 @@ impl CircuitDocument {
         found
     }
 
+    /// The first gate on a classical or ended wire, or with a route to a wire
+    /// that is not classical. For importers, which place gates in bulk.
+    pub(crate) fn first_broken_wire_rule(&self) -> Option<GateId> {
+        self.violations().first().map(|violation| match *violation {
+            Violation::GateOnClassical(id)
+            | Violation::GateOnInactive(id)
+            | Violation::ResetOnClassical(id)
+            | Violation::RouteNotClassical(id) => id,
+        })
+    }
+
     /// A rule `edited` breaks that this document does not.
     fn new_violation(&self, edited: &CircuitDocument) -> Option<Violation> {
         let before = self.violations();

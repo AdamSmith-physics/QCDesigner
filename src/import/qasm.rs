@@ -1,0 +1,529 @@
+//! Read OpenQASM 2.0 and 3: registers, standard gates with `ctrl`, `negctrl`
+//! and `inv` modifiers, measurements, `reset`, `barrier` and `if` on one bit.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{
+    ImportError, MAX_GATES, Notes,
+    builder::{Condition, Op, Program, too_many_gates, too_many_wires},
+    gates,
+    lex::{Kind, Language, Token, angle_text, lex, short},
+};
+use crate::{models::CircuitDocument, utils::GateType};
+
+/// Most classical bits that may be declared.
+const MAX_BITS: usize = 1_000;
+/// Most modifiers, angles or operands in one statement.
+const MAX_ITEMS: usize = CircuitDocument::MAX_ROWS + 1;
+
+#[derive(Clone, Copy)]
+struct Register {
+    offset: usize,
+    size: usize,
+}
+
+/// One gate or measurement argument: a whole register, or a single element.
+struct Argument {
+    wires: Vec<usize>,
+    whole: bool,
+}
+
+#[derive(Default)]
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+    qubits: HashMap<String, Register>,
+    bits: HashMap<String, Register>,
+    qubit_count: usize,
+    bit_count: usize,
+    defined: HashSet<String>,
+    ops: Vec<Op>,
+}
+
+pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportError> {
+    let mut parser = Parser { tokens: lex(source, Language::Qasm)?, ..Default::default() };
+    while parser.at < parser.tokens.len() {
+        parser.statement(None, notes)?;
+    }
+    Ok(Program { qubits: parser.qubit_count, bits: parser.bit_count, ops: parser.ops })
+}
+
+impl Parser {
+    fn line(&self) -> usize {
+        self.tokens.get(self.at).or_else(|| self.tokens.last()).map_or(1, |token| token.line)
+    }
+
+    fn peek_is(&self, punct: &str) -> bool {
+        self.tokens.get(self.at).is_some_and(|token| token.is(punct))
+    }
+
+    fn eat(&mut self, punct: &str) -> bool {
+        let found = self.peek_is(punct);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn next(&mut self) -> Result<Token, ImportError> {
+        let token = self.tokens.get(self.at).cloned();
+        self.at += 1;
+        token.ok_or_else(|| ImportError::at(self.line(), "The program ends in the middle of a statement."))
+    }
+
+    fn expect(&mut self, punct: &str) -> Result<(), ImportError> {
+        let line = self.line();
+        if self.eat(punct) { Ok(()) } else { Err(ImportError::at(line, format!("Expected \"{punct}\"."))) }
+    }
+
+    fn word(&mut self) -> Result<String, ImportError> {
+        let token = self.next()?;
+        if token.kind == Kind::Word {
+            Ok(token.text)
+        } else {
+            Err(ImportError::at(token.line, format!("Expected a name, not \"{}\".", short(&token.text))))
+        }
+    }
+
+    /// A non-negative integer no larger than `limit`.
+    fn integer(&mut self) -> Result<usize, ImportError> {
+        let token = self.next()?;
+        let value = (token.kind == Kind::Number).then(|| token.text.parse::<usize>().ok()).flatten();
+        value.ok_or_else(|| ImportError::at(token.line, "Expected a whole number of a sensible size."))
+    }
+
+    /// Skip the rest of a statement, including its `;`.
+    fn skip_statement(&mut self) -> Result<(), ImportError> {
+        while !self.next()?.is(";") {}
+        Ok(())
+    }
+
+    fn skip_line(&mut self, line: usize) {
+        while self.tokens.get(self.at).is_some_and(|token| token.line == line) {
+            self.at += 1;
+        }
+    }
+
+    /// The tokens up to the matching `close`, which is consumed. The opening
+    /// bracket has already been read.
+    fn group(&mut self, open: &str, close: &str) -> Result<Vec<Token>, ImportError> {
+        let start = self.at;
+        let mut depth = 0usize;
+        loop {
+            let token = self.next()?;
+            if token.is(open) {
+                depth += 1;
+            } else if token.is(close) {
+                let Some(less) = depth.checked_sub(1) else {
+                    return Ok(self.tokens.get(start..self.at - 1).unwrap_or_default().to_vec());
+                };
+                depth = less;
+            }
+        }
+    }
+
+    fn statement(&mut self, condition: Option<Condition>, notes: &mut Notes) -> Result<(), ImportError> {
+        let line = self.line();
+        let token = self.next()?;
+        if token.is("#") || token.is("@") {
+            notes.add(line, "Pragmas and annotations are ignored.");
+            self.skip_line(line);
+            return Ok(());
+        }
+        if token.is(";") {
+            return Ok(());
+        }
+        if token.kind != Kind::Word {
+            return Err(ImportError::at(line, format!("Unexpected \"{}\".", short(&token.text))));
+        }
+        let name = token.text;
+        let declaration = ["OPENQASM", "include", "qreg", "creg", "qubit", "bit", "gate", "opaque", "if"];
+        if condition.is_some() && declaration.contains(&name.as_str()) {
+            return Err(ImportError::at(line, format!("\"{name}\" is not supported inside \"if\".")));
+        }
+        match name.as_str() {
+            "OPENQASM" => {
+                let version = self.next()?;
+                if !["2", "2.0", "3", "3.0", "3.1"].contains(&version.text.as_str()) {
+                    return Err(ImportError::at(line, "Only OpenQASM 2.0 and 3 can be imported."));
+                }
+                self.expect(";")
+            }
+            "include" => {
+                let file = self.next()?;
+                if file.kind != Kind::Str || !["stdgates.inc", "qelib1.inc"].contains(&file.text.as_str()) {
+                    return Err(ImportError::at(line, "Only stdgates.inc and qelib1.inc can be included."));
+                }
+                self.expect(";")
+            }
+            "pragma" => {
+                notes.add(line, "Pragmas and annotations are ignored.");
+                self.skip_line(line);
+                Ok(())
+            }
+            "qreg" | "creg" => {
+                let register = self.word()?;
+                let size = if self.eat("[") {
+                    let size = self.integer()?;
+                    self.expect("]")?;
+                    size
+                } else {
+                    1
+                };
+                self.declare(register, size, name == "qreg", line)?;
+                self.expect(";")
+            }
+            "qubit" | "bit" => self.declaration(name == "qubit", line),
+            "gate" => {
+                let defined = self.word()?;
+                while !self.next()?.is("{") {}
+                self.group("{", "}")?;
+                if gates::is_standard(&defined) {
+                    notes.add(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
+                }
+                self.defined.insert(defined);
+                Ok(())
+            }
+            "opaque" => {
+                let defined = self.word()?;
+                self.defined.insert(defined);
+                self.skip_statement()
+            }
+            "barrier" => {
+                notes.add(line, "Barriers are ignored.");
+                self.skip_statement()
+            }
+            "delay" => {
+                notes.add(line, "Delays are ignored.");
+                self.skip_statement()
+            }
+            "gphase" => {
+                notes.add(line, "Global phase is ignored.");
+                self.skip_statement()
+            }
+            "reset" => {
+                let argument = self.argument(true)?;
+                self.expect(";")?;
+                for qubit in argument.wires {
+                    self.push(Op { line, gate: gates::reset(qubit), bit: None, condition })?;
+                }
+                Ok(())
+            }
+            "measure" => {
+                let source = self.argument(true)?;
+                let destination = if self.eat("->") { Some(self.argument(false)?) } else { None };
+                self.expect(";")?;
+                self.measure(source, destination, line, condition)
+            }
+            "if" => self.conditional(line, notes),
+            "for" | "while" | "def" | "defcal" | "defcalgrammar" | "cal" | "box" | "let" | "const" | "input"
+            | "output" | "int" | "uint" | "float" | "angle" | "bool" | "duration" | "stretch" | "complex" | "array"
+            | "return" | "extern" | "switch" | "break" | "continue" | "end" | "else" => {
+                Err(ImportError::at(line, format!("\"{name}\" is not supported; only straight-line circuits can be imported.")))
+            }
+            _ if self.bits.contains_key(&name) => {
+                // `c[0] = measure q[0];`
+                self.at -= 1;
+                let destination = self.argument(false)?;
+                self.expect("=")?;
+                if !self.tokens.get(self.at).is_some_and(|token| token.is_word("measure")) {
+                    return Err(ImportError::at(line, "Only a measurement can be assigned to a bit."));
+                }
+                self.at += 1;
+                let source = self.argument(true)?;
+                self.expect(";")?;
+                self.measure(source, Some(destination), line, condition)
+            }
+            _ => self.call(name, line, condition, notes),
+        }
+    }
+
+    fn declaration(&mut self, quantum: bool, line: usize) -> Result<(), ImportError> {
+        let size = if self.eat("[") {
+            let size = self.integer()?;
+            self.expect("]")?;
+            size
+        } else {
+            1
+        };
+        let register = self.word()?;
+        self.declare(register.clone(), size, quantum, line)?;
+        if !quantum && self.eat("=") {
+            if !self.tokens.get(self.at).is_some_and(|token| token.is_word("measure")) {
+                return Err(ImportError::at(line, "Only a measurement can initialise a bit."));
+            }
+            self.at += 1;
+            let source = self.argument(true)?;
+            let destination = self.bits.get(&register).map(|register| Argument {
+                wires: (register.offset..register.offset + register.size).collect(),
+                whole: true,
+            });
+            self.measure(source, destination, line, None)?;
+        }
+        self.expect(";")
+    }
+
+    fn declare(&mut self, name: String, size: usize, quantum: bool, line: usize) -> Result<(), ImportError> {
+        if self.qubits.contains_key(&name) || self.bits.contains_key(&name) {
+            return Err(ImportError::at(line, format!("\"{}\" is declared twice.", short(&name))));
+        }
+        if size == 0 {
+            return Err(ImportError::at(line, "A register cannot be empty."));
+        }
+        let (count, limit) = if quantum {
+            (&mut self.qubit_count, CircuitDocument::MAX_ROWS)
+        } else {
+            (&mut self.bit_count, MAX_BITS)
+        };
+        let total = count.checked_add(size).filter(|&total| total <= limit);
+        let Some(total) = total else {
+            return Err(if quantum {
+                too_many_wires(line)
+            } else {
+                ImportError::at(line, format!("More than {MAX_BITS} classical bits are declared."))
+            });
+        };
+        let register = Register { offset: *count, size };
+        *count = total;
+        if quantum { &mut self.qubits } else { &mut self.bits }.insert(name, register);
+        Ok(())
+    }
+
+    /// `name` or `name[index]` of a quantum or classical register.
+    fn argument(&mut self, quantum: bool) -> Result<Argument, ImportError> {
+        let line = self.line();
+        if self.peek_is("$") {
+            return Err(ImportError::at(line, "Physical qubits such as $0 are not supported."));
+        }
+        let name = self.word()?;
+        let registers = if quantum { &self.qubits } else { &self.bits };
+        let Some(register) = registers.get(&name).copied() else {
+            let kind = if quantum { "quantum" } else { "classical" };
+            return Err(ImportError::at(line, format!("\"{}\" is not a declared {kind} register.", short(&name))));
+        };
+        if !self.eat("[") {
+            return Ok(Argument { wires: (register.offset..register.offset + register.size).collect(), whole: true });
+        }
+        let negative = self.eat("-");
+        let index = self.integer()?;
+        let index = if negative { register.size.checked_sub(index).filter(|_| index > 0) } else { Some(index) };
+        let index = index.filter(|&index| index < register.size);
+        let Some(index) = index else {
+            return Err(ImportError::at(line, format!("This index is outside \"{}\".", short(&name))));
+        };
+        if !self.eat("]") {
+            return Err(ImportError::at(line, "Only a single number is supported as an index."));
+        }
+        Ok(Argument { wires: vec![register.offset + index], whole: false })
+    }
+
+    fn push(&mut self, op: Op) -> Result<(), ImportError> {
+        if self.ops.len() >= MAX_GATES {
+            return Err(too_many_gates(op.line));
+        }
+        self.ops.push(op);
+        Ok(())
+    }
+
+    fn measure(
+        &mut self,
+        source: Argument,
+        destination: Option<Argument>,
+        line: usize,
+        condition: Option<Condition>,
+    ) -> Result<(), ImportError> {
+        if destination.as_ref().is_some_and(|bits| bits.wires.len() != source.wires.len()) {
+            return Err(ImportError::at(line, "The measured qubits and the bits differ in number."));
+        }
+        for (index, &qubit) in source.wires.iter().enumerate() {
+            let bit = destination.as_ref().and_then(|bits| bits.wires.get(index).copied());
+            self.push(Op { line, gate: gates::measurement(qubit), bit, condition })?;
+        }
+        Ok(())
+    }
+
+    /// `if (c[0]) ...`, `if (c == 1) { ... }` and the OpenQASM 2 form.
+    fn conditional(&mut self, line: usize, notes: &mut Notes) -> Result<(), ImportError> {
+        self.expect("(")?;
+        let negated = self.eat("!");
+        let bits = self.argument(false)?;
+        let &[bit] = bits.wires.as_slice() else {
+            return Err(ImportError::at(line, "A condition can test only a single bit, not a whole register."));
+        };
+        let mut value = !negated;
+        let equal = self.eat("==");
+        if equal || self.eat("!=") {
+            let token = self.next()?;
+            let compared = match token.text.as_str() {
+                "1" | "true" => true,
+                "0" | "false" => false,
+                _ => return Err(ImportError::at(line, "A bit can only be compared with 0 or 1.")),
+            };
+            if negated {
+                return Err(ImportError::at(line, "This condition is too complex."));
+            }
+            value = compared == equal;
+        }
+        if !self.eat(")") {
+            return Err(ImportError::at(line, "Only a test of one bit is supported as a condition."));
+        }
+        let condition = Some(Condition { bit, value });
+        if self.eat("{") {
+            while !self.eat("}") {
+                if self.at >= self.tokens.len() {
+                    return Err(ImportError::at(line, "This \"if\" block is never closed."));
+                }
+                self.statement(condition, notes)?;
+            }
+        } else {
+            self.statement(condition, notes)?;
+        }
+        if self.tokens.get(self.at).is_some_and(|token| token.is_word("else")) {
+            return Err(ImportError::at(self.line(), "\"else\" is not supported."));
+        }
+        Ok(())
+    }
+
+    /// A gate call, with any modifiers.
+    fn call(&mut self, mut name: String, line: usize, condition: Option<Condition>, notes: &mut Notes) -> Result<(), ImportError> {
+        // Added controls, in operand order: `true` for `ctrl`, `false` for `negctrl`.
+        let mut controls: Vec<bool> = Vec::new();
+        let mut inverse = false;
+        while matches!(name.as_str(), "ctrl" | "negctrl" | "inv" | "pow") {
+            if name == "pow" {
+                return Err(ImportError::at(line, "The \"pow\" modifier is not supported."));
+            }
+            if name == "inv" {
+                inverse = !inverse;
+            } else {
+                let count = if self.eat("(") {
+                    let count = self.integer()?;
+                    self.expect(")")?;
+                    count
+                } else {
+                    1
+                };
+                if count == 0 || count > MAX_ITEMS - controls.len().min(MAX_ITEMS) {
+                    return Err(ImportError::at(line, "This number of controls is not possible."));
+                }
+                controls.resize(controls.len() + count, name == "ctrl");
+            }
+            self.expect("@")?;
+            name = self.word()?;
+        }
+
+        let mut angles = Vec::new();
+        if self.eat("(") {
+            let inner = self.group("(", ")")?;
+            let mut depth = 0i64;
+            let mut start = 0;
+            for (index, token) in inner.iter().enumerate() {
+                depth += i64::from(token.is("(")) - i64::from(token.is(")"));
+                if depth == 0 && token.is(",") {
+                    angles.push(angle_text(inner.get(start..index).unwrap_or_default(), line)?);
+                    start = index + 1;
+                }
+                if angles.len() >= MAX_ITEMS {
+                    return Err(ImportError::at(line, "This gate has too many arguments."));
+                }
+            }
+            if !inner.is_empty() {
+                angles.push(angle_text(inner.get(start..).unwrap_or_default(), line)?);
+            }
+        }
+
+        let mut arguments = Vec::new();
+        while !self.eat(";") {
+            if !arguments.is_empty() {
+                self.expect(",")?;
+            }
+            arguments.push(self.argument(true)?);
+            if arguments.len() > MAX_ITEMS {
+                return Err(ImportError::at(line, "This gate has too many qubits."));
+            }
+        }
+
+        // Whole registers are applied element by element.
+        let mut times = None;
+        for argument in arguments.iter().filter(|argument| argument.whole) {
+            let size = argument.wires.len();
+            if times.is_some_and(|times| times != size) {
+                return Err(ImportError::at(line, "The registers in this statement differ in size."));
+            }
+            times = Some(size);
+        }
+
+        // A user's own gate has no known meaning, unless it shadows a standard name.
+        if self.defined.contains(&name) && !gates::is_standard(&name) && !controls.is_empty() {
+            return Err(ImportError::at(line, "Modifiers on a custom gate are not supported."));
+        }
+
+        for application in 0..times.unwrap_or(1) {
+            let wires: Vec<usize> = arguments
+                .iter()
+                .filter_map(|argument| argument.wires.get(if argument.whole { application } else { 0 }).copied())
+                .collect();
+            let gate = if controls.is_empty() && !inverse {
+                gates::gate(&name, &angles, wires, line, notes)?
+            } else {
+                modified(&name, &angles, wires, &controls, inverse, line, notes)?
+            };
+            self.push(Op { line, gate, bit: None, condition })?;
+        }
+        Ok(())
+    }
+}
+
+/// A standard gate under `ctrl`, `negctrl` or `inv`, where the editor can show
+/// the result.
+fn modified(
+    name: &str,
+    angles: &[String],
+    wires: Vec<usize>,
+    controls: &[bool],
+    inverse: bool,
+    line: usize,
+    notes: &mut Notes,
+) -> Result<super::builder::GateOp, ImportError> {
+    let unsupported = || {
+        ImportError::at(line, format!("This modifier on \"{}\" is not supported.", short(name)))
+    };
+    let name = match (inverse, name) {
+        (false, name) => name,
+        (true, "s") => "sdg",
+        (true, "sdg") => "s",
+        (true, "t") => "tdg",
+        (true, "tdg") => "t",
+        (true, name @ ("h" | "x" | "y" | "z" | "cx" | "ccx" | "cz" | "swap")) => name,
+        _ => return Err(unsupported()),
+    };
+    if controls.is_empty() {
+        return gates::gate(name, angles, wires, line, notes);
+    }
+    if wires.len() <= controls.len() || (1..wires.len()).any(|i| wires[..i].contains(&wires[i])) {
+        return Err(ImportError::at(line, "The controls and targets of this gate do not add up."));
+    }
+    let base: Vec<usize> = (0..wires.len() - controls.len()).collect();
+    let targets = wires[controls.len()..].to_vec();
+    // Check the base gate's own angle and qubit counts.
+    let inner = gates::gate(name, angles, base, line, notes)?;
+    let open_controls: Vec<usize> =
+        controls.iter().zip(&wires).filter(|(closed, _)| !**closed).map(|(_, &wire)| wire).collect();
+    let single_x = inner.operation == GateType::SingleQubit && inner.label == "X";
+    let single_z = inner.operation == GateType::SingleQubit && inner.label == "Z";
+    let phase = matches!(name, "p" | "u1" | "phase");
+    let mut gate = if single_x || inner.operation == GateType::CNOT {
+        let mut gate = super::builder::GateOp::new(GateType::CNOT, wires.clone(), "");
+        gate.control_count = controls.len() + if single_x { 0 } else { inner.control_count };
+        gate
+    } else if single_z && controls.len() == 1 && targets.len() == 1 {
+        super::builder::GateOp::new(GateType::CZ, wires.clone(), "")
+    } else if phase && controls.len() == 1 {
+        let angle = angles.first().cloned().unwrap_or_default();
+        super::builder::GateOp::new(GateType::ControlledPhase, wires.clone(), angle)
+    } else {
+        return Err(unsupported());
+    };
+    gate.open_controls = open_controls;
+    Ok(gate)
+}

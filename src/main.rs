@@ -25,6 +25,7 @@ mod quantikz_export;
 mod qasm_export;
 mod qiskit_export;
 mod project_file;
+mod import;
 #[cfg(not(target_family = "wasm"))]
 mod file_io;
 #[cfg(target_family = "wasm")]

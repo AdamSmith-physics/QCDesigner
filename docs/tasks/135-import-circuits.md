@@ -38,6 +38,12 @@ A static reader for straight-line scripts. **Never execute Python.** Any circuit
 
 Find the `quantikz` environment in a larger document. Read everything our exporter writes, plus `\gate[n]{..}` and `\gate[wires=n]{..}`, `\ctrl`, `\control`, `\targ`, `\swap`, `\targX`, `\phase`, `\meter`, `\lstick`, `\rstick`, `\qw`, `\cw`, `\setwiretype`, `\wire` and `wire types`. Labels keep their LaTeX, or become plain text for `\text{..}`. Decoration (`\slice`, `\gategroup`, spacing) is ignored with a note. Anything that changes meaning and has no equivalent, such as `\octrl`, is refused.
 
+### Version
+
+Bump the app version to 0.3.0 (`Cargo.toml` and the QCDesigner entry in `Cargo.lock`; no dependency changes). Open controls (task 136) land first as 0.2.0.
+
+Open controls and conditions on a bit being 0 are refused for now. The parsers carry the control polarity and required bit value in the shared operation type and the builder refuses them, so support can be added on this branch once task 136 is merged.
+
 ### Not in scope
 
 TikZ and SVG import, evaluating Python, expanding custom gate definitions, merging into the open circuit, drag-and-drop of source files.
@@ -51,6 +57,8 @@ TikZ and SVG import, evaluating Python, expanding custom gate definitions, mergi
 - [ ] Refusals name the line and the construct. Nothing affecting the circuit is dropped silently.
 - [ ] An import is unsaved work with no path, one step from the previous circuit's prompt, on desktop and web.
 - [ ] Text editing keys work in the dialog and never edit the circuit behind it. Escape closes it.
+
+- [ ] The app version is 0.3.0 and `--locked` builds pass.
 
 ## Verification
 

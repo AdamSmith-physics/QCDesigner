@@ -1,0 +1,371 @@
+//! Importer tests: samples of the kind found in textbooks and tutorials, our
+//! exporters' golden files, and malformed input.
+
+use super::*;
+use crate::models::CircuitDocument;
+use crate::utils::{GateType, MeterOutput};
+
+/// One line per gate, by column then top wire: `column name wires` with the
+/// label, `->row` for a routed result and `if row` for a condition.
+pub(super) fn describe(document: &CircuitDocument) -> Vec<String> {
+    let mut gates: Vec<_> = document.gates().collect();
+    gates.sort_by_key(|gate| (gate.column(), gate.operands().iter().copied().min()));
+    gates
+        .iter()
+        .map(|gate| {
+            let name = match gate.operation() {
+                GateType::SingleQubit => gate.label.clone(),
+                GateType::Measurement => match gate.meter_output() {
+                    MeterOutput::Classical => "M/c".into(),
+                    MeterOutput::End => "M/end".into(),
+                    MeterOutput::Quantum => "M".into(),
+                },
+                GateType::Reset => "reset".into(),
+                GateType::CNOT => "CNOT".into(),
+                GateType::CZ => "CZ".into(),
+                GateType::Swap => "SWAP".into(),
+                GateType::ControlledPhase => format!("CP({})", gate.label),
+                GateType::RXX => format!("RXX({})", gate.label),
+                GateType::RYY => format!("RYY({})", gate.label),
+                GateType::RZZ => format!("RZZ({})", gate.label),
+                _ => format!("box({})", gate.label),
+            };
+            let wires: Vec<String> = gate.operands().iter().map(ToString::to_string).collect();
+            let mut text = format!("{} {name} {}", gate.column(), wires.join(","));
+            if let Some(row) = gate.result_wire() {
+                text.push_str(&format!(" ->{row}"));
+            }
+            if let Some(row) = document.condition_wire(gate) {
+                text.push_str(&format!(" if {row}"));
+            }
+            text
+        })
+        .collect()
+}
+
+fn ok(source: &str, format: Format) -> Imported {
+    match import(source, format, None) {
+        Ok(imported) => imported,
+        Err(error) => panic!("{error}\n{source}"),
+    }
+}
+
+fn gates(source: &str) -> Vec<String> {
+    describe(&ok(source, Format::Auto).document)
+}
+
+fn error(source: &str, format: Format) -> ImportError {
+    match import(source, format, None) {
+        Ok(imported) => panic!("imported {:?}\n{source}", describe(&imported.document)),
+        Err(error) => error,
+    }
+}
+
+/// The error of an OpenQASM 3 program over `qubit[3] q; bit[2] c;`, whose first
+/// statement is on line 3.
+fn qasm_error(body: &str) -> ImportError {
+    error(&format!("OPENQASM 3.0;\nqubit[3] q; bit[2] c;\n{body}\n"), Format::OpenQasm)
+}
+
+#[track_caller]
+fn refused(body: &str, line: usize, about: &str) {
+    let error = qasm_error(body);
+    assert_eq!(error.line, Some(line), "{body}: {error}");
+    assert!(error.message.contains(about), "{body}: {error}");
+}
+
+#[test]
+fn a_textbook_openqasm_2_program() {
+    let source = r#"
+// Deutsch-Jozsa style example
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[3];
+creg c[3];
+h q;            // broadcast
+barrier q;
+cx q[0],q[2];
+ccx q[0], q[1], q[2];
+u1(pi/4) q[1];
+measure q -> c;
+"#;
+    let imported = ok(source, Format::Auto);
+    assert_eq!(
+        describe(&imported.document),
+        ["0 H 0", "0 H 1", "0 H 2", "1 CNOT 0,2", "2 CNOT 0,1,2", "3 M/c 0", "3 P(pi/4) 1", "3 M/c 2", "4 M/c 1"]
+    );
+    assert_eq!(imported.document.rows(), 3);
+    assert!(imported.notes.iter().any(|note| note.starts_with("Line 8: Barriers")), "{:?}", imported.notes);
+}
+
+#[test]
+fn teleportation_in_openqasm_3_routes_the_bits_conditions_read() {
+    let source = r#"
+OPENQASM 3;
+include "stdgates.inc";
+qubit[3] q;
+bit[2] c;
+/* prepare a Bell pair,
+   then teleport q[0] */
+h q[1];
+cx q[1], q[2];
+cx q[0], q[1];
+h q[0];
+c[0] = measure q[0];
+c[1] = measure q[1];
+if (c[1]) x q[2];
+if (c[0] == 1) {
+    z q[2];
+}
+"#;
+    assert_eq!(
+        gates(source),
+        [
+            "0 H 1",
+            "1 CNOT 1,2",
+            "2 CNOT 0,1",
+            "3 H 0",
+            "3 M/c 1 ->4",
+            "4 M/c 0 ->3",
+            "5 X 2 if 4",
+            "6 Z 2 if 3",
+        ]
+    );
+}
+
+#[test]
+fn several_registers_single_qubits_and_bit_initialisers() {
+    let source = "qubit a;\nqubit[2] b;\nbit m = measure a;\nbit[2] n = measure b;\nif (m) x b[-1];\nif(n[0]==true) y b[0];";
+    // m and n[0] are read, so each gets a classical wire; n[1] stays a plain meter.
+    let imported = ok(source, Format::OpenQasm);
+    assert_eq!(imported.document.rows(), 5);
+    // A gate after a measurement on the same qubit keeps the wire quantum.
+    assert_eq!(describe(&imported.document), ["0 M/c 0 ->3", "1 M 1 ->4", "2 M 2", "3 X 2 if 3", "4 Y 1 if 4"]);
+}
+
+#[test]
+fn a_qasm2_condition_on_a_one_bit_register_and_a_reused_qubit() {
+    let source = "OPENQASM 2.0;\nqreg q[2];\ncreg c0[1];\nmeasure q[0] -> c0[0];\nif(c0==1) x q[1];\nreset q[0];\nh q[0];";
+    assert_eq!(gates(source), ["0 M 0 ->2", "1 reset 0", "1 X 1 if 2", "2 H 0"].map(String::from).to_vec());
+}
+
+#[test]
+fn every_standard_gate_and_modifier() {
+    let source = r#"
+qubit[4] q;
+x q[0]; y q[0]; z q[0]; s q[0]; sdg q[0]; t q[0]; tdg q[0];
+rx(pi/2) q[1]; ry(-pi / 4) q[1]; rz(2*π) q[1]; p(0.5) q[1];
+cp(pi/8) q[0], q[1]; cu1(1e-3) q[2], q[3];
+rxx(0.1) q[0], q[1]; ryy(0.2) q[2], q[3]; rzz(theta) q[0], q[1];
+swap q[0], q[3]; cz q[1], q[2];
+ctrl @ x q[0], q[1];
+ctrl(2) @ x q[0], q[1], q[2];
+ctrl @ cx q[0], q[1], q[2];
+ctrl @ z q[0], q[1];
+ctrl @ p(pi) q[2], q[3];
+inv @ s q[3];
+CX q[2], q[3];
+"#;
+    let found = gates(source);
+    let names: Vec<&str> = found.iter().map(|line| line.split_once(' ').unwrap().1).collect();
+    for expected in [
+        "X 0", "Y 0", "Z 0", "S 0", "S† 0", "T 0", "T† 0", "Rx(pi/2) 1", "Ry(-pi/4) 1", "Rz(2*π) 1", "P(0.5) 1",
+        "CP(pi/8) 0,1", "CP(1e-3) 2,3", "RXX(0.1) 0,1", "RYY(0.2) 2,3", "RZZ(theta) 0,1", "SWAP 0,3", "CZ 1,2",
+        "CNOT 0,1", "CNOT 0,1,2", "CZ 0,1", "CP(pi) 2,3", "S† 3", "CNOT 2,3",
+    ] {
+        assert!(names.contains(&expected), "{expected}: {found:?}");
+    }
+    // Rotation labels are what the Qiskit exporter reads back.
+    let document = ok("qubit q; rx(pi/2) q;", Format::OpenQasm).document;
+    assert!(crate::qiskit_export::export_qiskit(&document).unwrap().contains("qc.rx(1.5707963267948966, 0)"));
+}
+
+#[test]
+fn unknown_and_custom_gates_become_labelled_boxes() {
+    let source = r#"
+OPENQASM 2.0;
+include "qelib1.inc";
+gate oracle(a) x, y { cx x, y; rz(a) y; }
+opaque magic q;
+qreg q[3];
+oracle(pi) q[0], q[2];
+magic q[1];
+sx q[0];
+cy q[0], q[1];
+H q[2];
+"#;
+    let imported = ok(source, Format::Auto);
+    assert_eq!(
+        describe(&imported.document),
+        ["0 box(oracle(pi)) 0,2", "1 √X 0", "1 magic 1", "1 H gate 2", "2 box(CY) 0,1"]
+    );
+    assert!(imported.notes.iter().any(|note| note.contains("\"oracle\"")), "{:?}", imported.notes);
+}
+
+#[test]
+fn program_order_is_kept_on_shared_wires_and_bits() {
+    // The second measurement into c[0] must stay after the condition on the first.
+    let source = "qubit[3] q; bit c;\nc = measure q[0];\nif (c) x q[1];\nc = measure q[2];\nh q[1];";
+    assert_eq!(gates(source), ["0 M/c 0 ->3", "1 X 1 if 3", "2 H 1", "2 M/c 2 ->3"]);
+    // A gate on a crossed wire may share earlier columns, not the span's.
+    let source = "qubit[3] q;\nh q[0];\ncx q[0], q[2];\nx q[1];";
+    assert_eq!(gates(source), ["0 H 0", "0 X 1", "1 CNOT 0,2"]);
+}
+
+#[test]
+fn refusals_name_the_line_and_construct() {
+    refused("for int i in [0:2] { h q[i]; }", 3, "\"for\"");
+    refused("h q[0];\ndef f(qubit a) { h a; }", 4, "\"def\"");
+    refused("const int n = 2;", 3, "\"const\"");
+    refused("negctrl @ x q[0], q[1];", 3, "Open controls");
+    refused("ctrl @ negctrl @ x q[0], q[1], q[2];", 3, "Open controls");
+    refused("c[0] = measure q[0];\nif (c[0] == 0) x q[1];", 4, "bit being 0");
+    refused("c[0] = measure q[0];\nif (!c[0]) x q[1];", 4, "bit being 0");
+    refused("c[0] = measure q[0];\nif (c != 1) x q[1];", 4, "whole register");
+    refused("if (c[0]) x q[1];", 3, "no measurement");
+    refused("c[0] = measure q[0];\nif (c[0]) cx q[1], q[2];", 4, "single-qubit");
+    refused("c[0] = measure q[0];\nif (c[0]) { x q[1]; } else { z q[1]; }", 4, "else");
+    refused("ctrl @ h q[0], q[1];", 3, "modifier");
+    refused("pow(2) @ x q[0];", 3, "pow");
+    refused("include \"other.inc\";", 3, "stdgates");
+    refused("h r[0];", 3, "not a declared");
+    refused("h q[3];", 3, "outside");
+    refused("h q[-4];", 3, "outside");
+    refused("cx q[0], q[0];", 3, "same qubit twice");
+    refused("cx q[0];", 3, "number of qubits");
+    refused("rx q[0];", 3, "angle");
+    refused("rx(\"a\") q[0];", 3, "angle");
+    refused("h $0;", 3, "Physical");
+    refused("h q[0]", 3, "Expected");
+    refused("c[0] = 1;", 3, "measurement");
+    refused("qubit[2] q;", 3, "twice");
+    refused("measure q -> c;", 3, "differ in number");
+    refused("/* open", 3, "never closed");
+    refused("h q[0]);", 3, "bracket");
+}
+
+#[test]
+fn huge_and_hostile_input_is_refused_without_panicking() {
+    for source in [
+        "qubit[101] q;",
+        "qubit[99999999999999999999999999] q;",
+        "qubit[18446744073709551615] q; qubit[2] r;",
+        "qreg q[0];",
+        "qubit q; bit[4294967295] c;",
+        "qubit[100] q; bit c; c = measure q[0]; if (c) x q[1];",
+        "qubit q; ctrl(18446744073709551615) @ x q;",
+        "qubit q; ctrl(101) @ ctrl(101) @ x q;",
+    ] {
+        error(source, Format::OpenQasm);
+    }
+    let many = format!("qubit[100] q;\n{}", "h q;\n".repeat(100_000));
+    assert!(error(&many, Format::OpenQasm).message.contains("too large"));
+    let wide = format!("qubit[100] q;\n{}", "h q[0];\n".repeat(600));
+    assert!(error(&wide, Format::OpenQasm).message.contains("grid cells"));
+    let huge = "x".repeat(MAX_SOURCE_BYTES + 1);
+    assert!(error(&huge, Format::OpenQasm).message.contains("larger than"));
+    // Deep nesting must not recurse.
+    for open in ["(", "[", "{"] {
+        error(&format!("qubit q; rx({} q;", open.repeat(200_000)), Format::OpenQasm);
+        error(&format!("qubit q; gate g a {}", "{".repeat(200_000)), Format::OpenQasm);
+    }
+    error(&format!("qubit q; bit c; c = measure q; {} x q;", "if (c) ".repeat(20_000)), Format::OpenQasm);
+    error(&format!("qubit q; bit c; {}", "if (c) { ".repeat(20_000)), Format::OpenQasm);
+    for empty in ["", "   \n\t", "OPENQASM 3.0;", "// only a comment"] {
+        error(empty, Format::OpenQasm);
+    }
+    error("hello, world", Format::Auto);
+}
+
+/// Every prefix and a few manglings of a program end in a result, not a panic.
+pub(super) fn survives_mangling(source: &str, format: Format) {
+    let chars: Vec<char> = source.chars().collect();
+    for end in 0..chars.len() {
+        let _ = import(&chars[..end].iter().collect::<String>(), format, None);
+    }
+    for at in (0..chars.len()).step_by(3) {
+        for junk in ["", "(", ")", "{", "}", "[", "\"", "é≠\u{1F600}", "-1", "999999999999999999999", "\\", "&", "'''"] {
+            let mut mangled: String = chars[..at].iter().collect();
+            mangled.push_str(junk);
+            mangled.extend(&chars[at + 1..]);
+            let _ = import(&mangled, format, None);
+        }
+    }
+}
+
+#[test]
+fn mangled_openqasm_never_panics() {
+    survives_mangling(
+        "OPENQASM 3.0;\ninclude \"stdgates.inc\";\nqubit[3] q;\nbit[2] c;\ngate g(a) x { rz(a) x; }\nctrl(2) @ x q[0], q[1], q[-1];\ng(pi/2) q;\nc[0] = measure q[0];\nif (c[0] == 1) { x q[1]; }\nmeasure q[1] -> c[1]; /* end */",
+        Format::OpenQasm,
+    );
+}
+
+#[test]
+fn a_large_valid_program_imports_quickly() {
+    let body: String = (0..MAX_GATES).map(|i| format!("h q[{}];\n", i % 20)).collect();
+    let started = std::time::Instant::now();
+    let imported = ok(&format!("qubit[20] q;\n{body}"), Format::OpenQasm);
+    assert_eq!(imported.document.gates().count(), MAX_GATES);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    let over = format!("qubit[20] q;\n{body}h q[0];");
+    assert!(error(&over, Format::OpenQasm).message.contains("gates"));
+}
+
+fn golden(folder: &str, extension: &str) -> Vec<(String, String)> {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(folder);
+    let mut files: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    files.sort();
+    assert!(files.len() >= 5);
+    files
+}
+
+/// The program without comments and the lines that depend on wire positions.
+fn code(source: &str, comment: &str) -> Vec<String> {
+    source.lines().filter(|line| !line.starts_with(comment) && !line.is_empty()).map(str::to_string).collect()
+}
+
+/// The statements acting on each qubit, in order. Independent gates may be
+/// listed in another order after an import, which this ignores.
+fn per_qubit(lines: &[String], qubit: impl Fn(usize) -> String) -> Vec<Vec<String>> {
+    (0..8).map(|i| lines.iter().filter(|line| line.contains(&qubit(i))).cloned().collect()).collect()
+}
+
+#[test]
+fn golden_openqasm_files_import_and_export_the_same_program() {
+    for (name, source) in golden("qasm", "qasm") {
+        // An empty circuit has no registers, so there is nothing to import.
+        if name == "empty" {
+            continue;
+        }
+        let imported = ok(&source, Format::Auto);
+        let exported = crate::qasm_export::export_openqasm(&imported.document).unwrap();
+        let mut expected = code(&source, "//");
+        if name == "measured" {
+            // Exception: two measurements share a bit that no condition reads, so
+            // each becomes a plain meter with its own bit.
+            expected = expected
+                .iter()
+                .map(|line| line.replace("bit[1] c;", "bit[2] c;").replace("c[0] = measure q[1];", "c[1] = measure q[1];"))
+                .collect();
+        }
+        let exported = code(&exported, "//");
+        if name == "reset_and_end" || name == "supported_gates" {
+            // Exception: independent gates that now share a column are listed in
+            // another order.
+            let qubit = |i| format!("q[{i}];");
+            assert_eq!(per_qubit(&exported, qubit), per_qubit(&expected, qubit), "{name}");
+            assert_eq!(exported.len(), expected.len(), "{name}");
+        } else {
+            assert_eq!(exported, expected, "{name}");
+        }
+    }
+}
