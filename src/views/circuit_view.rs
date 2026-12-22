@@ -5,9 +5,12 @@ use gpui_kit::prelude::FluentBuilder;
 use crate::utils::constants::gate_button::{BUTTON_BG, BUTTON_FG};
 use std::{cell::{Cell, RefCell}, rc::Rc, collections::HashMap};
 use crate::layout;
+use crate::layout_lines::{boundary_extra, dashes, line_y_range};
 use crate::models::{Circuit, GridGeometry, PixelRect};
 use crate::utils::{Coordinate, GateType, defaults::render_settings::WIRE_LABEL_FONT_SIZE, dimensions, pixel_snap};
 use crate::components::{ CentreLayout, LatexLabel, ScrollCenter, MeasuredElement, add_gate_button, box_connection_button, cnot_button, controlled_phase_button, cz_button, gate_button, ring_cut, swap_button };
+
+mod lines;
 
 // --- end of imports ---
 
@@ -453,6 +456,9 @@ impl Render for CircuitView {
         // Per wire: the centre x and outer radius of each open control or condition on it.
         let rings = Rc::new(RefCell::new(vec![Vec::<(f32, f32)>::new(); num_rows]));
         let cells = document.cell_map();
+        // Barriers and slices lie in the gaps between columns, which widen for them.
+        let line_extras = boundary_extra(document, &render_settings);
+        let titles = self.slice_titles(circuit, &connector_labels, render_settings, window, cx);
         let mut col_divs: Vec<AnyElement> = Vec::new();
         let mut top_inset = 0.0_f32;
         // Each column reports where it was drawn, so a marquee can be mapped back to cells.
@@ -658,10 +664,72 @@ impl Render for CircuitView {
                 }
             }
         
+            // Each line hangs from the column after it; the last one's from the column before.
+            for line in document.lines() {
+                let after_last = col + 1 == num_cols && line.boundary() == num_cols;
+                if line.boundary() != col && !after_last { continue; }
+                let gap = render_settings.column_gap + line_extras[line.boundary()];
+                let (y_start, y_end) = line_y_range(&render_settings, &line.wires(num_rows));
+                let title = titles.by_line.get(&line.id());
+                top_inset = top_inset.max(-y_start).max(title.map_or(0.0, |title| -(y_start + title.top * zoom)));
+                let id = line.id();
+                let selected = circuit.is_selected(id);
+                // `cx` is borrowed by `circuit` here, so these reach the view weakly.
+                let view = cx.weak_entity();
+                let click = move || {
+                    let view = view.clone();
+                    move |event: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        cx.stop_propagation();
+                        let toggle = event.modifiers().shift;
+                        view.update(cx, |this: &mut CircuitView, cx| {
+                            if this.take_click_suppression() {
+                                return;
+                            }
+                            this.circuit.update(cx, |circ, cx: &mut Context<Circuit>| {
+                                circ.click_line(id, toggle);
+                                cx.notify();
+                            });
+                        }).ok();
+                    }
+                };
+                let color = if selected { rgb(0x3b82f6) } else { rgb(0x000000) };
+                let thickness = render_settings.line_thickness;
+                let dashes = dashes(line.is_barrier(), 0.0, y_end - y_start, zoom).into_iter().map(move |(from, to)| {
+                    div().absolute().left(px((gap - thickness) / 2.0)).top(px(from)).w(px(thickness)).h(px(to - from)).bg(color)
+                });
+                let title = title.map(|&lines::SliceTitle { top, size, error }| {
+                    let (width, height) = (size.width * zoom, size.height * zoom);
+                    // An error starts at its line, so its first words stay in view.
+                    let left = if error { 0.0 } else { (gap - width) / 2.0 };
+                    let content = if error {
+                        div().w_full().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
+                            .child(circuit.latex_label(id).clone().into_any_element())
+                    } else if line.latex() {
+                        div().child(circuit.latex_label(id).clone().into_any_element())
+                    } else {
+                        div().font_family(figure_family.clone()).text_size(px(render_settings.gate_label_font_size()))
+                            .line_height(px(height)).whitespace_nowrap().child(line.title().to_string())
+                    };
+                    div().id(id.element_id("slice-title")).absolute().left(px(left)).top(px(top * zoom))
+                        .w(px(width)).h(px(height)).flex().items_center().justify_center()
+                        .text_color(color).cursor_pointer().on_click(click()).child(content)
+                });
+                let strip = div().id(id.element_id("line")).absolute().top(px(y_start)).w(px(gap)).h(px(y_end - y_start))
+                    .cursor_pointer().on_click(click())
+                    .when(selected, |strip| strip.bg(rgba(0x3b82f633)))
+                    .children(dashes)
+                    .children(title);
+                let strip = if after_last { strip.right(px(-gap)) } else { strip.left(px(-gap)) };
+                col_elems.push(strip.into_any_element());
+            }
+
             let geometry = grid_geometry.clone();
             col_divs.push(
                 MeasuredElement::new(
                     div()
+                        .relative()
+                        .ml(px(line_extras[col]))
+                        .when(col + 1 == num_cols, |column| column.mr(px(line_extras[num_cols])))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -855,8 +923,15 @@ impl Render for CircuitView {
         let circuit_grid = div().relative().flex().flex_row().items_start().px(px(render_settings.column_gap)).gap(px(render_settings.column_gap)).child(wire_canvas).children(col_divs);
         // Reserve scrollable space above the whole diagram for labels over the first wire.
         // The wire gutter and grid must move together.
+        // Slice titles may also reach past the gutter or the wire-end toggles. A
+        // side gets room only for what reaches further than it already does.
+        let side_inset = |reach: f32, taken: f32| if reach > taken { (reach - taken).ceil() + 1.0 } else { 0.0 };
+        let left_inset = side_inset(titles.reach.0, gutter_content_width + gutter_gap);
+        let right_inset = side_inset(titles.reach.1, render_settings.gate_size);
         let content = div()
             .pt(px(top_inset.ceil()))
+            .pl(px(left_inset))
+            .pr(px(right_inset))
             .flex()
             .flex_row()
             .items_start()

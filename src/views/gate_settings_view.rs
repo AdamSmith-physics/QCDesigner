@@ -13,6 +13,8 @@ use gpui_kit::component::{
 use crate::models::{Circuit, CnotRole};
 use crate::utils::{ConnectionStyle, GateId, GateType, MeterOutput, ResultStyle, SwapStyle};
 
+mod lines;
+
 #[allow(dead_code)]
 /// View for configuring properties of a selected gate.
 pub struct GateSettingsView {
@@ -23,6 +25,9 @@ pub struct GateSettingsView {
     label_input: Entity<InputState>,
     connector_label_input: Entity<InputState>,
     synced_connector: Option<(GateId, String)>,
+    title_input: Entity<InputState>,
+    /// The slice and title last pushed into `title_input`.
+    synced_title: Option<(GateId, String)>,
 
     // Private fields
     /// Transient inspector options, ordered Control then Target.
@@ -52,16 +57,21 @@ impl GateSettingsView {
                 .placeholder("Optional")
                 .default_value(synced_connector.as_ref().map(|(_, label)| label.clone()).unwrap_or_default())
         });
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
         let _subscriptions = vec![
+            cx.subscribe_in(&title_input, window, Self::on_input_event),
             cx.subscribe_in(&connector_label_input, window, Self::on_input_event),
             cx.subscribe_in(&label_input, window, Self::on_input_event),
             cx.observe_in(&circuit, window, |this, _circuit, window, cx| {
                 this.update_strings(window, cx);
+                this.update_title(window, cx);
                 cx.notify()
             }),
         ];
 
-        Self {
+        let mut view = Self {
+            title_input,
+            synced_title: None,
             circuit: circuit,
             label_input,
             connector_label_input,
@@ -70,7 +80,9 @@ impl GateSettingsView {
             controls_multiple: false,
             synced,
             _subsciptions: _subscriptions,
-         }
+         };
+        view.update_title(window, cx);
+        view
      }
 
     fn connector_label(circuit: &Entity<Circuit>, cx: &App) -> Option<(GateId, String)> {
@@ -151,6 +163,8 @@ impl GateSettingsView {
              InputEvent::PressEnter { .. } | InputEvent::Blur => {
                  if state == &self.label_input {
                      self.commit_label(window, cx);
+                 } else if state == &self.title_input {
+                     self.commit_title(window, cx);
                  } else if state == &self.connector_label_input {
                      self.commit_connector_label(window, cx);
                  }
@@ -723,6 +737,15 @@ impl GateSettingsView {
 
 impl Render for GateSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.render_line(cx) {
+            Some(panel) => panel,
+            None => self.render_gate(cx).into_any_element(),
+        }
+    }
+}
+
+impl GateSettingsView {
+    fn render_gate(&mut self, cx: &mut Context<Self>) -> Div {
 
         let circuit = self.circuit.read(cx);
         let Some(selected_gate) = circuit.selected_gate() else {
@@ -735,7 +758,8 @@ impl Render for GateSettingsView {
                  .size_full()
                  .items_center()
                  .child(if count > 1 {
-                     format!("{count} gates selected")
+                     let noun = if circuit.selection_has_line() { "items" } else { "gates" };
+                     format!("{count} {noun} selected")
                  } else {
                      "Please select a gate!".to_string()
                  })

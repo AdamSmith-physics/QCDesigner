@@ -18,6 +18,8 @@ pub struct CircuitDocument {
     rows: usize,
     columns: usize,
     gates: Vec<Gate>,
+    /// Barriers and slices; see `line.rs`.
+    pub(super) lines: Vec<super::line::Line>,
     wire_labels: Vec<WireLabel>,
     pub render_settings: RenderSettings,
     name: String,
@@ -117,6 +119,7 @@ impl CircuitDocument {
             rows,
             columns,
             gates: Vec::new(),
+            lines: Vec::new(),
             wire_labels: vec![WireLabel::default(); rows],
             render_settings: RenderSettings::default(),
             name: String::new(),
@@ -335,10 +338,10 @@ impl CircuitDocument {
     }
 
     /// Size the grid from its content: `DEFAULT_COLUMNS`, or the last used
-    /// column plus `MIN_FREE_COLUMNS` when that is more, limited by
+    /// column (or line boundary) plus `MIN_FREE_COLUMNS` when that is more, limited by
     /// `MAX_CELLS`. Grows and shrinks. Returns whether the width changed.
     pub fn fit_columns(&mut self) -> bool {
-        let used = self.gates.iter().map(|gate| gate.column() + 1).max().unwrap_or(0);
+        let used = self.used_columns();
         let wanted = (used + Self::MIN_FREE_COLUMNS)
             .max(Self::DEFAULT_COLUMNS)
             .min(Self::MAX_CELLS / self.rows.max(1))
@@ -357,7 +360,9 @@ impl CircuitDocument {
             return false;
         }
         if rows < self.rows && self.wire_labels[rows..].iter().any(|label| !label.text.is_empty()) { return false; }
+        if rows < self.rows && self.barrier_below(rows) { return false; }
         self.wire_labels.resize_with(rows, WireLabel::default);
+        self.resize_barriers(self.rows, rows);
         self.rows = rows;
         true
     }
@@ -986,12 +991,14 @@ impl CircuitDocument {
         }
         let mut after = self.clone();
         after.gates.retain(|gate| !ids.contains(&gate.id()));
+        after.lines.retain(|line| !ids.contains(&line.id()));
         if let Some(reason) = self.lifetime_blocker(&after) {
             return Err(reason);
         }
-        let before = self.gates.len();
+        let before = self.gates.len() + self.lines.len();
         self.gates = after.gates;
-        Ok(before - self.gates.len())
+        self.lines = after.lines;
+        Ok(before - self.gates.len() - self.lines.len())
     }
 
     pub fn remove(&mut self, id: GateId) -> Option<Gate> {

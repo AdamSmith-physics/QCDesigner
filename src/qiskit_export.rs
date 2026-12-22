@@ -327,7 +327,16 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
 
     let mut writers: Vec<Option<GateId>> = vec![None; document.rows()];
     let mut body = Vec::new();
+    // Barriers go after the gates left of their boundary. Slices are annotations only.
+    let mut barriers = document.barrier_steps().into_iter().peekable();
+    let barrier = |wires: Vec<usize>| {
+        let qubits: Vec<String> = wires.iter().filter_map(|&wire| registers.qubits[wire]).map(|qubit| qubit.to_string()).collect();
+        (!qubits.is_empty()).then(|| format!("qc.barrier({})", qubits.join(", ")))
+    };
     for gate in gates {
+        while let Some((_, wires)) = barriers.next_if(|(boundary, _)| *boundary <= gate.column()) {
+            body.extend(barrier(wires));
+        }
         let condition = match document.condition_wire(gate) {
             Some(wire) if writers[wire].is_some() && writers[wire] == gate.condition_source() => Some(bit(&registers, wire)),
             Some(_) => {
@@ -350,6 +359,8 @@ pub fn export_qiskit(document: &CircuitDocument) -> Result<String, QiskitError> 
             None => body.extend(statements),
         }
     }
+
+    body.extend(barriers.filter_map(|(_, wires)| barrier(wires)));
 
     let qubits = registers.qubits.iter().flatten().count();
     let bits = registers.bits.iter().flatten().count();

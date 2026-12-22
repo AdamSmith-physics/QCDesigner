@@ -327,9 +327,11 @@ fn lstick(text: &str, latex: bool) -> String {
 /// Build the `quantikz` source for `document`, or name what cannot be translated.
 pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzError> {
     let rows = document.rows();
-    // Crop unused outer columns as SVG export does; keep interior gaps.
-    let first = document.gates().map(Gate::column).min().unwrap_or(0);
-    let last = document.gates().map(Gate::column).max().unwrap_or(0);
+    // Crop unused outer columns as SVG export does; keep interior gaps, and a
+    // column each side of the outermost barrier or slice.
+    let boundaries = || document.lines().map(|line| line.boundary());
+    let first = document.gates().map(Gate::column).chain(boundaries()).min().unwrap_or(0);
+    let last = document.gates().map(Gate::column).chain(boundaries().map(|boundary| boundary.saturating_sub(1))).max().unwrap_or(0).max(first);
     let columns = last - first + 1;
     // Column 0 is the wire label; the final column closes the wire.
     let mut cells: Vec<Vec<Option<String>>> = vec![vec![None; columns + 2]; rows];
@@ -523,6 +525,32 @@ pub fn export_quantikz(document: &CircuitDocument) -> Result<String, QuantikzErr
         }
         let label = document.wire_label(wire).map(|l| lstick(&l.text, l.render_latex)).unwrap_or_default();
         row[0] = Some(label);
+    }
+
+    // A slice draws after its cell's column; column 0 is before the first gate.
+    for line in document.lines().filter(|line| !line.is_barrier()) {
+        let title = label_math(line.title(), line.latex());
+        let title = match line.latex() && !title.is_empty() {
+            true => format!(r"\ensuremath{{{title}}}"),
+            false => title,
+        };
+        cells[0][line.boundary() - first].get_or_insert_with(String::new).push_str(&format!(r"\slice{{{title}}}"));
+    }
+    // Quantikz has no barrier, so one over every wire is drawn as a black slice.
+    for (boundary, wires) in document.barrier_steps() {
+        let uncovered = (0..rows).filter(|wire| !wires.contains(wire)).find(|&wire| {
+            (0..=document.columns()).any(|column| document.wire_state(wire, column) != WireState::Classical)
+        });
+        if let Some(wire) = uncovered {
+            return Err(QuantikzError {
+                feature: "Barrier".into(),
+                column: boundary + 1,
+                wire: wire + 1,
+                reason: "does not cover this wire, but quantikz can only draw a line over every wire; widen or delete the barrier".into(),
+            });
+        }
+        cells[0][boundary - first].get_or_insert_with(String::new).push_str(r"\slice[style=black]{}");
+        notes.push("% Barriers are drawn as black slices; quantikz has no barrier of its own.");
     }
 
     let widths: Vec<usize> = (0..columns + 2)

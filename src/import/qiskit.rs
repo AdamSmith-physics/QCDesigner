@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     ImportError, MAX_GATES, Notes,
-    builder::{Condition, GateOp, Op, Program, too_many_gates, too_many_wires},
+    builder::{Barrier, Condition, GateOp, Op, Program, push_barrier, too_many_gates, too_many_wires},
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
@@ -100,6 +100,7 @@ struct Script {
     qubits: usize,
     bits: usize,
     ops: Vec<Op>,
+    barriers: Vec<Barrier>,
 }
 
 fn refused(line: usize, what: &str) -> ImportError {
@@ -243,7 +244,7 @@ pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportEr
     if let Some(line) = magic {
         return Err(refused(line + 1, "A notebook magic that uses the circuit"));
     }
-    Ok(Program { qubits: script.qubits, bits: script.bits, ops: script.ops })
+    Ok(Program { qubits: script.qubits, bits: script.bits, ops: script.ops, barriers: script.barriers })
 }
 
 /// Whether the call opening at `open` has exactly one argument, not unpacked.
@@ -1551,7 +1552,8 @@ impl Script {
             match part {
                 [word, equals, value @ ..] if word.kind == Kind::Word && equals.is("=") => match word.text.as_str() {
                     "label" if matches!(value, [text] if text.kind == Kind::Str || text.is_word("None")) => {
-                        notes.add(line, "Gate labels (label=) are not kept.");
+                        let what = if name == "barrier" { "Barrier" } else { "Gate" };
+                        notes.add(line, format!("{what} labels (label=) are not kept."));
                     }
                     "ctrl_state" => ctrl_state = Some(value),
                     _ => return Err(refused(line, &format!("The keyword argument \"{}\"", short(&word.text)))),
@@ -1563,8 +1565,24 @@ impl Script {
         match name.as_str() {
             "append" => return self.append(&positional, ctrl_state.is_some(), condition, line, notes),
             "barrier" => {
-                notes.add(line, "Barriers are ignored.");
-                return self.other(inner);
+                self.other(inner)?;
+                let mut qubits = Vec::new();
+                for part in &positional {
+                    match self.wires(part, true, line) {
+                        Ok(wires) if qubits.len() <= CircuitDocument::MAX_ROWS * CircuitDocument::MAX_ROWS => qubits.extend(wires),
+                        _ => {
+                            notes.add(line, "A barrier whose qubits could not be read was left out.");
+                            return Ok(());
+                        }
+                    }
+                }
+                if positional.is_empty() {
+                    qubits.extend(0..self.qubits);
+                }
+                if condition.is_some() {
+                    notes.add(line, "A barrier inside \"if_test\" or \"c_if\" is kept as an unconditional barrier.");
+                }
+                return push_barrier(&mut self.barriers, Barrier { line, at: self.ops.len(), qubits });
             }
             "measure_all" => {
                 if !positional.is_empty() || condition.is_some() {
@@ -1573,6 +1591,8 @@ impl Script {
                 let first = self.bits;
                 self.bits = self.bits.saturating_add(self.qubits);
                 self.check_counts(line)?;
+                // Qiskit puts a barrier across the circuit before these measurements.
+                push_barrier(&mut self.barriers, Barrier { line, at: self.ops.len(), qubits: (0..self.qubits).collect() })?;
                 for qubit in 0..self.qubits {
                     self.push(Op { line, gate: gates::measurement(qubit), bit: Some(first + qubit), condition })?;
                 }

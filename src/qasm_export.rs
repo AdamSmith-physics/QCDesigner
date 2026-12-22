@@ -237,7 +237,16 @@ pub fn export_openqasm(document: &CircuitDocument) -> Result<String, QasmError> 
     // The measurement that last wrote each wire's bit, to catch overwritten conditions.
     let mut writers: Vec<Option<GateId>> = vec![None; document.rows()];
     let mut body = Vec::new();
+    // Barriers go after the gates left of their boundary. Slices are annotations only.
+    let mut barriers = document.barrier_steps().into_iter().peekable();
+    let barrier = |wires: Vec<usize>| {
+        let qubits: Vec<String> = wires.iter().filter_map(|&wire| registers.qubits[wire]).map(|qubit| format!("q[{qubit}]")).collect();
+        (!qubits.is_empty()).then(|| format!("barrier {};", qubits.join(", ")))
+    };
     for gate in gates {
+        while let Some((_, wires)) = barriers.next_if(|(boundary, _)| *boundary <= gate.column()) {
+            body.extend(barrier(wires));
+        }
         let condition = match document.condition_wire(gate) {
             Some(wire) if writers[wire].is_some() && writers[wire] == gate.condition_source() => Some(registers.bit(wire)),
             Some(_) => {
@@ -262,6 +271,8 @@ pub fn export_openqasm(document: &CircuitDocument) -> Result<String, QasmError> 
             None => body.extend(statements),
         }
     }
+
+    body.extend(barriers.filter_map(|(_, wires)| barrier(wires)));
 
     let mut out = String::from("OPENQASM 3.0;\n");
     let exceptions = registers.qubits.iter().enumerate().any(|(wire, qubit)| qubit.is_some_and(|index| index != wire))

@@ -7,7 +7,7 @@
 
 use super::{ImportError, MAX_GATES};
 use crate::{
-    models::{CircuitDocument, PlacementError, WireLabel},
+    models::{CircuitDocument, LineKind, PlacementError, WireLabel},
     utils::{GateId, GateType, MeterOutput, ResultStyle},
 };
 
@@ -53,10 +53,42 @@ pub(super) struct Op {
     pub condition: Option<Condition>,
 }
 
+/// A `barrier` statement, before the operation `at` of [`Program::ops`].
+#[derive(Clone, Debug)]
+pub(super) struct Barrier {
+    pub line: usize,
+    pub at: usize,
+    pub qubits: Vec<usize>,
+}
+
 pub(super) struct Program {
     pub qubits: usize,
     pub bits: usize,
     pub ops: Vec<Op>,
+    pub barriers: Vec<Barrier>,
+}
+
+/// Add a barrier, within the same limit as gates.
+pub(super) fn push_barrier(barriers: &mut Vec<Barrier>, barrier: Barrier) -> Result<(), ImportError> {
+    if barriers.len() >= MAX_GATES {
+        return Err(too_many_gates(barrier.line));
+    }
+    barriers.push(barrier);
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PlacedLineKind {
+    /// Over these rows, or every row of the finished circuit.
+    Barrier(Option<(usize, usize)>),
+    Slice { title: String, latex: bool },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PlacedLine {
+    pub line: usize,
+    pub boundary: usize,
+    pub kind: PlacedLineKind,
 }
 
 /// Where a gate's classical condition comes from.
@@ -87,6 +119,7 @@ pub(super) struct Placed {
 pub(super) struct Layout {
     pub wires: Vec<WireLabel>,
     pub gates: Vec<Placed>,
+    pub lines: Vec<PlacedLine>,
 }
 
 fn too_large(line: usize) -> ImportError {
@@ -112,7 +145,7 @@ pub(super) fn too_many_wires(line: usize) -> ImportError {
 /// qubit or bit. A bit that a condition reads gets a classical wire below the
 /// qubits, and measurements into it are routed there.
 pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
-    let Program { qubits, bits, ops } = program;
+    let Program { qubits, bits, ops, barriers } = program;
     let first_line = ops.first().map_or(1, |op| op.line);
     if qubits > CircuitDocument::MAX_ROWS {
         return Err(too_many_wires(first_line));
@@ -165,7 +198,41 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
     let max_columns = CircuitDocument::MAX_CELLS / rows;
     let mut occupied: Vec<u128> = Vec::new();
     let mut gates = Vec::with_capacity(ops.len());
+    let mut lines = Vec::new();
+    // Boundaries holding a barrier. Each statement gets its own, so that code
+    // export, which joins the barriers of one boundary, keeps them apart.
+    let mut fenced = std::collections::BTreeSet::new();
+    let mut barriers = barriers.into_iter().peekable();
+    let mut fence = |barrier: Barrier, after_qubit: &mut [usize]| {
+        let Barrier { line, qubits: mut wires, .. } = barrier;
+        wires.sort_unstable();
+        wires.dedup();
+        let mut boundary = wires.iter().map(|&q| after_qubit[q]).max().unwrap_or(0);
+        while fenced.contains(&boundary) {
+            boundary += 1;
+        }
+        if boundary >= max_columns {
+            return Err(too_large(line));
+        }
+        if !wires.is_empty() {
+            fenced.insert(boundary);
+        }
+        for &qubit in &wires {
+            after_qubit[qubit] = boundary;
+        }
+        // One line for each run of consecutive wires.
+        for run in wires.chunk_by(|a, b| a + 1 == *b) {
+            if lines.len() >= MAX_GATES {
+                return Err(too_many_gates(line));
+            }
+            lines.push(PlacedLine { line, boundary, kind: PlacedLineKind::Barrier(Some((run[0], run[run.len() - 1]))) });
+        }
+        Ok(())
+    };
     for (index, (op, meter)) in ops.into_iter().zip(meters).enumerate() {
+        while let Some(barrier) = barriers.next_if(|barrier| barrier.at <= index) {
+            fence(barrier, &mut after_qubit)?;
+        }
         let Op { line, gate, bit, condition } = op;
         let mut column = gate.all_wires().map(|q| after_qubit[q]).max().unwrap_or(0);
         let mut top = gate.all_wires().min().unwrap_or(0);
@@ -224,12 +291,15 @@ pub(super) fn schedule(program: Program) -> Result<Layout, ImportError> {
             connector_label: String::new(),
         });
     }
-    Ok(Layout { wires: (0..rows).map(|row| WireLabel { classical: row >= qubits, ..Default::default() }).collect(), gates })
+    for barrier in barriers {
+        fence(barrier, &mut after_qubit)?;
+    }
+    Ok(Layout { wires: (0..rows).map(|row| WireLabel { classical: row >= qubits, ..Default::default() }).collect(), gates, lines })
 }
 
 /// Create the document, refusing what the editor cannot draw.
 pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
-    let Layout { wires, gates } = layout;
+    let Layout { wires, gates, lines } = layout;
     let first_line = gates.first().map_or(1, |gate| gate.line);
     let rows = wires.len();
     if rows > CircuitDocument::MAX_ROWS {
@@ -241,7 +311,7 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
     if gates.len() > MAX_GATES {
         return Err(too_many_gates(first_line));
     }
-    let used = gates.iter().map(|gate| gate.column.saturating_add(1)).max().unwrap_or(0);
+    let used = gates.iter().map(|gate| gate.column.saturating_add(1)).chain(lines.iter().map(|line| line.boundary)).max().unwrap_or(0);
     let columns = used.saturating_add(CircuitDocument::MIN_FREE_COLUMNS).max(CircuitDocument::DEFAULT_COLUMNS);
     let columns = columns.min(CircuitDocument::MAX_CELLS / rows);
     let mut document = (used <= columns)
@@ -318,6 +388,16 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
             .position(|&id| id == Some(gate))
             .map_or(first_line, |index| gates[index].line);
         return Err(ImportError::at(line, "This gate acts on a wire that is classical or has ended."));
+    }
+    for PlacedLine { line, boundary, kind } in lines {
+        let kind = match kind {
+            PlacedLineKind::Barrier(wires) => {
+                let (first, last) = wires.unwrap_or((0, rows - 1));
+                LineKind::Barrier { first, last }
+            }
+            PlacedLineKind::Slice { title, latex } => LineKind::Slice { title, latex },
+        };
+        document.add_line(boundary, kind).map_err(|error| ImportError::at(line, error.message()))?;
     }
     Ok(document)
 }

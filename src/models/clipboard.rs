@@ -1,5 +1,6 @@
 use super::circuit_document::{CircuitDocument, PlacementError};
 use super::gate::Gate;
+use super::line::{Line, LineKind};
 use crate::utils::{Coordinate, GateId, GateType};
 
 /// Copied gates with positions relative to the block's top-left cell, so the
@@ -10,6 +11,9 @@ pub struct Clipboard {
     /// Sorted by column, so a measurement is placed before the gates that
     /// depend on its result.
     gates: Vec<ClipGate>,
+    lines: Vec<ClipLine>,
+    /// Wires spanned by gates and partial barriers. Slices and full-height
+    /// barriers fit any wires, so they add none.
     rows: usize,
     columns: usize,
     /// Row the block's top edge was on when copied, so cut then paste acts as a move.
@@ -27,6 +31,16 @@ struct ClipGate {
     orphaned_condition: bool,
 }
 
+/// A copied line, on a boundary relative to the block's left edge.
+#[derive(Clone, Debug, PartialEq)]
+struct ClipLine {
+    boundary: usize,
+    /// A barrier's wires are relative to the block's top edge.
+    kind: LineKind,
+    /// A barrier over every wire, which covers every wire where it is pasted.
+    full: bool,
+}
+
 /// Why a paste was refused. The document is left unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PasteError {
@@ -36,6 +50,8 @@ pub enum PasteError {
     TooLarge,
     /// A gate would overlap one already there.
     Collision,
+    /// A barrier or slice would share a boundary with one already there.
+    LineClash,
     /// A gate would land on a classical wire.
     ClassicalWire,
     /// A gate would land on a wire that has ended.
@@ -56,6 +72,7 @@ impl PasteError {
             ),
             Self::TooLarge => "Can't paste here: the circuit would exceed the maximum grid size.".into(),
             Self::Collision => "Can't paste here: the gates would overlap existing ones. Choose an empty area.".into(),
+            Self::LineClash => "Can't paste here: there is already a line on that boundary.".into(),
             Self::ClassicalWire => "Can't paste here: a gate would land on a classical wire.".into(),
             Self::InactiveWire => "Can't paste here: a gate would land on a wire that has ended.".into(),
             Self::Lifetime(reason) => format!("Can't paste here. {reason}"),
@@ -105,17 +122,36 @@ impl Pasted {
 }
 
 impl Clipboard {
-    /// Copy the gates `ids` of `document`; `None` when none of them exists.
+    /// Copy the gates and lines `ids` of `document`; `None` when none of them exists.
     pub fn capture(document: &CircuitDocument, ids: &[GateId]) -> Option<Self> {
         let mut chosen: Vec<&Gate> = document.gates().filter(|gate| ids.contains(&gate.id())).collect();
-        if chosen.is_empty() {
+        let lines: Vec<&Line> = document.lines().filter(|line| ids.contains(&line.id())).collect();
+        if chosen.is_empty() && lines.is_empty() {
             return None;
         }
         chosen.sort_by_key(|gate| gate.column());
-        let first_row = chosen.iter().map(|gate| *gate.span().start()).min()?;
-        let last_row = chosen.iter().map(|gate| *gate.span().end()).max()?;
-        let first_column = chosen.iter().map(|gate| gate.column()).min()?;
-        let last_column = chosen.iter().map(|gate| gate.column()).max()?;
+        let full = |line: &Line| line.is_barrier() && line.wires(document.rows()) == (0..=document.rows() - 1);
+        // Only these tie the block to particular wires.
+        let partial = || lines.iter().filter(|line| line.is_barrier() && !full(line)).map(|line| line.wires(document.rows()));
+        let first_row = chosen.iter().map(|gate| *gate.span().start()).chain(partial().map(|wires| *wires.start())).min();
+        let end_row = chosen.iter().map(|gate| *gate.span().end() + 1).chain(partial().map(|wires| *wires.end() + 1)).max();
+        let (first_row, end_row) = (first_row.unwrap_or(0), end_row.unwrap_or(0));
+        let first_column = chosen.iter().map(|gate| gate.column()).chain(lines.iter().map(|line| line.boundary())).min()?;
+        let shift = usize::from(chosen.is_empty());
+        let end_column = chosen.iter().map(|gate| gate.column() + 1)
+            .chain(lines.iter().map(|line| line.boundary() + shift))
+            .max()?;
+        let lines = lines
+            .iter()
+            .map(|line| {
+                let full = full(line);
+                let kind = match line.kind() {
+                    LineKind::Barrier { first, last } if !full => LineKind::Barrier { first: first - first_row, last: last - first_row },
+                    kind => kind.clone(),
+                };
+                ClipLine { boundary: line.boundary() - first_column, kind, full }
+            })
+            .collect();
         let gates = chosen
             .iter()
             .map(|gate| {
@@ -133,11 +169,17 @@ impl Clipboard {
                 ClipGate { gate: copy, condition_source, orphaned_condition }
             })
             .collect();
-        Some(Self { gates, rows: last_row - first_row + 1, columns: last_column - first_column + 1, origin_row: first_row })
+        Some(Self { gates, lines, rows: end_row - first_row, columns: end_column - first_column, origin_row: first_row })
+    }
+
+    /// Whether only barriers and slices were copied. They go on the boundary
+    /// after the column they are pasted in, as a newly added line does.
+    pub fn only_lines(&self) -> bool {
+        self.gates.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.gates.len()
+        self.gates.len() + self.lines.len()
     }
 
     /// Wires the block spans.
@@ -221,6 +263,16 @@ impl Clipboard {
                 Err(_) => dropped += 1,
             }
         }
+        let shift = usize::from(self.only_lines());
+        for line in &self.lines {
+            let kind = match &line.kind {
+                LineKind::Barrier { .. } if line.full => LineKind::Barrier { first: 0, last: edited.rows() - 1 },
+                &LineKind::Barrier { first, last } => LineKind::Barrier { first: first + origin.row, last: last + origin.row },
+                slice => slice.clone(),
+            };
+            let id = edited.add_line(origin.column + line.boundary + shift, kind).map_err(|_| PasteError::LineClash)?;
+            ids.push(id);
+        }
         if let Some(reason) = document.lifetime_blocker(&edited) {
             return Err(PasteError::Lifetime(reason));
         }
@@ -236,7 +288,8 @@ impl Clipboard {
         row: usize,
         start_column: usize,
     ) -> Result<Pasted, PasteError> {
-        let last_column = document.gates().map(|gate| gate.column() + 1).max().unwrap_or(0).max(start_column);
+        // A block that starts with a line needs one more column when the circuit ends with one.
+        let last_column = document.used_columns().max(start_column) + usize::from(!self.lines.is_empty());
         let mut failure = None;
         // Occupancy is checked against the original first, so only a column that can
         // work costs a document copy.

@@ -2,6 +2,8 @@
 
 **Measurement feedback.** Task 068 lets a gate run when an earlier routed measurement returns 1, or, with an open condition (task 136), 0. It began with single-qubit gates; task 137 extends it to every gate except measurements and Resets. The inspector, canvas, SVG and Quantikz show the condition. Project version 10 introduced saved conditions, version 11 also stores optional result and condition labels, and version 15 allows conditions on gates other than single-qubit ones. [Issue #68](https://github.com/AdamSmith-physics/QCDesigner/issues/68)
 
+**Barriers and slices.** Task 142 adds dashed lines on the boundaries between columns: barriers over consecutive wires, which OpenQASM and Qiskit export and import, and full-height slices with optional titles for figures. Both appear on the canvas and in every figure export; Quantikz takes slices and full-height barriers. Project version 17 stores them. [Issue #142](https://github.com/AdamSmith-physics/QCDesigner/issues/142)
+
 **Parallel export work.** PNG, JPEG and PDF use the existing SVG figure as their source. [Issue #57](https://github.com/AdamSmith-physics/QCDesigner/issues/57) [Issue #60](https://github.com/AdamSmith-physics/QCDesigner/issues/60)
 
 Keep one milestone active. When implementation or user feedback changes a product decision or priority, update this roadmap in the branch that makes the change. The order below guides scheduling. Assign the actual issue and task numbers and write a detailed spec as each task begins. Use one issue, task branch, worker, and independent reviewer per main change. [Development workflow](WORKFLOW.md)
