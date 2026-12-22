@@ -3,8 +3,7 @@
 //! OpenQASM and Qiskit give a [`Program`] in execution order, which [`schedule`]
 //! lays out in columns. Quantikz gives a [`Layout`] with its own columns. Both
 //! end in [`build`], which places every gate through the document's validated
-//! placement API. Constructs the editor cannot yet draw (open controls,
-//! conditions on a bit being 0) are carried this far and refused there.
+//! placement API.
 
 use super::{ImportError, MAX_GATES};
 use crate::{
@@ -235,16 +234,6 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
     if gates.len() > MAX_GATES {
         return Err(too_many_gates(first_line));
     }
-    // The one place constructs with no equivalent in the editor yet are refused.
-    for gate in &gates {
-        if !gate.gate.open_controls.is_empty() {
-            return Err(ImportError::at(gate.line, "Open controls (controlled on 0) are not supported yet."));
-        }
-        if gate.condition.as_ref().is_some_and(|source| !source.value) {
-            return Err(ImportError::at(gate.line, "Conditions on a bit being 0 are not supported yet."));
-        }
-    }
-
     let used = gates.iter().map(|gate| gate.column.saturating_add(1)).max().unwrap_or(0);
     let columns = used.saturating_add(CircuitDocument::MIN_FREE_COLUMNS).max(CircuitDocument::DEFAULT_COLUMNS);
     let columns = columns.min(CircuitDocument::MAX_CELLS / rows);
@@ -278,6 +267,11 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
         .map_err(refused)?;
         ids[index] = Some(id);
         document.set_gate_latex(id, gate.latex);
+        for &wire in &gate.open_controls {
+            if !document.set_control_open(id, wire, true) {
+                return Err(ImportError::at(line, "An open control is supported only on a controlled NOT, CZ or controlled phase."));
+            }
+        }
         if gate.operation == GateType::Measurement {
             document.set_meter_output(id, placed.meter);
         }
@@ -289,6 +283,7 @@ pub(super) fn build(layout: Layout) -> Result<CircuitDocument, ImportError> {
             let measurement = ids.get(source.measurement).copied().flatten();
             let measurement = measurement.ok_or_else(|| ImportError::at(line, "This condition has no measurement."))?;
             document.set_condition_source(id, Some(measurement)).map_err(refused)?;
+            document.set_condition_open(id, !source.value);
         }
         if !placed.connector_label.is_empty() {
             document.set_connector_label(id, &placed.connector_label);

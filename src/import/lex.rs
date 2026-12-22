@@ -38,7 +38,7 @@ pub(super) enum Language {
     Python,
 }
 
-const PAIRS: [&str; 14] = ["->", "==", "!=", "<=", ">=", "**", "++", "+=", "-=", "*=", "/=", ":=", "&&", "||"];
+const PAIRS: [&str; 15] = ["->", "==", "!=", "<=", ">=", "**", "//", "++", "+=", "-=", "*=", "/=", ":=", "&&", "||"];
 
 /// Split `source` into tokens. Comments are dropped. In Python, a `Newline`
 /// ends each logical line: not inside brackets and not after a backslash.

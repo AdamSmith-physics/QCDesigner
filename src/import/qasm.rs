@@ -28,6 +28,16 @@ struct Argument {
     whole: bool,
 }
 
+/// A definition that is a standard controlled gate with some controls open, as
+/// Qiskit writes them: `cx_o0`, `ccx_o2` and so on.
+struct OpenGate {
+    base: &'static str,
+    /// Per control, `false` when it is open.
+    closed: Vec<bool>,
+    /// The angle written into the body instead of a parameter.
+    angle: Option<String>,
+}
+
 #[derive(Default)]
 struct Parser {
     tokens: Vec<Token>,
@@ -37,6 +47,7 @@ struct Parser {
     qubit_count: usize,
     bit_count: usize,
     defined: HashSet<String>,
+    open_gates: HashMap<String, OpenGate>,
     ops: Vec<Op>,
 }
 
@@ -176,8 +187,18 @@ impl Parser {
             "qubit" | "bit" => self.declaration(name == "qubit", line),
             "gate" => {
                 let defined = self.word()?;
-                while !self.next()?.is("{") {}
-                self.group("{", "}")?;
+                let mut header = Vec::new();
+                loop {
+                    let token = self.next()?;
+                    if token.is("{") {
+                        break;
+                    }
+                    header.push(token);
+                }
+                let body = self.group("{", "}")?;
+                if let Some(gate) = open_gate(&defined, &header, &body) {
+                    self.open_gates.insert(defined.clone(), gate);
+                }
                 if gates::is_standard(&defined) {
                     notes.add(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
                 }
@@ -463,7 +484,16 @@ impl Parser {
                 .iter()
                 .filter_map(|argument| argument.wires.get(if argument.whole { application } else { 0 }).copied())
                 .collect();
-            let gate = if controls.is_empty() && !inverse {
+            let plain = controls.is_empty() && !inverse;
+            let open = self.open_gates.get(&name).filter(|open| {
+                plain && open.angle.as_ref().is_none_or(|angle| angles.first() == Some(angle))
+            });
+            let gate = if let Some(open) = open {
+                let mut gate = gates::gate(open.base, &angles, wires, line, notes)?;
+                gate.open_controls =
+                    gate.wires.iter().zip(&open.closed).filter(|(_, closed)| !**closed).map(|(&wire, _)| wire).collect();
+                gate
+            } else if plain {
                 gates::gate(&name, &angles, wires, line, notes)?
             } else {
                 modified(&name, &angles, wires, &controls, inverse, line, notes)?
@@ -472,6 +502,63 @@ impl Parser {
         }
         Ok(())
     }
+}
+
+/// Recognise `name_o<state>` only when its body is exactly the standard gate
+/// with `x` before and after each control that `state` leaves open. Anything
+/// else is an ordinary custom gate.
+fn open_gate(name: &str, header: &[Token], body: &[Token]) -> Option<OpenGate> {
+    let (base, state) = name.rsplit_once("_o")?;
+    let base = ["cx", "cz", "cp", "ccx", "mcx"].into_iter().find(|&known| known == base)?;
+    let state: u128 = state.parse().ok()?;
+    // `(p0) a, b` or `a, b`.
+    let (parameters, qubits) = match header.iter().position(|token| token.is(")")) {
+        Some(close) if header.first()?.is("(") => (header.get(1..close)?, header.get(close + 1..)?),
+        _ => (&header[..0], header),
+    };
+    let qubits: Vec<&str> = qubits.iter().filter(|token| !token.is(",")).map(|token| token.text.as_str()).collect();
+    let controls = qubits.len().checked_sub(1).filter(|&controls| (1..=MAX_ITEMS).contains(&controls))?;
+    if controls < 128 && state >> controls != 0 {
+        return None;
+    }
+    let closed: Vec<bool> = (0..controls).map(|k| k >= 128 || state >> k & 1 == 1).collect();
+    let open: HashSet<&str> = qubits.iter().zip(&closed).filter(|(_, closed)| !**closed).map(|(&q, _)| q).collect();
+
+    let mut statements: Vec<&[Token]> = body.split(|token| token.is(";")).collect();
+    statements.pop().filter(|rest| rest.is_empty())?;
+    if open.is_empty() || statements.len() != 2 * open.len() + 1 {
+        return None;
+    }
+    let flips = |part: &[&[Token]]| {
+        let flipped: Option<HashSet<&str>> = part
+            .iter()
+            .map(|statement| match statement {
+                [x, qubit] if x.is_word("x") => Some(qubit.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        flipped.is_some_and(|flipped| flipped == open)
+    };
+    if !flips(&statements[..open.len()]) || !flips(&statements[open.len() + 1..]) {
+        return None;
+    }
+
+    let (first, mut rest) = statements[open.len()].split_first()?;
+    if !first.is_word(base) {
+        return None;
+    }
+    let mut angle = None;
+    if rest.first().is_some_and(|token| token.is("(")) {
+        let close = rest.iter().rposition(|token| token.is(")"))?;
+        let inner = rest.get(1..close)?;
+        let formal = matches!((inner, parameters), ([a], [b]) if a.text == b.text);
+        if !formal {
+            angle = Some(angle_text(inner, first.line).ok()?);
+        }
+        rest = rest.get(close + 1..)?;
+    }
+    let operands = rest.iter().filter(|token| !token.is(",")).map(|token| token.text.as_str());
+    operands.eq(qubits.iter().copied()).then_some(OpenGate { base, closed, angle })
 }
 
 /// A standard gate under `ctrl`, `negctrl` or `inv`, where the editor can show

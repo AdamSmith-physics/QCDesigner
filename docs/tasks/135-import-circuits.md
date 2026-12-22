@@ -36,13 +36,13 @@ A static reader for straight-line scripts. **Never execute Python.** Any circuit
 
 ### Quantikz
 
-Find the `quantikz` environment in a larger document. Read everything our exporter writes, plus `\gate[n]{..}` and `\gate[wires=n]{..}`, `\ctrl`, `\control`, `\targ`, `\swap`, `\targX`, `\phase`, `\meter`, `\lstick`, `\rstick`, `\qw`, `\cw`, `\setwiretype`, `\wire` and `wire types`. Labels keep their LaTeX, or become plain text for `\text{..}`. Decoration (`\slice`, `\gategroup`, spacing) is ignored with a note. Anything that changes meaning and has no equivalent, such as `\octrl`, is refused.
+Find the `quantikz` environment in a larger document. Read everything our exporter writes, plus `\gate[n]{..}` and `\gate[wires=n]{..}`, `\ctrl`, `\control`, `\targ`, `\swap`, `\targX`, `\phase`, `\meter`, `\lstick`, `\rstick`, `\qw`, `\cw`, `\setwiretype`, `\wire` and `wire types`. Labels keep their LaTeX, or become plain text for `\text{..}`. Decoration (`\slice`, `\gategroup`, spacing) is ignored with a note. `\octrl`/`\ocontrol` give open controls and open conditions. Textbook classical connectors from a meter to a gate, or from a measured wire, are imported with an added classical wire. Anything that changes meaning and has no equivalent is refused.
 
 ### Version
 
 Bump the app version to 0.3.0 (`Cargo.toml` and the QCDesigner entry in `Cargo.lock`; no dependency changes). Open controls (task 136) land first as 0.2.0.
 
-Open controls and conditions on a bit being 0 are refused for now. The parsers carry the control polarity and required bit value in the shared operation type and the builder refuses them, so support can be added on this branch once task 136 is merged.
+Task 136 is merged into this branch. Open quantum controls (`negctrl`, `ctrl_state`, `\octrl`, `\ocontrol`) and conditions on 0 (`!c[0]`, `c[0] == 0`, `if_test((bit, 0))`) import as such.
 
 ### Not in scope
 
@@ -89,7 +89,11 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - RXX, RYY and RZZ are labelled with the angle alone, which is what the Qiskit exporter reads.
 - `if` / `if_test` / `c_if` apply to single-qubit gates only, as the editor's conditions do.
 - Also accepted: `c_if`, `inv @` on self-inverse gates and S/T, `ctrl @` giving CNOT, CZ or controlled phase, and integer constants such as `n = 3` in Qiskit.
-- Open controls (`negctrl`, `ctrl_state`, `\octrl`, `\ocontrol`) and conditions on 0 are parsed into the operation type and refused in `builder::build`.
+- Open controls are accepted where the editor has them: controlled NOT (any number of controls and targets), CZ (either or both ends) and controlled phase. On a gate drawn as a box (`cy`, `ch`, `crz`, `cswap`, `ccz` and so on) they are refused.
+- Our OpenQASM and Qiskit exports of a CZ with both ends open are `x`, one-open-end CZ, `x`. They import as those three gates, which are equivalent and export to the same text; they are not folded back into one CZ.
+- Qiskit's `qasm2.dumps`/`qasm3.dumps` write open controls as definitions named `cx_o0`, `ccx_o2` and so on. These are recognised only when the body is exactly the base gate (`cx`, `cz`, `cp`, `ccx`, `mcx`) between `x` on each open control; otherwise the call is a custom box.
+- Quantikz classical connectors: a result read by a `\wire`/`\vcw` from a meter or measured wire to a gate, or by a control (`\ctrl`, `\cwbend`) on a measured wire, gets a new classical wire at the bottom, with a note. Columns are widened where the new connectors need room. A target that is not a single-qubit gate, two connectors on one gate, or a wire that both was measured and receives another result is refused.
+- Qiskit indices and range arguments may use `+ - * //`, parentheses, literals (including `0b`, `0o`, `0x`), integer constants, `qc.num_qubits` and `qc.num_clbits`.
 
 ### Golden file exceptions
 
@@ -103,7 +107,13 @@ Outer empty columns, the circuit name, fonts and figure settings; the difference
 
 ### Known limitations
 
-- Quantikz: a classical wire that ends on a gate (`\meter{}\wire[d]{c}` onto `\gate{X}`), or a control dot on the measured wire itself, is refused. Both are common hand-drawn teleportation styles; the editor needs a separate classical wire.
-- Qiskit: index arithmetic (`qc.h(n - 1)`), slices, loops, functions, `append` and `compose` are refused.
+- Quantikz: `\vqw` and other vertical quantum wires are refused.
+- Qiskit: slices, `/`, `**`, `len(..)`, loops, functions, `append` and `compose` are refused.
+- Phase gates and `sx` (as in transpiled circuits) import as boxes, which the code exporters cannot write back.
+- `qiskit.qasm2.dumps` cannot write `if_test` circuits; use `qasm3.dumps`.
+
+### Checked against Qiskit 2.6.3
+
+Output of `qasm2.dumps` and `qasm3.dumps` for Bell, GHZ with `measure_all`, QFT, teleportation and a zero condition with `if_test`, Toffoli, rotations, several registers, a transpiled circuit, a custom gate and open controls all imported (a few are fixtures in `tests/fixtures/import/`). Where the Qiskit exporter accepted the imported document, the exported script had the same unitary as the original (same instructions for the `if_test` cases). It refuses the custom gate, phase and `sx` boxes.
 - OpenQASM: register slices, `let`, `const`, classical variables and subroutines are refused.
 - A condition on a whole register is accepted only when it has one bit.

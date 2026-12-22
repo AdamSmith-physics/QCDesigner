@@ -5,6 +5,8 @@
 //! the wire entering its cell, and in a meter's cell or the cells after a meter
 //! it says what the measurement leaves behind.
 
+use std::collections::BTreeMap;
+
 use super::{
     ImportError, MAX_GATES, Notes,
     builder::{GateOp, Layout, Placed, Route, Source, too_many_gates, too_many_wires},
@@ -26,9 +28,9 @@ const DECORATION: [&str; 16] = [
 ];
 
 /// Commands that can start a cell of a circuit (rather than a bare label).
-const CELL_COMMANDS: [&str; 25] = [
+const CELL_COMMANDS: [&str; 26] = [
     "gate", "ctrl", "octrl", "control", "ocontrol", "targ", "targX", "swap", "phase", "meter", "measure", "meterD",
-    "measureD", "lstick", "rstick", "qwbundle", "setwiretype", "qw", "cw", "wire", "arrow", "vcw", "vqw", "slice", "gategroup",
+    "measureD", "lstick", "rstick", "qwbundle", "setwiretype", "qw", "cw", "wire", "arrow", "vcw", "vqw", "cwbend", "slice", "gategroup",
 ];
 
 #[derive(Debug)]
@@ -393,6 +395,11 @@ fn read_cell(commands: Vec<Command>, line: usize, notes: &mut Notes) -> Result<C
                 };
                 set(&mut cell, Item::Control { offset: reach, open: is_open(&command), classical })?;
             }
+            // The older spelling of a classical control with its bending wire.
+            "cwbend" => {
+                let reach = Some(offset(command.argument(), line)?);
+                set(&mut cell, Item::Control { offset: reach, open: false, classical: true })?;
+            }
             "targ" => set(&mut cell, Item::Target)?,
             "targX" => set(&mut cell, Item::Cross { offset: None })?,
             "swap" => {
@@ -574,7 +581,15 @@ fn read_grid(raw: Vec<Vec<RawCell>>, types: Vec<Wire>, notes: &mut Notes) -> Res
             }
         }
     }
-    Grid { cells: grid, offset, width, placed: Vec::new(), meters: vec![None; rows] }.read(labels, &types, notes)
+    let grid = Grid {
+        cells: grid,
+        offset,
+        width,
+        placed: Vec::new(),
+        meters: vec![None; rows],
+        measured: vec![None; rows],
+    };
+    grid.read(labels, &types, notes)
 }
 
 struct Grid {
@@ -584,6 +599,86 @@ struct Grid {
     placed: Vec<Placed>,
     /// For each row, the latest measurement that routes its result there.
     meters: Vec<Option<usize>>,
+    /// For each row, the measurement of that wire itself, until a gate or
+    /// Reset follows it.
+    measured: Vec<Option<usize>>,
+}
+
+/// Give every result that a gate reads a classical wire, and widen columns where
+/// the new connectors would overlap or a gate shares its measurement's column.
+fn finish(mut wires: Vec<WireLabel>, mut gates: Vec<Placed>, notes: &mut Notes) -> Result<Layout, ImportError> {
+    // Measurements that need a wire, with the line that asks for it, in the
+    // order they appear.
+    let mut unrouted = BTreeMap::new();
+    let mut changed = false;
+    for gate in &gates {
+        let Some(source) = &gate.condition else { continue };
+        let Some(meter) = gates.get(source.measurement) else { continue };
+        changed |= meter.column >= gate.column;
+        if meter.route.is_none() {
+            unrouted.entry(source.measurement).or_insert(gate.line);
+        }
+    }
+    for (meter, line) in unrouted {
+        if wires.len() >= CircuitDocument::MAX_ROWS {
+            return Err(too_many_wires(line));
+        }
+        if let Some(meter) = gates.get_mut(meter) {
+            meter.route = Some(Route { row: wires.len(), style: ResultStyle::Arrow });
+            wires.push(WireLabel { classical: true, ..Default::default() });
+            changed = true;
+            notes.add(line, "A classical wire was added to carry a measurement result to the gate it controls.");
+        }
+    }
+    if changed {
+        spread(&wires, &mut gates)?;
+    }
+    Ok(Layout { wires, gates })
+}
+
+/// Reassign columns, keeping their order: each old column becomes as many as
+/// its gates need not to overlap, with a condition after its measurement.
+fn spread(wires: &[WireLabel], gates: &mut [Placed]) -> Result<(), ImportError> {
+    let limit = CircuitDocument::MAX_CELLS / wires.len().max(1);
+    let mut order: Vec<usize> = (0..gates.len()).collect();
+    order.sort_by_key(|&index| (gates[index].column, gates[index].condition.is_some()));
+    let old: Vec<usize> = gates.iter().map(|gate| gate.column).collect();
+    // The first new column of the old column being laid out, and one past the last.
+    let (mut current, mut base, mut end) = (0, 0, 0);
+    let mut occupied: Vec<u128> = Vec::new();
+    for index in order {
+        if old[index] != current {
+            // Old columns that held nothing stay empty.
+            base = end.max(base) + (old[index] - current - 1) + usize::from(end <= base);
+            current = old[index];
+        }
+        let gate = &gates[index];
+        let source = gate.condition.as_ref().and_then(|source| gates.get(source.measurement));
+        let rows = gate
+            .gate
+            .wires
+            .iter()
+            .copied()
+            .chain(gate.route.as_ref().map(|route| route.row))
+            .chain(source.and_then(|meter| meter.route.as_ref()).map(|route| route.row));
+        // At most 100 rows, so one bit per row fits.
+        let (top, bottom) = rows.fold((usize::MAX, 0), |(top, bottom), row| (top.min(row), bottom.max(row)));
+        let mask = (top..=bottom).fold(0u128, |mask, row| mask | (1 << row));
+        let mut column = source.map_or(base, |meter| base.max(meter.column + 1));
+        while occupied.get(column).is_some_and(|&taken| taken & mask != 0) {
+            column += 1;
+        }
+        if column >= limit {
+            return Err(ImportError::at(gate.line, "The circuit is too large once classical wires are added."));
+        }
+        if column >= occupied.len() {
+            occupied.resize(column + 1, 0);
+        }
+        occupied[column] |= mask;
+        end = end.max(column + 1);
+        gates[index].column = column;
+    }
+    Ok(())
 }
 
 /// A connector or symbol in one column.
@@ -591,6 +686,17 @@ struct Special<'a> {
     row: usize,
     line: usize,
     item: &'a Item,
+    /// A control reading a classical wire or a measured wire.
+    classical: bool,
+}
+
+/// A classical wire drawn from a measurement to a gate, without a wire of its
+/// own to carry the result.
+struct Link {
+    measurement: usize,
+    target: usize,
+    value: bool,
+    line: usize,
 }
 
 impl Grid {
@@ -633,6 +739,16 @@ impl Grid {
             }
             let mut specials = Vec::new();
             let mut covered = vec![false; rows];
+            // Rows at either end of a classical wire in this column.
+            let mut route_ends = vec![false; rows];
+            for row in 0..rows {
+                if let Some(reach) = at(row).and_then(|cell| cell.route) {
+                    route_ends[row] = true;
+                    if let Some(end) = row.checked_add_signed(reach).filter(|&end| end < rows) {
+                        route_ends[end] = true;
+                    }
+                }
+            }
             for row in 0..rows {
                 let Some(cell) = at(row) else { continue };
                 let Some(item) = &cell.item else { continue };
@@ -657,12 +773,13 @@ impl Grid {
                             covered[covered_row] = true;
                             touched[covered_row] = true;
                             own_meter[covered_row] = None;
+                            self.measured[covered_row] = None;
                             if states[covered_row] != Wire::Quantum {
                                 return Err(ImportError::at(line, "This gate is on a classical or hidden wire."));
                             }
                         }
                         if *wires == 1 {
-                            specials.push(Special { row, line, item });
+                            specials.push(Special { row, line, item, classical: false });
                         } else {
                             let mut gate = GateOp::new(GateType::MultiQubit, (row..below).collect(), label.clone());
                             gate.latex = *latex;
@@ -673,6 +790,7 @@ impl Grid {
                         on_quantum(line)?;
                         let index = self.place(line, column, gates::measurement(row))?;
                         own_meter[row] = Some(index);
+                        self.measured[row] = Some(index);
                     }
                     Item::Reset { label, latex } => {
                         if state == Wire::Classical {
@@ -683,16 +801,26 @@ impl Grid {
                         gate.latex = *latex;
                         self.place(line, column, gate)?;
                         states[row] = Wire::Quantum;
+                        self.measured[row] = None;
                     }
-                    Item::Control { classical, .. } => {
-                        if state == Wire::Hidden || *classical && state != Wire::Classical {
-                            return Err(ImportError::at(line, "A classical control must be on a classical wire."));
+                    Item::Control { offset, classical, .. } => {
+                        // Drawn as classical on a wire that was just measured.
+                        let classical = state == Wire::Classical || *classical && self.measured[row].is_some();
+                        if state == Wire::Hidden || !classical && matches!(item, Item::Control { classical: true, .. }) {
+                            return Err(ImportError::at(line, "A classical control must be on a classical or measured wire."));
                         }
-                        specials.push(Special { row, line, item });
+                        if !classical {
+                            self.measured[row] = None;
+                        }
+                        // A dot at the end of a `\wire` belongs to that wire.
+                        if !(classical && offset.is_none() && route_ends[row]) {
+                            specials.push(Special { row, line, item, classical });
+                        }
                     }
                     Item::Target | Item::Cross { .. } | Item::Phase { .. } => {
                         on_quantum(line)?;
-                        specials.push(Special { row, line, item });
+                        self.measured[row] = None;
+                        specials.push(Special { row, line, item, classical: false });
                     }
                 }
             }
@@ -700,7 +828,7 @@ impl Grid {
                 self.switch(row, switch, line, &mut states, &mut touched, &own_meter, &mut labels, &mut hidden)?;
             }
             let first_new = self.placed.partition_point(|placed| placed.column < column - self.offset);
-            self.connect(column, &specials, &states, notes)?;
+            self.connect(column, &specials, rows, notes)?;
             self.routes(column, first_new, &cells, &mut states, &mut touched, &mut labels, notes)?;
         }
 
@@ -710,7 +838,7 @@ impl Grid {
             }
             notes.add(1, "Hidden wires are shown as ordinary wires.");
         }
-        Ok(Layout { wires: labels, gates: self.placed })
+        finish(labels, self.placed, notes)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -772,10 +900,9 @@ impl Grid {
         &mut self,
         column: usize,
         specials: &[Special],
-        states: &[Wire],
+        rows: usize,
         notes: &mut Notes,
     ) -> Result<(), ImportError> {
-        let rows = states.len();
         let target_row = |row: usize, reach: isize, line: usize| {
             row.checked_add_signed(reach)
                 .filter(|&target| target < rows)
@@ -791,7 +918,7 @@ impl Grid {
                 Item::Control { offset, .. } | Item::Cross { offset } => *offset,
                 _ => None,
             };
-            let classical = states[special.row] == Wire::Classical;
+            let classical = special.classical;
             if classical && !matches!(special.item, Item::Control { .. }) {
                 return Err(ImportError::at(special.line, "This gate is on a classical wire."));
             }
@@ -826,7 +953,7 @@ impl Grid {
         }
         let mut members: Vec<Vec<&Special>> = merged.iter().map(|_| Vec::new()).collect();
         for special in specials {
-            if states[special.row] == Wire::Classical {
+            if special.classical {
                 continue;
             }
             match group[special.row] {
@@ -842,24 +969,41 @@ impl Grid {
         }
 
         for (source_row, target, value, line) in conditions {
-            let measurement = self.meters[source_row].filter(|&index| {
-                self.placed.get(index).is_some_and(|meter| meter.column < column - self.offset)
-            });
-            let Some(measurement) = measurement else {
-                return Err(ImportError::at(
-                    line,
-                    "This control is on a classical wire that no earlier measurement is routed to. A gate controlled by a measured wire itself is not supported: send the result to a separate classical wire with \\wire[d]{c}.",
-                ));
-            };
-            let target_column = column - self.offset;
-            let found = self.placed.iter_mut().rev().take_while(|gate| gate.column == target_column).find(|gate| {
-                gate.gate.operation == GateType::SingleQubit && gate.gate.wires == [target]
-            });
-            let Some(gate) = found.filter(|gate| gate.condition.is_none()) else {
-                return Err(ImportError::at(line, "A classical control must join a single-qubit gate, one control to a gate."));
-            };
-            gate.condition = Some(Source { measurement, value });
+            let measurement = self.source(source_row, column - self.offset, line)?;
+            self.condition(column - self.offset, Link { measurement, target, value, line })?;
         }
+        Ok(())
+    }
+
+    /// The earlier measurement whose result `row` carries.
+    fn source(&self, row: usize, column: usize, line: usize) -> Result<usize, ImportError> {
+        let earlier = |index: &usize| self.placed.get(*index).is_some_and(|meter| meter.column < column);
+        match (self.meters[row].filter(earlier), self.measured[row].filter(earlier)) {
+            (Some(routed), Some(own)) if routed != own => Err(ImportError::at(
+                line,
+                "It is unclear which result this classical wire carries: it was measured and also receives another result.",
+            )),
+            (Some(measurement), _) | (None, Some(measurement)) => Ok(measurement),
+            (None, None) => Err(ImportError::at(
+                line,
+                "This control is on a classical wire that no earlier measurement feeds.",
+            )),
+        }
+    }
+
+    /// Condition the single-qubit gate this column has on the link's target.
+    fn condition(&mut self, column: usize, link: Link) -> Result<(), ImportError> {
+        let Link { measurement, target, value, line } = link;
+        let found = self.placed.iter_mut().rev().take_while(|gate| gate.column == column).find(|gate| {
+            gate.gate.operation == GateType::SingleQubit && gate.gate.wires == [target]
+        });
+        let Some(gate) = found else {
+            return Err(ImportError::at(line, "Only a single-qubit gate can be controlled by a classical wire."));
+        };
+        if gate.condition.is_some() {
+            return Err(ImportError::at(line, "Two classical wires control one gate; only one condition is supported."));
+        }
+        gate.condition = Some(Source { measurement, value });
         Ok(())
     }
 
@@ -964,38 +1108,72 @@ impl Grid {
                 }
             }
         }
+        let meter_at = |placed: &[Placed], row: usize| {
+            placed[first_new..]
+                .iter()
+                .position(|placed| {
+                    placed.column == grid_column
+                        && placed.gate.operation == GateType::Measurement
+                        && placed.gate.wires == [row]
+                })
+                .map(|index| first_new + index)
+        };
+        let item = |row: usize| at(row).and_then(|cell| cell.item.as_ref());
         let mut written = Vec::new();
+        let mut links = Vec::new();
         for row in 0..rows {
             let Some(cell) = at(row) else { continue };
             let Some(reach) = cell.route else { continue };
             let line = cell.line;
-            let meter = self.placed[first_new..].iter().position(|placed| {
-                placed.column == grid_column && placed.gate.operation == GateType::Measurement && placed.gate.wires == [row]
-            });
-            let Some(meter) = meter.map(|index| first_new + index) else {
-                return Err(ImportError::at(line, "A classical wire is supported only from a meter."));
-            };
-            let destination = row
+            let other = row
                 .checked_add_signed(reach)
-                .filter(|&destination| destination < rows)
+                .filter(|&other| other < rows)
                 .ok_or_else(|| ImportError::at(line, "A classical wire reaches outside the circuit."))?;
-            if at(destination).is_some_and(|cell| cell.item.is_some()) {
-                return Err(ImportError::at(
-                    line,
-                    "A classical wire that ends on a gate is not supported: end it on a separate classical wire and control the gate from there.",
-                ));
-            }
-            if states[destination] != Wire::Classical {
-                if touched[destination] {
-                    return Err(ImportError::at(line, "The result is sent to a wire that is not classical."));
+            // The wire may be drawn from either end.
+            let ends = match (meter_at(&self.placed, row), meter_at(&self.placed, other)) {
+                (Some(meter), _) => Some((meter, other)),
+                (None, Some(meter)) => Some((meter, row)),
+                (None, None) => None,
+            };
+            if let Some((meter, destination)) = ends {
+                if item(destination).is_some() {
+                    let value = true;
+                    links.push(Link { measurement: meter, target: destination, value, line });
+                    continue;
                 }
-                notes.add(line, "A wire that receives a measurement result is made classical.");
-                labels[destination].classical = true;
-                states[destination] = Wire::Classical;
+                if states[destination] != Wire::Classical {
+                    if touched[destination] {
+                        return Err(ImportError::at(line, "The result is sent to a wire that is not classical."));
+                    }
+                    notes.add(line, "A wire that receives a measurement result is made classical.");
+                    labels[destination].classical = true;
+                    states[destination] = Wire::Classical;
+                }
+                if self.placed[meter].route.is_some() {
+                    return Err(ImportError::at(line, "A measurement sends its result to two classical wires."));
+                }
+                let style = if arrows[destination] { ResultStyle::Arrow } else { ResultStyle::Join };
+                self.placed[meter].route = Some(Route { row: destination, style });
+                written.push((destination, meter));
+                continue;
             }
-            let style = if arrows[destination] { ResultStyle::Arrow } else { ResultStyle::Join };
-            self.placed[meter].route = Some(Route { row: destination, style });
-            written.push((destination, meter));
+            // No meter in this column: one end is a gate, the other a classical
+            // or measured wire, perhaps with a dot on it.
+            let dot = |row: usize| matches!(item(row), None | Some(Item::Control { offset: None, .. }));
+            let (source, target) = match (dot(row), dot(other)) {
+                (false, true) => (other, row),
+                (true, false) => (row, other),
+                _ => return Err(ImportError::at(line, "A classical wire must join a measurement to a single-qubit gate.")),
+            };
+            if states[source] != Wire::Classical && self.measured[source].is_none() {
+                return Err(ImportError::at(line, "A classical wire is supported only from a meter or a measured wire."));
+            }
+            let value = !matches!(item(source), Some(Item::Control { open: true, .. }));
+            let measurement = self.source(source, grid_column, line)?;
+            links.push(Link { measurement, target, value, line });
+        }
+        for link in links {
+            self.condition(grid_column, link)?;
         }
         for (destination, meter) in written {
             self.meters[destination] = Some(meter);

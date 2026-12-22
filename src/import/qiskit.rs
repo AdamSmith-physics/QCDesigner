@@ -18,6 +18,10 @@ use crate::{models::CircuitDocument, utils::GateType};
 /// Most classical bits a script may declare.
 const MAX_BITS: usize = 1_000;
 
+/// Longest and most deeply nested integer expression evaluated.
+const MAX_EXPRESSION_TOKENS: usize = 100;
+const MAX_EXPRESSION_DEPTH: usize = 20;
+
 /// Added to refusals of constructs a static reader cannot follow.
 const HINT: &str = "Run `qiskit.qasm3.dumps(qc)` and import its output instead.";
 
@@ -377,12 +381,84 @@ impl Script {
         }
     }
 
-    /// An integer literal or a known constant, perhaps negated.
+    /// Simple integer arithmetic: `+ - * //` and parentheses over literals,
+    /// known constants, `qc.num_qubits` and `qc.num_clbits`. Overflow, division
+    /// by zero and anything else give `None`.
     fn integer(&self, tokens: &[Token]) -> Option<i64> {
-        match tokens {
-            [token] if token.kind == Kind::Number => token.text.replace('_', "").parse().ok(),
-            [token] if token.kind == Kind::Word => self.integers.get(&token.text).copied(),
-            [minus, rest] if minus.is("-") => self.integer(std::slice::from_ref(rest))?.checked_neg(),
+        if tokens.len() > MAX_EXPRESSION_TOKENS {
+            return None;
+        }
+        let mut at = 0;
+        let value = self.sum(tokens, &mut at, 0)?;
+        (at == tokens.len()).then_some(value)
+    }
+
+    fn sum(&self, tokens: &[Token], at: &mut usize, depth: usize) -> Option<i64> {
+        let mut value = self.product(tokens, at, depth)?;
+        while let Some(token) = tokens.get(*at).filter(|token| token.is("+") || token.is("-")) {
+            *at += 1;
+            let other = self.product(tokens, at, depth)?;
+            value = if token.is("+") { value.checked_add(other) } else { value.checked_sub(other) }?;
+        }
+        Some(value)
+    }
+
+    fn product(&self, tokens: &[Token], at: &mut usize, depth: usize) -> Option<i64> {
+        let mut value = self.factor(tokens, at, depth)?;
+        while let Some(token) = tokens.get(*at).filter(|token| token.is("*") || token.is("//")) {
+            *at += 1;
+            let other = self.factor(tokens, at, depth)?;
+            value = if token.is("*") {
+                value.checked_mul(other)?
+            } else {
+                // Python rounds towards negative infinity.
+                let quotient = value.checked_div(other)?;
+                let inexact = value.checked_rem(other)? != 0;
+                quotient - i64::from(inexact && (value < 0) != (other < 0))
+            };
+        }
+        Some(value)
+    }
+
+    fn factor(&self, tokens: &[Token], at: &mut usize, depth: usize) -> Option<i64> {
+        if depth > MAX_EXPRESSION_DEPTH {
+            return None;
+        }
+        let token = tokens.get(*at)?;
+        *at += 1;
+        if token.is("-") {
+            return self.factor(tokens, at, depth + 1)?.checked_neg();
+        }
+        if token.is("+") {
+            return self.factor(tokens, at, depth + 1);
+        }
+        if token.is("(") {
+            let value = self.sum(tokens, at, depth + 1)?;
+            tokens.get(*at).filter(|token| token.is(")"))?;
+            *at += 1;
+            return Some(value);
+        }
+        match token.kind {
+            Kind::Number => {
+                let text = token.text.replace('_', "").to_ascii_lowercase();
+                let (digits, radix) = [("0b", 2), ("0o", 8), ("0x", 16)]
+                    .into_iter()
+                    .find_map(|(prefix, radix)| Some((text.strip_prefix(prefix)?, radix)))
+                    .unwrap_or((&text, 10));
+                i64::from_str_radix(digits, radix).ok()
+            }
+            Kind::Word if Some(&token.text) == self.circuit.as_ref() => {
+                tokens.get(*at).filter(|token| token.is("."))?;
+                let attribute = tokens.get(*at + 1)?;
+                *at += 2;
+                let count = match attribute.text.as_str() {
+                    "num_qubits" => self.qubits,
+                    "num_clbits" => self.bits,
+                    _ => return None,
+                };
+                i64::try_from(count).ok()
+            }
+            Kind::Word => self.integers.get(&token.text).copied(),
             _ => None,
         }
     }
@@ -667,9 +743,10 @@ impl Script {
     fn open_controls(&self, name: &str, wires: &[usize], state: &[Token], line: usize) -> Result<Vec<usize>, ImportError> {
         let bad = || refused(line, "This \"ctrl_state\"");
         let controls = match name {
-            "cx" | "cy" | "cz" | "ch" | "cp" | "cu1" | "crx" | "cry" | "crz" | "cu3" | "cu" | "cswap" | "csx" => 1,
+            "cx" | "cnot" | "CX" | "cy" | "cz" | "ch" | "cp" | "cu1" | "cphase" | "crx" | "cry" | "crz" | "cu3" | "cu"
+            | "cswap" | "csx" => 1,
             "ccx" | "ccz" | "toffoli" => 2,
-            "mcx" | "mct" => wires.len().saturating_sub(1),
+            "c3x" | "c4x" | "mcx" | "mct" => wires.len().saturating_sub(1),
             _ => return Err(bad()),
         };
         if controls > wires.len() {
@@ -691,6 +768,13 @@ impl Script {
                 (0..controls).map(|k| k >= 128 || value >> k & 1 == 1).collect()
             }
         };
-        Ok(wires.iter().zip(closed).filter(|(_, closed)| !closed).map(|(&wire, _)| wire).collect())
+        let open: Vec<usize> = wires.iter().zip(closed).filter(|(_, closed)| !closed).map(|(&wire, _)| wire).collect();
+        // These are drawn as boxes, which cannot show an open control.
+        let boxed = matches!(name, "cy" | "ch" | "crx" | "cry" | "crz" | "cu3" | "cu" | "cswap" | "csx" | "ccz");
+        if boxed && !open.is_empty() {
+            let what = format!("Open controls on \"{name}\" are not supported: it is drawn as a labelled box.");
+            return Err(ImportError::at(line, what));
+        }
+        Ok(open)
     }
 }
