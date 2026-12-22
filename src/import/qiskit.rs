@@ -234,9 +234,12 @@ pub(super) fn parse(source: &str, notes: &mut Notes) -> Result<Program, ImportEr
     let Some(circuit) = &script.circuit else {
         return Err(ImportError::general("No \"QuantumCircuit(...)\" was found in this script."));
     };
-    // Notebook magics are not read, so one must not touch the circuit.
-    let prefix = format!("{circuit}.");
-    let magic = source.lines().position(|line| line.trim_start().starts_with(['%', '!']) && line.contains(&prefix));
+    // Skipped magic and shell lines are not read, so must not name the circuit.
+    let magic = source.lines().position(|line| {
+        let line = line.trim_start();
+        let skipped = line.starts_with(['%', '!']) && line.split_whitespace().next() != Some("%time");
+        skipped && line.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == circuit)
+    });
     if let Some(line) = magic {
         return Err(refused(line + 1, "A notebook magic that uses the circuit"));
     }
@@ -283,40 +286,40 @@ impl Brackets {
         Self { around, close }
     }
 
-    /// Whether the name at `index` is a whole argument of one of [`READERS`],
-    /// or a whole element of a list or tuple that is.
-    fn handed_to_a_reader(&self, statement: &[Token], index: usize) -> bool {
+    /// Where the call opens that `statement[start..=end]` is handed to, as a
+    /// whole argument or a whole element of a list or tuple argument.
+    fn handed_to(&self, statement: &[Token], start: usize, end: usize) -> Option<usize> {
         let is = |at: Option<usize>, any: &[&str]| {
             at.and_then(|at| statement.get(at)).is_some_and(|token| any.iter().any(|punct| token.is(punct)))
         };
-        let (mut start, mut end) = (index, index);
+        let (mut start, mut end) = (start, end);
         for _ in 0..MAX_LITERAL_DEPTH {
             // `name=value` is an argument from its name on.
             if is(start.checked_sub(1), &["="]) {
                 let named = start.checked_sub(2).is_some_and(|at| statement[at].kind == Kind::Word)
                     && is(start.checked_sub(3), &["(", ","]);
                 if !named {
-                    return false;
+                    return None;
                 }
                 start -= 2;
             }
             if !is(start.checked_sub(1), &["(", "[", ","]) || !is(Some(end + 1), &[")", "]", ","]) {
-                return false;
+                return None;
             }
-            let Some(opener) = self.around.get(start).copied().flatten() else { return false };
-            let Some(closer) = self.close[opener] else { return false };
+            let opener = self.around.get(start).copied().flatten()?;
+            let closer = self.close[opener]?;
             let before = opener.checked_sub(1).map(|at| &statement[at]);
             let follows_value = before.is_some_and(|t| t.kind == Kind::Word || t.is(")") || t.is("]"));
             if statement[opener].is("(") && follows_value {
-                return before.is_some_and(|t| t.kind == Kind::Word && READERS.contains(&t.text.as_str()));
+                return Some(opener);
             }
             // Otherwise a list or a tuple, not a subscript or a dictionary.
             if statement[opener].is("{") || follows_value {
-                return false;
+                return None;
             }
             (start, end) = (opener, closer);
         }
-        false
+        None
     }
 }
 
@@ -430,6 +433,23 @@ fn interpolations(text: &str) -> Vec<String> {
         found.push(current);
     }
     found
+}
+
+/// Whether an f-string expression has `:=` within brackets, where it assigns.
+/// Outside them it starts a format such as `{x:=^10}`.
+fn assigns_inside(expression: &str) -> bool {
+    let mut depth = 0usize;
+    let mut before = ' ';
+    for c in expression.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '=' if before == ':' && depth > 0 => return true,
+            _ => {}
+        }
+        before = c;
+    }
+    false
 }
 
 /// Whether `name` adds something to a circuit.
@@ -553,6 +573,15 @@ impl Script {
         // `name: type = value`.
         if let [name, colon, ..] = target {
             if colon.is(":") && name.kind == Kind::Word {
+                // An annotation is run, so only a plain type is passed over.
+                let plain = target[2..].iter().all(|token| match token.kind {
+                    Kind::Word => Some(&token.text) != self.circuit.as_ref(),
+                    Kind::Str => true,
+                    _ => [".", "[", "]", ",", "|"].iter().any(|punct| token.is(punct)),
+                });
+                if !plain {
+                    return Err(refused(line, "This type annotation"));
+                }
                 target = &target[..1];
             }
         }
@@ -684,6 +713,9 @@ impl Script {
 
     /// Hold what a string would run to the rules for any other statement.
     fn interpolated(&self, text: &str, line: usize, depth: usize) -> Result<(), ImportError> {
+        if interpolations(text).iter().any(|expression| assigns_inside(expression)) {
+            return Err(refused(line, "\":=\" inside a string"));
+        }
         let Some(circuit) = &self.circuit else { return Ok(()) };
         let refuse = || refused(line, "Using the circuit inside a string");
         for expression in interpolations(text) {
@@ -720,23 +752,9 @@ impl Script {
                 && statement.get(1).is_some_and(|token| token.is("."))
                 && assignments(statement).is_empty()
         });
-        // For each open bracket, the call it belongs to and how many calls
-        // are open there.
-        let mut calls: Vec<(Option<&str>, usize)> = Vec::new();
+        let brackets = Brackets::of(statement);
         let mut changed = Vec::new();
         for (index, token) in statement.iter().enumerate() {
-            let before = index.checked_sub(1).and_then(|before| statement.get(before));
-            if token.is("(") || token.is("[") || token.is("{") {
-                let (name, depth) = calls.last().copied().unwrap_or((None, 0));
-                let call = token.is("(") && before.is_some_and(|t| t.kind == Kind::Word || t.is(")") || t.is("]"));
-                calls.push(if call {
-                    (before.filter(|t| t.kind == Kind::Word).map(|t| t.text.as_str()), depth + 1)
-                } else {
-                    (name, depth)
-                });
-            } else if token.is(")") || token.is("]") || token.is("}") {
-                calls.pop();
-            }
             if token.kind == Kind::Str {
                 for expression in interpolations(&token.text) {
                     let words = lex(&expression, Language::Python).unwrap_or_default();
@@ -746,16 +764,16 @@ impl Script {
             if token.kind != Kind::Word || !matches!(self.variables.get(&token.text), Some(Binding::List(_))) {
                 continue;
             }
-            let next = statement.get(index + 1);
-            let indexed = next.is_some_and(|next| next.is("["));
-            let attribute = next.is_some_and(|next| next.is("."));
-            // Handed to the circuit's own method, not to a call inside it.
-            let passed = before.is_some_and(|t| t.is("(") || t.is(",") || t.is("[") || t.is("="))
-                && match calls.last().copied() {
-                    Some((Some("len" | "print"), _)) => true,
-                    Some((_, depth)) => circuit_call && depth == 1,
-                    None => false,
-                };
+            let indexed = statement.get(index + 1).is_some_and(|next| next.is("["));
+            // Handed whole to the circuit's own method, `len` or `print`.
+            let passed = brackets.handed_to(statement, index, index).is_some_and(|opener| {
+                let name = opener.checked_sub(1).and_then(|at| statement.get(at));
+                let reader = name.is_some_and(|name| {
+                    (name.is_word("len") || name.is_word("print")) && !self.shadows(statement, opener - 1)
+                });
+                circuit_call && opener == 3 || reader
+            });
+            let attribute = statement.get(index + 1).is_some_and(|next| next.is("."));
             if attribute || !(indexed || passed) {
                 changed.push(token.text.clone());
             }
@@ -809,8 +827,14 @@ impl Script {
                 return Err(refused(line, "This import"));
             }
             self.rebind(&bound.text, line)?;
-            let constant = numeric && original.text == bound.text && ["pi", "tau", "e"].contains(&bound.text.as_str());
-            if !constant {
+            let name = bound.text.as_str();
+            let same = original.text == bound.text;
+            let constant = numeric && same && ["pi", "tau", "e"].contains(&name);
+            let function = numeric && same && FUNCTIONS.contains(&name);
+            // Qiskit's own names, and notebooks' `display`, keep their meaning.
+            let module = statement.get(1).map_or("", |token| token.text.as_str());
+            let qiskit = from && same && (module.starts_with("qiskit") || module == "IPython" && name == "display");
+            if !(constant || function || qiskit) {
                 self.variables.insert(bound.text.clone(), Binding::Unknown);
             }
         }
@@ -857,7 +881,7 @@ impl Script {
                 continue;
             }
             if called(index) {
-                if !FUNCTIONS.contains(&token.text.as_str()) {
+                if !FUNCTIONS.contains(&token.text.as_str()) || self.variables.contains_key(&token.text) {
                     let name = short(&token.text);
                     return Err(ImportError::at(line, format!("\"{name}(..)\" cannot be worked out in an angle.")));
                 }
@@ -1021,10 +1045,39 @@ impl Script {
         }
     }
 
+    /// Whether the call named at `statement[at]` is the script's own function
+    /// rather than the one a reader is trusted by.
+    fn shadows(&self, statement: &[Token], at: usize) -> bool {
+        let method = at.checked_sub(1).and_then(|before| statement.get(before)).is_some_and(|t| t.is("."));
+        statement.get(at).is_some_and(|name| {
+            !method && (self.variables.contains_key(&name.text) || self.derived.contains(&name.text))
+        })
+    }
+
+    /// `len(qc.data)`, `print(qc.data[0])` and the like.
+    fn shows_data(&self, statement: &[Token], brackets: &Brackets, index: usize) -> bool {
+        let mut end = index + 2;
+        if statement.get(end + 1).is_some_and(|next| next.is("[")) {
+            let Some(close) = brackets.close.get(end + 1).copied().flatten() else { return false };
+            end = close;
+        }
+        brackets.handed_to(statement, index, end).is_some_and(|opener| {
+            let name = opener.checked_sub(1).and_then(|at| statement.get(at));
+            let shows = name.is_some_and(|name| ["len", "print", "str", "repr", "display"].contains(&name.text.as_str()));
+            shows && !self.shadows(statement, opener - 1)
+        })
+    }
+
     /// A statement that must leave the circuit alone. The circuit may only be
     /// the receiver of a read-only method or attribute, or be handed as it is,
     /// alone or in a list or tuple, to a function that only reads it.
     fn other(&self, statement: &[Token]) -> Result<(), ImportError> {
+        // `__self__` and the like lead from a method back to the circuit.
+        let ours = |token: &Token| token.kind == Kind::Word && Some(&token.text) == self.circuit.as_ref();
+        let dunder = statement.windows(2).find(|pair| pair[0].is(".") && pair[1].text.starts_with("__"));
+        if let Some(pair) = dunder.filter(|_| statement.iter().any(ours)) {
+            return Err(refused(pair[1].line, "Using the circuit this way"));
+        }
         let brackets = Brackets::of(statement);
         for (index, token) in statement.iter().enumerate() {
             if token.kind != Kind::Word || index > 0 && statement[index - 1].is(".") {
@@ -1045,10 +1098,22 @@ impl Script {
                     Some("qubits" | "clbits" | "parameters" | "metadata" | "layout") => {
                         !statement.get(index + 3).is_some_and(|next| next.is("."))
                     }
+                    // Its entries may be shown or counted, not changed.
+                    Some("data") => self.shows_data(statement, &brackets, index),
+                    Some("name" | "num_qubits" | "num_clbits" | "num_parameters" | "global_phase") => true,
                     // It can change the circuit when told to work in place.
                     Some("assign_parameters") => only_argument(statement, index + 3),
-                    Some(method) => READ_ONLY.contains(&method),
-                    None => brackets.handed_to_a_reader(statement, index),
+                    // A method is only called: kept by name, it leads back here.
+                    Some(method) => {
+                        READ_ONLY.contains(&method) && statement.get(index + 3).is_some_and(|next| next.is("("))
+                    }
+                    None => brackets.handed_to(statement, index, index).is_some_and(|opener| {
+                        let name = opener.checked_sub(1).and_then(|at| statement.get(at));
+                        let reader = name.is_some_and(|name| {
+                            name.kind == Kind::Word && READERS.contains(&name.text.as_str())
+                        });
+                        reader && !self.shadows(statement, opener - 1)
+                    }),
                 };
                 if !allowed {
                     return Err(refused(token.line, "Using the circuit this way"));

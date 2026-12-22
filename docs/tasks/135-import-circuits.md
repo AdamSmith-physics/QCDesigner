@@ -103,6 +103,12 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - A value is read only from a plain expression: numbers, names, `+ - * / // **`, parentheses, unary signs, calls and subscripts, or a list or tuple of those. Anything else, such as a comprehension, a conditional expression or `*`, makes the name unknown, and an unknown value is refused where used.
 - A parameter whose label the Qiskit exporter would evaluate as a number (`pi2`, `π`) is refused; so is such an undeclared name in OpenQASM.
 - Only the first option of `\gate` may give its number of wires.
+- Notebook lines: `%matplotlib`, `%config`, `%load_ext`, `%pip`, `%conda`, a lone `%%time` or `%%capture` and `!` shell lines are skipped, unless they hold braces or name the circuit. `%time` is read as the statement after it. All other magics, including `%timeit` and `%run`, are refused.
+- A type annotation may hold only names, dots, brackets, commas, `|`, `None` and strings, not the circuit. `:=` inside a string is refused.
+- A list stays known only while it is indexed or handed whole to the circuit's own method, `len` or `print`.
+- After a read-only method the circuit's method must be called, not kept; `__dunder__` attributes are refused. `qc.data` may be shown or counted (`len`, `print`, `str`, `repr`, `display`).
+- A math function imported under another name is unknown.
+- Reading functions are trusted by name: `print`, `display`, `len`, `run`, `transpile` and the rest of Qiskit's. Methods with those names on any object (`x.run(qc)`) are trusted not to change the circuit. A bare one that the script assigns or imports from another library (other than `IPython.display.display`) is not trusted. A `from x import *` is not inspected.
 - `mcx`, `c3x`, `c4x`, `rxx`, `ryy` and `rzz` definitions are compared with the library's or Qiskit's (`mcx` up to six controls); any other body is a labelled box. Notes about ignored definitions come first.
 
 ### What is accepted and what is refused
