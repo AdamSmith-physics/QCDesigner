@@ -503,12 +503,13 @@ impl Render for CircuitView {
                         let result_style = gate.result_style();
                         let condition_wire = document.condition_wire(gate);
                         let condition_open = gate.condition_open();
+                        let hidden = condition_wire.and_then(|wire| layout::condition_cut(&render_settings, gate, wire));
+                        let gate_span = gate.span();
                         let mut open_rings: Vec<(usize, f32)> = gate.open_controls().iter()
                             .map(|&wire| (wire, layout::CNOT_CONTROL_RADIUS_FRAC * render_settings.gate_size))
                             .collect();
                         if let Some(wire) = condition_wire.filter(|_| condition_open) {
-                            let connector = layout::feedback_connector(&render_settings, layout::Rect::default(), 0.0);
-                            open_rings.push((wire, connector.radius));
+                            open_rings.push((wire, layout::condition_radius(&render_settings)));
                         }
                         let on_connector_click = result_wire.or(condition_wire).map(|_| cx.listener(move |this: &mut CircuitView, event: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -522,13 +523,14 @@ impl Render for CircuitView {
                             });
                         }));
                         let element = match gate.operation() {
-                            GateType::CNOT => cnot_button(render_settings, gate, is_selected, on_click),
-                            GateType::Swap => swap_button(render_settings, gate, is_selected, on_click),
-                            GateType::CZ => cz_button(render_settings, gate, is_selected, on_click),
+                            GateType::CNOT => cnot_button(render_settings, gate, hidden, is_selected, on_click),
+                            GateType::Swap => swap_button(render_settings, gate, hidden, is_selected, on_click),
+                            GateType::CZ => cz_button(render_settings, gate, hidden, is_selected, on_click),
                             GateType::ControlledPhase => controlled_phase_button(
                                 render_settings,
                                 gate,
                                 circuit.latex_label(gate_id),
+                                hidden,
                                 is_selected,
                                 figure_family.clone(),
                                 on_click,
@@ -555,7 +557,7 @@ impl Render for CircuitView {
                                 result_connector_element(&render_settings, element, row * num_cols + col, measurement_row, dest, *span.start(), span.clone().count(), result_style, on_connector_click)
                             }
                             (_, Some(control), Some(on_connector_click)) => {
-                                feedback_connector_element(&render_settings, element, row * num_cols + col, measurement_row, control, span.clone(), condition_open, on_connector_click)
+                                feedback_connector_element(&render_settings, element, row * num_cols + col, gate, control, span.clone(), on_connector_click)
                             }
                             _ => element,
                         };
@@ -623,9 +625,10 @@ impl Render for CircuitView {
                                 if gap_rows[row] { occupied.borrow_mut()[row].push((x, right)); }
                             }
                             if connected {
-                                let geometry = layout::box_connection_geometry_of_width(&render_settings, &operands, span.clone(), style, f32::from(bounds.size.width));
+                                // Only the box's own wires: a condition's wire is not broken.
+                                let geometry = layout::box_connection_geometry_of_width(&render_settings, &operands, gate_span.clone(), style, f32::from(bounds.size.width));
                                 for pair in geometry.wire_breaks.chunks_exact(2) {
-                                    let row = *span.start() + ((pair[0].y + pair[0].height / 2.0 - render_settings.gate_size / 2.0) / layout::row_pitch(&render_settings)).round() as usize;
+                                    let row = *gate_span.start() + ((pair[0].y + pair[0].height / 2.0 - render_settings.gate_size / 2.0) / layout::row_pitch(&render_settings)).round() as usize;
                                     gaps.borrow_mut()[row].push((x, right));
                                 }
                             }
@@ -988,18 +991,15 @@ fn feedback_connector_element(
     settings: &crate::models::RenderSettings,
     gate: AnyElement,
     id: usize,
-    operand: usize,
+    gate_model: &crate::models::Gate,
     control: usize,
     span: std::ops::RangeInclusive<usize>,
-    open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let pitch = layout::row_pitch(settings);
     let size = settings.gate_size;
-    let gate_top = (operand - span.start()) as f32 * pitch;
-    let control_y = (control - span.start()) as f32 * pitch + size / 2.0;
-    let bounds = layout::Rect { x: 0.0, y: gate_top, width: size, height: size };
-    let connector = layout::feedback_connector(settings, bounds, control_y).with_open(settings, open);
+    let gate_top = (gate_model.span().start() - span.start()) as f32 * pitch;
+    let connector = layout::condition_connector(settings, gate_model, size / 2.0, *span.start(), control);
     let hit = connector.hit_bounds;
     let rail = |rail: layout::Rect| div().absolute()
         .left(px(rail.x - hit.x)).top(px(rail.y - hit.y))
@@ -1012,7 +1012,7 @@ fn feedback_connector_element(
         .child(div().absolute().top(px(hit.y)).left(px(0.0)).w_full().flex().justify_center()
             .child(div().id(("measurement-condition", id)).relative()
                 .w(px(hit.width)).h(px(hit.height)).cursor_pointer().on_click(on_click)
-                .children(connector.rails.map(rail))
+                .children(connector.rails.into_iter().flatten().map(rail))
                 .child(div().absolute()
                     .left(px(connector.control.x - connector.radius - hit.x))
                     .top(px(connector.control.y - connector.radius - hit.y))
@@ -1169,6 +1169,71 @@ mod tests {
             circuit.replace_document(crate::test_circuits::open_controls(), cx);
             cx.notify();
             circuit.document().gates().map(|gate| gate.id()).collect()
+        });
+        settle(&view, cx);
+        let model = circuit.clone();
+        let (_settings, cx) = cx.add_window_view(|window, cx| crate::views::GateSettingsView::new(model, window, cx));
+        for id in ids {
+            circuit.update(cx, |circuit, cx| { circuit.select_gate(id); cx.notify(); });
+            cx.run_until_parked();
+            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+        }
+        for zoom in [0.25, 2.0] {
+            view.update(cx, |view, cx| view.set_zoom(zoom, None, cx));
+            cx.run_until_parked();
+        }
+    }
+
+    /// The canvas and the settings panel draw a condition on every kind of
+    /// gate. A smoke test: pixels are not inspected.
+    #[gpui::test]
+    fn conditioned_gates_draw_on_the_canvas_and_in_the_settings_panel(cx: &mut gpui::TestAppContext) {
+        use crate::models::CircuitDocument;
+        use crate::utils::{GateType, SwapStyle};
+        let _guard = crate::models::test_support::lock_ids();
+        let (circuit, view, cx) = view_with_circuit(cx);
+        let ids: Vec<_> = circuit.update(cx, |circuit, cx| {
+            let mut document = CircuitDocument::new(7, 16).unwrap();
+            for wire in [0, 3, 6] {
+                document.set_wire_classical(wire, true);
+            }
+            let meters = [(1, 0), (4, 3), (5, 6)].map(|(measured, wire)| {
+                let meter = document.place(GateType::Measurement, wire / 3, vec![measured], "").unwrap();
+                document.set_meter_output(meter, crate::utils::MeterOutput::Quantum);
+                document.set_result_wire(meter, Some(wire)).unwrap();
+                meter
+            });
+            let kinds = [
+                GateType::SingleQubit, GateType::MultiQubit, GateType::Toffoli, GateType::CNOT,
+                GateType::CZ, GateType::Swap, GateType::Swap, GateType::ControlledPhase,
+                GateType::RXX, GateType::RYY, GateType::RZZ,
+            ];
+            let mut ids = Vec::new();
+            let mut column = 3;
+            for (index, kind) in kinds.into_iter().enumerate() {
+                let wires = match kind {
+                    GateType::SingleQubit => vec![2],
+                    GateType::Toffoli => vec![2, 4, 5],
+                    _ => vec![2, 4],
+                };
+                for meter in meters {
+                    let id = document.place(kind.clone(), column, wires.clone(), "U").unwrap();
+                    if index == 6 {
+                        document.set_swap_style(id, SwapStyle::Crossing);
+                    }
+                    if document.set_condition_source(id, Some(meter)).is_ok() {
+                        document.set_condition_open(id, column % 2 == 0);
+                        ids.push(id);
+                        column += 1;
+                        document.grow_columns(column + 4);
+                    } else {
+                        document.remove(id);
+                    }
+                }
+            }
+            circuit.replace_document(document, cx);
+            cx.notify();
+            ids
         });
         settle(&view, cx);
         let model = circuit.clone();

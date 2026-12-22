@@ -9,7 +9,7 @@ use gpui_kit::{App, TextStyle, Window, px};
 use crate::layout::layout;
 
 use crate::{
-    layout::{CnotGeometry, ControlDot, ControlledPhaseGeometry, GateShape, LabelSize, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
+    layout::{CnotGeometry, ControlDot, ControlledPhaseGeometry, FeedbackConnector, GateShape, LabelSize, Point, Rect, SWAP_ERASE_MARGIN, CONNECTOR_LABEL_FONT_SIZE, layout_with_connector_labels, row_pitch},
     models::{Circuit, CircuitDocument, RenderSettings},
     utils::{GateId, GateType, SwapStyle, defaults::render_settings::WIRE_LABEL_FONT_SIZE},
 };
@@ -341,6 +341,15 @@ fn write_control(svg: &mut String, dot: &ControlDot, line_thickness: f32) {
     write_dot(svg, dot.center.x, dot.center.y, dot.radius, ring);
 }
 
+/// A gate's classical condition: its rails, then its dot or ring.
+fn write_condition(svg: &mut String, condition: &FeedbackConnector) {
+    for Rect { x, y, width, height } in condition.rails.into_iter().flatten() {
+        writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
+    }
+    let Point { x, y } = condition.control;
+    write_dot(svg, x, y, condition.radius, condition.ring);
+}
+
 /// The connector and control dots of a CNOT-style symbol without targets.
 fn write_dots_and_connector(svg: &mut String, g: &CnotGeometry, stroke: f32) {
     writeln!(svg, r#"<path d="{}" stroke="black" stroke-width="{stroke}"/>"#, connector_path(g)).unwrap();
@@ -536,16 +545,12 @@ pub(crate) fn scene<'a>(
     // Open controls and conditions, which wires stop at: centre and outer radius.
     let mut rings: Vec<(crate::layout::Point, f32)> = Vec::new();
     for placed in &layout.gates {
+        if let Some(condition) = placed.condition.filter(|condition| condition.ring.is_some()) {
+            rings.push((condition.control, condition.radius));
+        }
         let dots = match &placed.shape {
             GateShape::Cnot(geometry) | GateShape::Cz(geometry) => &geometry.controls,
             GateShape::ControlledPhase(geometry) => &geometry.symbol.controls,
-            GateShape::Box(bounds) => {
-                let Some(gate) = gates_by_id.get(&placed.id).filter(|gate| gate.condition_open()) else { continue };
-                let Some(wire) = document.condition_wire(gate) else { continue };
-                let connector = crate::layout::feedback_connector(&settings, *bounds, layout.wire_ys[wire]);
-                rings.push((connector.control, connector.radius));
-                continue;
-            }
             _ => continue,
         };
         rings.extend(dots.iter().filter(|dot| dot.open).map(|dot| (dot.center, dot.radius)));
@@ -626,6 +631,7 @@ fn write_svg_with_connectors(
         if let Some((label, bounds)) = connector_labels.get(&gate.id).zip(gate.connector_label) {
             label.write(&mut svg, index, bounds.x + bounds.width / 2.0, bounds.y + bounds.height / 2.0, CONNECTOR_LABEL_FONT_SIZE)?;
         }
+        let symbol = matches!(gate.shape, GateShape::Cnot(_) | GateShape::Cz(_) | GateShape::ControlledPhase(_) | GateShape::Swap(_));
         match gate.shape {
             GateShape::Reset(Rect { x, y, width, height }) => {
                 if let Some(label) = labels.get(&gate.id) {
@@ -652,14 +658,8 @@ fn write_svg_with_connectors(
                     writeln!(svg, r#"<svg x="{mx}" y="{my}" width="{s}" height="{s}" viewBox="0 0 24 24">{paths}</svg>"#).unwrap();
                 } else {
                     let bounds = Rect { x, y, width, height };
-                    if let Some(wire) = gates_by_id.get(&gate.id).and_then(|gate| document.condition_wire(gate)) {
-                        let open = gates_by_id[&gate.id].condition_open();
-                        let connector = crate::layout::feedback_connector(&settings, bounds, layout.wire_ys[wire]).with_open(&settings, open);
-                        for Rect { x, y, width, height } in connector.rails {
-                            writeln!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"/>"#).unwrap();
-                        }
-                        let crate::layout::Point { x, y } = connector.control;
-                        write_dot(&mut svg, x, y, connector.radius, connector.ring);
+                    if let Some(condition) = &gate.condition {
+                        write_condition(&mut svg, condition);
                     }
                     write_box(&mut svg, bounds, &settings);
                     if let Some(label) = labels.get(&gate.id) {
@@ -668,6 +668,10 @@ fn write_svg_with_connectors(
                 }
             }
             GateShape::ConnectedBox(geometry) => {
+                // Drawn first, under the box, as for a single-qubit gate.
+                if let Some(condition) = &gate.condition {
+                    write_condition(&mut svg, condition);
+                }
                 let mut connection_settings = settings;
                 connection_settings.corner_radius = crate::layout::box_connection_corner_radius(&settings);
                 write_box(&mut svg, geometry.gate_box, &connection_settings);
@@ -748,7 +752,8 @@ fn write_svg_with_connectors(
             }
             GateShape::Swap(g) => {
                 let x = g.connector.x;
-                write!(svg, r#"<path d="M{x} {}V{}"#, g.connector.y_start, g.connector.y_end).unwrap();
+                let runs: Vec<String> = g.connector_runs().iter().map(|(from, to)| format!("M{x} {from}V{to}")).collect();
+                write!(svg, r#"<path d="{}"#, runs.join(" ")).unwrap();
                 for cross in &g.crosses {
                     let (y, h) = (cross.center.y, cross.half_extent);
                     // Rounded so float noise does not reach the file.
@@ -756,6 +761,13 @@ fn write_svg_with_connectors(
                     write!(svg, " M{} {}L{} {} M{} {}L{} {}", r(x - h), r(y - h), r(x + h), r(y + h), r(x - h), r(y + h), r(x + h), r(y - h)).unwrap();
                 }
                 writeln!(svg, r#"" stroke="black" stroke-width="{stroke}"/>"#).unwrap();
+            }
+        }
+        // Over a symbol, so a dot lies on its connector and a crossing SWAP's
+        // blanking does not cut the rails. Boxes have drawn theirs already.
+        if symbol {
+            if let Some(condition) = &gate.condition {
+                write_condition(&mut svg, condition);
             }
         }
     }

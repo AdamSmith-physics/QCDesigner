@@ -37,3 +37,20 @@ Conditions on several bits or on register values, conditioned Resets and measure
 - `cargo +1.100.1 test --release --locked < /dev/null`
 - `cargo +nightly-2026-10-31 check --locked --target wasm32-unknown-unknown < /dev/null`
 - Manual: condition each gate type in the app and export in every format.
+
+## Implementation notes
+
+Design:
+
+- `GateType::can_be_conditioned` is the single test for which gates qualify: all but Measurement and Reset.
+- A classical wire outside the gate's span gets rails from the nearest end. A wire between the gate's wires needs a joining line: CNOT, CZ, controlled phase and cross-style SWAP have one; boxes (single- and multi-qubit, Toffoli, RXX, RYY, RZZ) and crossing-style SWAP do not and are refused.
+- The refusal holds in both orders of edits: setting a condition, changing a block's wires, and changing SWAP style. The panel says why a classical wire is unavailable.
+- `layout::condition_connector` computes the connector for all outputs. Rails stop at a box edge, at the outline of a target circle or open ring, at the dot, within the arms of a cross, or on the outer strand of a crossing. Between the wires there are no rails; an open ring cuts the gate's own line (`layout::condition_cut`).
+- Quantikz: outside the span, `\ctrl[vertical wire=c]{n}` or `\octrl` to the nearest end; between, a bare `\control{}` or `\ocontrol{}` on the classical wire. Import attaches such a bare dot to the gate in that column whose wires lie on both sides of it.
+- OpenQASM and Qiskit exporters already wrapped all statements of a gate in one block and needed no change.
+
+Known limitations:
+
+- A conditioned gate that imports as several gates does not keep one block: a multi-target CNOT returns as one CNOT per target, and a CZ with both ends open as `x`, CZ, `x`, each conditioned.
+- Quantikz still cannot draw boxes over non-consecutive wires, Toffoli, or some multi-control CNOTs, with or without a condition. A crossing SWAP is exported as crosses. The connector label can overlap the classical wire, as before.
+- Quantikz import does not accept a `\wire` link that ends on a bare dot of a multi-wire gate; the exporter does not write that form.

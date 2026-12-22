@@ -587,6 +587,19 @@ impl Circuit {
         Some(available)
     }
 
+    /// Why the selected conditioned block cannot also connect to `wire`.
+    pub fn block_wire_condition_reason(&self, wire: usize) -> Option<SharedString> {
+        let gate = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit)?;
+        gate.condition_source()?;
+        if gate.operands().contains(&wire) {
+            return None;
+        }
+        let mut operands = gate.operands().to_vec();
+        operands.push(wire);
+        operands.sort_unstable();
+        self.document.check_operands(gate.id(), &operands, 0).err().map(Self::operand_error_text)
+    }
+
     pub fn pick_selected_block_wire(&mut self, wire: usize) {
         let Some(gate) = self.selected_gate().filter(|g| *g.operation() == GateType::MultiQubit) else { return };
         let mut operands = gate.operands().to_vec();
@@ -635,6 +648,10 @@ impl Circuit {
             PlacementError::ClassicalWire => "That wire is classical, so gates can't go on it.".into(),
             PlacementError::InactiveWire => "That wire has ended. Restart it with a Reset first.".into(),
             PlacementError::NotClassicalWire => "Results can only be sent to a classical wire.".into(),
+            PlacementError::CoveredConditionWire => "The gate's box would cover the condition's classical wire.".into(),
+            PlacementError::CrossingSwapCondition => {
+                "Crossing wires have no line at a classical wire between them. Use the cross style or another wire.".into()
+            }
             PlacementError::UsedMeasurementResult => "Clear the dependent gate’s measurement condition first.".into(),
             PlacementError::InvalidConditionSource => "Choose an earlier measurement routed to a classical wire.".into(),
             PlacementError::Occupied => {
@@ -727,9 +744,16 @@ impl Circuit {
         self.set_selected_operands(operands, 0);
     }
 
+    /// Why the selected SWAP cannot be drawn in `style`, if it cannot.
+    pub fn swap_style_disabled_reason(&self, style: SwapStyle) -> Option<SharedString> {
+        let gate = self.selected_swap()?;
+        self.document.swap_style_blocker(gate.id(), style).map(Self::operand_error_text)
+    }
+
     /// Change the selected SWAP's display style; one undo step if it changed.
     pub fn set_selected_swap_style(&mut self, style: SwapStyle) {
         let Some(id) = self.selected_swap().map(Gate::id) else { return };
+        self.operand_notice = self.swap_style_disabled_reason(style);
         let before = self.document.clone();
         self.document.set_swap_style(id, style);
         if self.document != before {
@@ -806,8 +830,16 @@ impl Circuit {
         self.document.condition_source_candidates(gate.id())
     }
 
+    /// Classical wires the selected gate cannot be conditioned on, with why.
+    pub fn obstructed_condition_wires(&self) -> Vec<(usize, SharedString)> {
+        let Some(gate) = self.selected_gate() else { return Vec::new() };
+        self.document.obstructed_condition_wires(gate.id()).into_iter()
+            .map(|(wire, error)| (wire, Self::operand_error_text(error)))
+            .collect()
+    }
+
     pub fn set_selected_condition_source(&mut self, source: Option<GateId>) {
-        let Some(target) = self.selected_gate().filter(|g| *g.operation() == GateType::SingleQubit).map(Gate::id) else { return };
+        let Some(target) = self.selected_gate().filter(|g| g.operation().can_be_conditioned()).map(Gate::id) else { return };
         let before = self.document.clone();
         let result = self.document.set_condition_source(target, source);
         if result.is_ok() && self.document != before { self.record(before); }

@@ -289,9 +289,12 @@ impl GateSettingsView {
                      .compact()
                      .outline()
                      .children([("Cross", SwapStyle::Cross), ("Crossing wires", SwapStyle::Crossing)].map(|(name, option)| {
+                         let reason = circuit.swap_style_disabled_reason(option);
                          Button::new(name)
                              .label(name)
                              .selected(style == option)
+                             .disabled(reason.is_some())
+                             .when_some(reason, |button, reason| button.tooltip(reason))
                              .on_click(cx.listener(move |this, _, _, cx| {
                                  this.circuit.update(cx, |circuit, cx| {
                                      if circuit.is_selected(gate_id) {
@@ -389,11 +392,12 @@ impl GateSettingsView {
          let selected_count = selected.iter().filter(|&&x| x).count();
          let style = gate.connection_style();
          let buttons = selected.iter().enumerate().map(|(wire, &is_selected)| {
+             let condition_reason = circuit.block_wire_condition_reason(wire);
              let reason = if is_selected && selected_count <= 2 {
                  Some(SharedString::from("A block must connect at least two wires."))
              } else if !is_selected && !available[wire] {
                  Some(SharedString::from("That would cross another gate in this column. Move or delete it first."))
-             } else { None };
+             } else { condition_reason };
              Button::new(("block-wire", wire)).label(wire.to_string()).selected(is_selected)
                  .disabled(reason.is_some()).when_some(reason, |button, reason| button.tooltip(reason))
                  .on_click(cx.listener(move |this, _, _, cx| {
@@ -531,6 +535,7 @@ impl GateSettingsView {
                     }))
             }).collect::<Vec<_>>();
         let open = gate.condition_open();
+        let obstructed = circuit.obstructed_condition_wires();
         let caption = if open { "Condition (runs when result is 0)" } else { "Condition (runs when result is 1)" };
         v_flex().w_full().gap_1()
             .child(caption)
@@ -538,6 +543,10 @@ impl GateSettingsView {
                 .child(ButtonGroup::new("condition").small().compact().outline().flex_none()
                     .child(none).children(choices))
                 .overflow_x_scrollbar())
+            .children(obstructed.into_iter().map(|(wire, reason)| {
+                div().w_full().text_sm().text_color(cx.theme().muted_foreground)
+                    .child(format!("Classical wire {wire} is not available. {reason}"))
+            }))
             .children(current.is_some().then(|| {
                 Switch::new("condition-open")
                     .small()
@@ -720,6 +729,11 @@ impl Render for GateSettingsView {
             )
             .child(properties)
             .children(self.render_control_states(cx))
+            .children((operation != GateType::SingleQubit && operation.can_be_conditioned()).then(|| {
+                v_flex().w_full().gap_2()
+                    .child(self.render_condition(cx))
+                    .children(has_condition.then(|| self.render_connector_label("Condition label")))
+            }))
             .child(Separator::horizontal().w_full().pt_2())
             .child(
                 Button::new("delete-gate")

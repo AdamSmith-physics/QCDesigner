@@ -50,6 +50,12 @@ impl GateType {
         matches!(self, Self::Swap | Self::CZ | Self::ControlledPhase | Self::CNOT)
     }
 
+    /// Every gate can depend on a measured bit; measurements and Resets are
+    /// operations rather than gates.
+    pub fn can_be_conditioned(&self) -> bool {
+        !matches!(self, Self::Measurement | Self::Reset)
+    }
+
     pub fn is_interaction_rotation(&self) -> bool {
         matches!(self, Self::RXX | Self::RYY | Self::RZZ)
     }
