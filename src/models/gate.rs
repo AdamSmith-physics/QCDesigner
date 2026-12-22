@@ -125,6 +125,7 @@ impl Gate {
         open.sort_unstable();
         open
     }
+
     pub fn has_connector(&self) -> bool {
         self.result_wire.is_some() || self.condition_source.is_some()
     }
