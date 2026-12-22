@@ -82,6 +82,8 @@ impl std::error::Error for ImportError {}
 #[derive(Default)]
 pub(crate) struct Notes {
     seen: std::collections::HashSet<String>,
+    /// Remarks shown before the others, so that the limit cannot hide them.
+    first: Vec<String>,
     list: Vec<String>,
 }
 
@@ -89,6 +91,25 @@ pub(crate) struct Notes {
 const MAX_NOTES: usize = 8;
 
 impl Notes {
+    pub(crate) fn add_first(&mut self, line: usize, message: impl Into<String>) {
+        let message = message.into();
+        if self.first.len() < MAX_NOTES && self.seen.insert(message.clone()) {
+            self.first.push(format!("Line {line}: {message}"));
+        }
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        if !self.first.is_empty() {
+            self.first.append(&mut self.list);
+            if self.first.len() > MAX_NOTES {
+                self.first.truncate(MAX_NOTES);
+                self.first.push("More remarks were left out.".into());
+            }
+            return self.first;
+        }
+        self.list
+    }
+
     pub(crate) fn add(&mut self, line: usize, message: impl Into<String>) {
         let message = message.into();
         if self.list.len() > MAX_NOTES || !self.seen.insert(message.clone()) {
@@ -214,5 +235,5 @@ pub fn import(source: &str, format: Format, extension: Option<&str>) -> Result<I
     };
     let document = builder::build(layout)?;
     note_bit_numbers(&document, &bits, &mut notes);
-    Ok(Imported { document, notes: notes.list })
+    Ok(Imported { document, notes: notes.finish() })
 }

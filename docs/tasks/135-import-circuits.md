@@ -84,7 +84,7 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - Input is limited to 1 MiB and 5,000 gates. The editor copies and checks the whole circuit on each edit, so larger circuits would freeze it anyway. `MAX_ROWS` and `MAX_CELLS` also apply.
 - The builder places gates through the document's placement API with its per-placement wire-state check off (it is quadratic), and checks the finished document once.
 - A meter gets classical output (the editor's default) only when nothing later uses its qubit; otherwise the wire stays quantum.
-- A `gate` definition under a name Qiskit defines in its output is ignored with a note and the standard gate used; `rxx`, `ryy` and `rzz` only when the body is Qiskit's or `qelib1.inc`'s own.
+- A `gate` definition under a name Qiskit defines in its output is ignored with a note and the standard gate used; for the gates the editor has, only when the body is Qiskit's or `qelib1.inc`'s own.
 - `p`/`u1` have no editor gate: they are boxes labelled `P(..)`. `u`, `sx`, `cy`, `ch`, `crz`, `cswap` and similar are labelled boxes; a box does not show which operand is the control.
 - RXX, RYY and RZZ are labelled with the angle alone, which is what the Qiskit exporter reads.
 - `if` / `if_test` / `c_if` apply to single-qubit gates only, as the editor's conditions do.
@@ -99,6 +99,11 @@ Structure: `src/import/` (window-free parsers and the shared `builder`) and `src
 - `assign_parameters` on the circuit is accepted only with exactly one argument, since `inplace` changes the circuit.
 - A `\meter` subscript naming X, Y or a product of Paulis is another basis and is refused.
 - Line endings `\r\n` and `\r` are read as `\n`.
+- Outside gate calls the circuit may appear only as the receiver of a known read-only method or attribute, or whole (alone, or as an element of a list or tuple) as an argument of a known reading function. Every other shape is refused by line.
+- A value is read only from a plain expression: numbers, names, `+ - * / // **`, parentheses, unary signs, calls and subscripts, or a list or tuple of those. Anything else, such as a comprehension, a conditional expression or `*`, makes the name unknown, and an unknown value is refused where used.
+- A parameter whose label the Qiskit exporter would evaluate as a number (`pi2`, `π`) is refused; so is such an undeclared name in OpenQASM.
+- Only the first option of `\gate` may give its number of wires.
+- `mcx`, `c3x`, `c4x`, `rxx`, `ryy` and `rzz` definitions are compared with the library's or Qiskit's (`mcx` up to six controls); any other body is a labelled box. Notes about ignored definitions come first.
 
 ### What is accepted and what is refused
 
@@ -127,7 +132,9 @@ Outer empty columns, the circuit name, fonts and figure settings; the difference
 - Qiskit: in indices and ranges, `/` and `**` are refused; so are loops, functions, `append`, `compose`, `remove_final_measurements`, slices of list variables, and `list.append` on a list of qubits.
 - Qiskit: measuring one qubit into several bits (broadcast) is refused.
 - Qiskit: edits to a copy of the circuit are refused; the message suggests importing the copy.
-- OpenQASM: for `sxdg`, `rzx`, `iswap`, `dcx`, `ecr`, `ccz`, `mcx`, `csx`, `cu3`, `c3x` and `c4x`, a definition in the file is ignored without comparing its body.
+- OpenQASM: for `sxdg`, `rzx`, `iswap`, `dcx`, `ecr`, `ccz`, `csx` and `cu3`, which are only ever labelled boxes, a definition in the file is ignored without comparing its body.
+- OpenQASM: `mcx` on seven or more controls, and `C4XGate` as Qiskit dumps it under the name `mcx`, import as labelled boxes.
+- Qiskit: the circuit in a dictionary, a conditional expression, a comparison or a repeated list (`[qc] * n`) is refused.
 - Qiskit writes further `mcx` sizes and open forms of them as `mcx_0`, `mcx_o6` and similar with decomposed bodies; some of these import as labelled boxes with a note.
 - Phase gates and `sx` (as in transpiled circuits) import as boxes, which the code exporters cannot write back.
 - `qiskit.qasm2.dumps` cannot write `if_test` circuits; use `qasm3.dumps`.

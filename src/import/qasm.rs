@@ -9,7 +9,7 @@ use super::{
     gates,
     lex::{Kind, Language, Token, angle_text, lex, short},
 };
-use crate::{models::CircuitDocument, utils::GateType};
+use crate::{models::CircuitDocument, qiskit_export::parse_angle, utils::GateType};
 
 /// Most classical bits that may be declared.
 const MAX_BITS: usize = 1_000;
@@ -21,9 +21,12 @@ const MAX_ITEMS: usize = CircuitDocument::MAX_ROWS + 1;
 const QISKIT_DEFINED: [&str; 14] =
     ["rxx", "ryy", "rzz", "rzx", "sxdg", "iswap", "dcx", "ecr", "ccz", "mcx", "csx", "cu3", "c3x", "c4x"];
 
+/// Longer definitions of `mcx`, one a line.
+const MCX_DEFINITIONS: &str = include_str!("mcx.qasm");
+
 /// The names of [`QISKIT_DEFINED`] that become gates of the editor, so whose
 /// definitions must be one of [`LIBRARY`]'s.
-const COMPARED: [&str; 3] = ["rxx", "ryy", "rzz"];
+const COMPARED: [&str; 6] = ["rxx", "ryy", "rzz", "mcx", "c3x", "c4x"];
 
 /// Definitions of standard gates as `qelib1.inc` and Qiskit's dumpers write
 /// them, as `(name, header, body)`.
@@ -81,6 +84,18 @@ const LIBRARY: &[(&str, &str, &str)] = &[
     ("ryy", "(t) a,b", "rx(pi/2) a; rx(pi/2) b; cx a,b; rz(t) b; cx a,b; rx(-pi/2) a; rx(-pi/2) b;"),
     ("rzz", "(t) a,b", "cx a,b; u1(t) b; cx a,b;"),
     ("rzz", "(t) a,b", "cx a,b; rz(t) b; cx a,b;"),
+    (
+        "c4x",
+        "a,b,c,d,e",
+        "h e; cu1(pi/2) d,e; h e; c3x a,b,c,d; h e; cu1(-pi/2) d,e; h e; c3x a,b,c,d; c3sqrtx a,b,c,e;",
+    ),
+    (
+        "c3sqrtx",
+        "a,b,c,d",
+        "h d; cu1(pi/8) a,d; h d; cx a,b; h d; cu1(-pi/8) b,d; h d; cx a,b; h d; cu1(pi/8) b,d; h d; cx b,c; h d; \
+         cu1(-pi/8) c,d; h d; cx a,c; h d; cu1(pi/8) c,d; h d; cx b,c; h d; cu1(-pi/8) c,d; h d; cx a,c; h d; \
+         cu1(pi/8) c,d; h d;",
+    ),
     (
         "c3x",
         "a,b,c,d",
@@ -307,7 +322,7 @@ impl Parser {
                 let stock = self.is_stock(&defined, &header, &body);
                 let compared = COMPARED.contains(&defined.as_str());
                 if QISKIT_DEFINED.contains(&defined.as_str()) && (stock || !compared) {
-                    notes.add(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
+                    notes.add_first(line, format!("The definition of \"{}\" is ignored; the standard gate is used.", short(&defined)));
                 }
                 if !self.defined.insert(defined.clone()) {
                     return Err(ImportError::at(line, format!("\"{}\" is defined twice.", short(&defined))));
@@ -385,7 +400,15 @@ impl Parser {
     /// Whether a definition is one of [`LIBRARY`]'s, up to the names of its
     /// parameters and qubits, using no gate the source redefined.
     fn is_stock(&self, name: &str, header: &[Token], body: &[Token]) -> bool {
-        if !LIBRARY.iter().any(|&(known, _, _)| known == name) {
+        let longer = MCX_DEFINITIONS.lines().filter_map(|line| {
+            let (header, rest) = line.strip_prefix("gate mcx ")?.split_once('{')?;
+            Some(("mcx", header, rest.rsplit_once('}')?.0))
+        });
+        // `mcx` on three controls is written as the library's `c3x`.
+        let stock = LIBRARY.iter().map(|&(known, header, body)| (known, header, body));
+        let mcx = LIBRARY.iter().filter(|entry| entry.0 == "c3x").map(|&(_, header, body)| ("mcx", header, body));
+        let known: Vec<_> = stock.chain(mcx).chain(longer).filter(|entry| entry.0 == name).collect();
+        if known.is_empty() {
             return false;
         }
         let calls = body.split(|token| token.is(";")).filter_map(<[Token]>::first);
@@ -393,7 +416,7 @@ impl Parser {
             return false;
         }
         let written = canonical(header, body);
-        LIBRARY.iter().filter(|&&(known, _, _)| known == name).any(|&(_, header, body)| {
+        known.iter().any(|&(_, header, body)| {
             let read = |text| lex(text, Language::Qasm).unwrap_or_default();
             canonical(&read(header), &read(body)) == written
         })
@@ -414,6 +437,10 @@ impl Parser {
             if token.kind == Kind::Word && called && !function.contains(&token.text.as_str()) {
                 let name = short(&token.text);
                 notes.add(line, format!("\"{name}(..)\" is not a known function; it is kept as written in the label."));
+            }
+            if token.kind == Kind::Word && !called && !constant && parse_angle(&token.text).is_ok() {
+                let name = short(&token.text);
+                return Err(ImportError::at(line, format!("The name \"{name}\" would read as a number.")));
             }
             if token.kind == Kind::Word && !called && !constant {
                 notes.add(line, format!("\"{}\" has no value here; it is kept as a symbol in the label.", short(&token.text)));
